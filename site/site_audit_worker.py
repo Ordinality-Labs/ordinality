@@ -66,6 +66,7 @@ def audit_build_and_worker(
         "/assets/site-docs.js", "/assets/site-status.js",
         "/assets/site-cli-fixtures.js", "/assets/site-billing.js",
         "/assets/ordinality-icon.svg", "/assets/ordinality-logo.png",
+        "/favicon.ico", "/apple-touch-icon.png",
         "/assets/social.jpg", "/assets/social-how-it-works.jpg", "/assets/social-try.jpg",
         "/assets/social-pricing.jpg", "/assets/social-portal.jpg", "/assets/social-docs.jpg",
         "/assets/social-status.jpg", "/assets/social-workbench.jpg",
@@ -274,6 +275,12 @@ if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unex
 if (wbRoot.cc !== NO_CACHE) errors.push(`GET /workbench/: expected cache-control ${NO_CACHE}, got ${wbRoot.cc}`);
 checkSecurityHeaders(wbRoot, 'GET /workbench/', true);
 if (!/href="\\/assets\\/ordinality-icon(?:\\.[0-9a-f]{16})?\\.svg"/.test(wbRoot.text)) errors.push('GET /workbench/: missing /assets/ordinality-icon.svg favicon');
+if (!/<link rel="icon" href="\\/assets\\/ordinality-logo\\.[0-9a-f]{16}\\.png" type="image\\/png" sizes="512x512">/.test(wbRoot.text)) {
+  errors.push('GET /workbench/: missing fingerprinted PNG /assets/ordinality-logo.<hash>.png favicon');
+}
+if (!/<link rel="apple-touch-icon" href="\\/assets\\/ordinality-logo\\.[0-9a-f]{16}\\.png" sizes="512x512">/.test(wbRoot.text)) {
+  errors.push('GET /workbench/: missing fingerprinted /assets/ordinality-logo.<hash>.png apple-touch-icon');
+}
 if (!/class="brand"[^>]*><img[^>]+src="\\/assets\\/ordinality-icon(?:\\.[0-9a-f]{16})?\\.svg"/.test(wbRoot.text)) {
   errors.push('GET /workbench/: missing Ordinality SVG brand mark');
 }
@@ -363,6 +370,7 @@ const expectedAssetAliases = [
   '/assets/site.js', '/assets/site-workflow.js', '/assets/site-try.js', '/assets/site-docs.js', '/assets/site-status.js',
   '/assets/site-cli-fixtures.js', '/assets/site-billing.js',
   '/assets/ordinality-icon.svg', '/assets/ordinality-logo.png',
+  '/favicon.ico', '/apple-touch-icon.png',
   ...socialCards.map(c => c.assetPath),
 ];
 for (const assetAlias of expectedAssetAliases) {
@@ -434,8 +442,8 @@ for (const [chunk, expectedCt] of workbenchChunkChecks) {
 }
 
 const fingerprintedRefs = new Set([
-  ...[...homeHtml.matchAll(/\\/assets\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
-  ...[...wbRoot.text.matchAll(/\\/(?:assets|workbench)\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
+  ...[...homeHtml.matchAll(/\\/assets\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg|png)/g)].map(m => m[0]),
+  ...[...wbRoot.text.matchAll(/\\/(?:assets|workbench)\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg|png)/g)].map(m => m[0]),
   ...[...wbJsText.matchAll(/\\/workbench\\/chunks\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.(?:js|css)/g)].map(m => m[0]),
 ]);
 if (fingerprintedRefs.size === 0) errors.push('expected fingerprinted static asset references in rendered HTML');

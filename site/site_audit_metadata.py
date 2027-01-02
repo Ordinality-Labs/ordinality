@@ -239,6 +239,7 @@ class _HeadMetadataParser(HTMLParser):
         self._title_parts: list[str] = []
         self.meta_by_name: dict[str, str] = {}
         self.meta_by_property: dict[str, str] = {}
+        self.links: list[dict[str, str]] = []
 
     @property
     def title(self) -> str:
@@ -255,6 +256,9 @@ class _HeadMetadataParser(HTMLParser):
                 self.meta_by_name[attr_map["name"].strip().lower()] = content
             if "property" in attr_map:
                 self.meta_by_property[attr_map["property"].strip().lower()] = content
+        elif tag_lower == "link":
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            self.links.append(attr_map)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
@@ -438,6 +442,40 @@ console.log(JSON.stringify(pages));
                 )
             else:
                 seen_twitter_alts[twitter_image_alt] = route
+
+        has_svg_icon = any(
+            link.get("rel", "").strip().lower() == "icon"
+            and link.get("type", "").strip().lower() == "image/svg+xml"
+            and re.fullmatch(r"/assets/ordinality-icon\.[0-9a-f]{16}\.svg", link.get("href", "").strip())
+            for link in parser.links
+        )
+        if not has_svg_icon:
+            errors.append(
+                f'{route}: missing fingerprinted SVG <link rel="icon" type="image/svg+xml"> for /assets/ordinality-icon.<hash>.svg'
+            )
+
+        has_png_icon = any(
+            link.get("rel", "").strip().lower() == "icon"
+            and link.get("type", "").strip().lower() == "image/png"
+            and link.get("sizes", "").strip().lower() == "512x512"
+            and re.fullmatch(r"/assets/ordinality-logo\.[0-9a-f]{16}\.png", link.get("href", "").strip())
+            for link in parser.links
+        )
+        if not has_png_icon:
+            errors.append(
+                f'{route}: missing fingerprinted PNG <link rel="icon" type="image/png" sizes="512x512"> for /assets/ordinality-logo.<hash>.png'
+            )
+
+        has_apple_touch_icon = any(
+            link.get("rel", "").strip().lower() == "apple-touch-icon"
+            and link.get("sizes", "").strip().lower() == "512x512"
+            and re.fullmatch(r"/assets/ordinality-logo\.[0-9a-f]{16}\.png", link.get("href", "").strip())
+            for link in parser.links
+        )
+        if not has_apple_touch_icon:
+            errors.append(
+                f'{route}: missing fingerprinted <link rel="apple-touch-icon" sizes="512x512"> for /assets/ordinality-logo.<hash>.png'
+            )
 
     nf_html = str((rendered.get("/definitely-not-a-route") or {}).get("html", ""))
     if re.search(r"\{\{\w+\}\}", nf_html):
