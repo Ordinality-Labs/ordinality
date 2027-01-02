@@ -323,7 +323,7 @@ const cases = [
   ['provenance', () => trustExec({ verb: 'provenance', args: ['main..@', '--format', 'json'] })],
   ['key rotate', () => trustExec({ verb: 'key', args: ['rotate', '--label', 'dev-next'] })],
   ['key revoke', () => trustExec({ verb: 'key', args: ['revoke', 'bbbbbbbbbbbb', '--reason', 'rotated'] })],
-  ['key label', () => trustExec({ verb: 'key', args: ['label', 'bbbbbbbbbbbb', '--label', 'ci-v2'] })],
+  ['key label', () => trustExec({ verb: 'key', args: ['label', 'bbbbbbbbbbbb', 'ci-v2', '--local', '--json'] })],
   ['key export', () => trustExec({ verb: 'key', args: ['export'] })],
   ['key trust', () => trustExec({ verb: 'key', args: ['trust', 'bbbbbbbbbbbb', '--local', '--json'] })],
   ['key untrust', () => trustExec({ verb: 'key', args: ['untrust', 'bbbbbbbbbbbb', '--json'] })],
@@ -341,7 +341,12 @@ const results = cases.map(([expectedCmd, run]) => {
 });
 const textTrust = trustExec({ verb: 'key', args: ['trust', 'bbbbbbbbbbbb', '--local'] }).output;
 const textUntrust = trustExec({ verb: 'key', args: ['untrust', 'bbbbbbbbbbbb'] }).output;
-console.log(JSON.stringify({ results, textTrust, textUntrust }));
+const keyListRes = JSON.parse(trustExec({ verb: 'key', args: ['list', '--json'] }).output);
+const labelMissingRes = trustExec({ verb: 'key', args: ['label', 'bbbbbbbbbbbb', '--json'] });
+const labelBadFlagRes = trustExec({ verb: 'key', args: ['label', 'bbbbbbbbbbbb', '--label', 'bad', '--json'] });
+const labelUnknownRes = trustExec({ verb: 'key', args: ['label', 'deadbeef0000', 'new-lbl', '--json'] });
+const unsupportedSubRes = trustExec({ verb: 'key', args: ['backup', '--json'] });
+console.log(JSON.stringify({ results, textTrust, textUntrust, keyListRes, labelMissingRes, labelBadFlagRes, labelUnknownRes, unsupportedSubRes }));
 """
         proc = subprocess.run(
             [
@@ -446,7 +451,33 @@ console.log(JSON.stringify({ results, textTrust, textUntrust }));
         self.assertEqual(set(label.keys()), {"key_id", "label", "scope"})
         self.assertIsInstance(label["key_id"], str)
         self.assertEqual(label["label"], "ci-v2")
-        self.assertIsInstance(label["scope"], str)
+        self.assertEqual(label["scope"], "local")
+
+        export_data = by_cmd["key export"]
+        self.assertEqual(set(export_data.keys()), {"key_id", "output_path", "bytes_written", "public_key_hex"})
+        self.assertNotIn("subcommand", export_data)
+
+        kl_items = payload["keyListRes"]["data"]["keys"]
+        self.assertEqual(len(kl_items), 2)
+        for item in kl_items:
+            self.assertEqual(
+                set(item.keys()),
+                {"key_id", "label", "trusted", "scope", "active_device", "in_repository", "revoked", "revocation_reason"},
+            )
+            self.assertNotIn("short_id", item)
+            self.assertNotIn("archived", item)
+
+        for err_res, expected_kind in (
+            (payload["labelMissingRes"], "invalid_argument"),
+            (payload["labelBadFlagRes"], "invalid_argument"),
+            (payload["labelUnknownRes"], "key_not_found"),
+            (payload["unsupportedSubRes"], "unsupported_command"),
+        ):
+            self.assertEqual(err_res["exitCode"], 1, err_res)
+            err_env = json.loads(err_res["output"])
+            self.assertEqual(err_env["schema"], "ordinality.cli.v1")
+            self.assertIs(err_env["ok"], False)
+            self.assertEqual(err_env["error"]["kind"], expected_kind)
 
         self.assertTrue(payload["textTrust"].startswith("trusted bbbbbbbbbbbb ("))
         self.assertTrue(payload["textUntrust"].startswith("untrusted bbbbbbbbbbbb ("))
@@ -474,6 +505,51 @@ console.log(JSON.stringify({ results, textTrust, textUntrust }));
             self.assertIn("drifted_key_rotate_active_key", rules)
             messages = [str(err.get("error", "")) for err in report["errors"]]
             self.assertTrue(any("key revoke must not emit label" in m for m in messages), messages)
+
+    def test_flags_inline_diff_restore_history_verify_and_key_list_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            env_text = (PROTOTYPE_DIR / "cli-envelope.js").read_text(encoding="utf-8")
+            drifted_env = env_text.replace(
+                "revocation_reason: optVal(it.revocation_reason) };",
+                "revocation_reason: optVal(it.revocation_reason), short_id: it.short_id, archived: false };",
+            ).replace(
+                "operation_log: { unrecovered_tail_bytes: Number(opLog.unrecovered_tail_bytes) || 0, unrecovered_tail_offset: Number(opLog.unrecovered_tail_offset) || 0 }",
+                "operation_log: null",
+            )
+            (tmp_dir / "cli-envelope.js").write_text(drifted_env, encoding="utf-8")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "bad_inline.js").write_text(
+                "cliEnvelope('diff', { path: 'a.rs', rev: '@' });\n"
+                "cliEnvelope('restore', { from: 'r1', restored: true });\n"
+                "cliEnvelope('cherry-pick', { revision: 'r1', dry_run: true });\n"
+                "cliEnvelope('revert', { revision: 'r1', dry_run: true });\n"
+                "cliEnvelope('describe', { revision: 'r1', dry_run: true });\n"
+                "cliEnvelope('abandon', { revision: 'r1', dry_run: true });\n"
+                "cliEnvelope('verify', { operations: 1, signers: [] });\n"
+                "cliEnvelope('key list', { keys: [] });\n"
+                "cliEnvelope('key ' + sub, { subcommand: sub, keys: [] });\n",
+                encoding="utf-8",
+            )
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            rules = {err.get("rule") for err in report["errors"]}
+            for expected_rule in (
+                "inline_diff_payload",
+                "inline_restore_payload",
+                "inline_cherry_pick_payload",
+                "inline_revert_payload",
+                "inline_describe_payload",
+                "inline_abandon_payload",
+                "inline_verify_payload",
+                "inline_key_list_payload",
+                "inline_dynamic_key_payload",
+            ):
+                self.assertIn(expected_rule, rules)
+            messages = [str(err.get("error", "")) for err in report["errors"]]
+            self.assertTrue(any("key list must strip short_id and archived" in m for m in messages), messages)
+            self.assertTrue(any("verify must emit all 6 canonical Rust fields" in m for m in messages), messages)
 
     def test_pr_workbench_cli_handlers_emit_canonical_pr_and_rehearse_pr_envelopes(self) -> None:
         if not shutil.which("node"):
