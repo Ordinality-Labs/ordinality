@@ -139,7 +139,7 @@ def validate_windows_pr_core_parity(
 class CheckPs1PrCoreParityMixin:
     def test_check_ps1_pr_core_packages_parity_with_macos_and_kernel_family(self) -> None:
         pr_core_packages = parse_pr_core_packages(read_check_ps1_text(CHECK_PS1))
-        macos_tested_packages = parse_macos_tested_packages(CHECK_WORKFLOW.read_text(encoding="utf-8"))
+        macos_tested_packages = parse_macos_tested_packages((CHECK_WORKFLOW.parent / "macos-checks.yml").read_text(encoding="utf-8"))
         workspace_crates = parse_workspace_crates(ROOT_CARGO_TOML.read_text(encoding="utf-8"))
 
         self.assertIn("pqvcs-kernel-store", pr_core_packages)
@@ -153,7 +153,7 @@ class CheckPs1PrCoreParityMixin:
 
     def test_pr_core_parity_guard_rejects_omitted_kernel_store(self) -> None:
         pr_core_packages = parse_pr_core_packages(read_check_ps1_text(CHECK_PS1))
-        macos_tested_packages = parse_macos_tested_packages(CHECK_WORKFLOW.read_text(encoding="utf-8"))
+        macos_tested_packages = parse_macos_tested_packages((CHECK_WORKFLOW.parent / "macos-checks.yml").read_text(encoding="utf-8"))
         workspace_crates = parse_workspace_crates(ROOT_CARGO_TOML.read_text(encoding="utf-8"))
 
         without_store = [pkg for pkg in pr_core_packages if pkg != "pqvcs-kernel-store"]

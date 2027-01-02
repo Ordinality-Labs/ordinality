@@ -7,19 +7,22 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, IsTerminal};
 
+#[cfg(test)]
 use crate::console::VtEnableResult;
 use crate::error::CliError;
 use pqvcs_cli_core::prefs::{LayeredPreferences, PrefKey};
 
 mod cli_enum;
+mod color_policy;
 mod pager;
+mod presentation;
 mod style;
 mod time;
 
-use pager::split_pager_command;
 pub use pager::PagedWriter;
 #[cfg(test)]
 use pager::{resolve_pager_command, resolve_windows_default_pager, try_run_pager};
+pub use presentation::Presentation;
 pub use style::Style;
 
 /// Returns whether standard output is attached to an interactive terminal.
@@ -175,500 +178,6 @@ impl Verbosity {
     }
 }
 
-/// Resolved terminal presentation settings carried through [`crate::RunContext`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Presentation {
-    /// Whether semantic ANSI SGR styling is enabled on standard output.
-    pub color: bool,
-    /// Whether semantic ANSI SGR styling is enabled on standard error.
-    pub stderr_color: bool,
-    /// Whether long-output commands may pipe stdout through a pager.
-    pub pager: bool,
-    /// How timestamps are formatted in human-readable output.
-    pub time: TimeFormat,
-    /// Whether machine-readable JSON output (`--json`) is active.
-    pub json: bool,
-    /// Diagnostic verbosity level (`quiet`, `normal`, or `verbose`).
-    pub verbosity: Verbosity,
-}
-
-impl Presentation {
-    /// Plain, uncolored, unpaged UTC presentation suitable for pipes and unit tests.
-    pub const fn plain() -> Self {
-        Self {
-            color: false,
-            stderr_color: false,
-            pager: false,
-            time: TimeFormat::Utc,
-            json: false,
-            verbosity: Verbosity::Normal,
-        }
-    }
-
-    /// Plain, uncolored, unpaged UTC presentation with JSON output enabled.
-    pub const fn json() -> Self {
-        Self {
-            color: false,
-            stderr_color: false,
-            pager: false,
-            time: TimeFormat::Utc,
-            json: true,
-            verbosity: Verbosity::Normal,
-        }
-    }
-
-    /// Resolves presentation settings from CLI flags, `--json` state, environment
-    /// variables (read via `crate::env`), `io::stdout().is_terminal()`,
-    /// `io::stderr().is_terminal()`, and Win32 virtual terminal enablement on
-    /// interactive Windows consoles.
-    pub fn resolve(
-        color: ColorChoice,
-        no_pager: bool,
-        time: Option<TimeChoice>,
-        is_json: bool,
-        verbosity: Verbosity,
-    ) -> Self {
-        Self::resolve_with_prefs(
-            Some(color),
-            no_pager,
-            time,
-            is_json,
-            verbosity,
-            &UiPreferences::default(),
-        )
-    }
-
-    /// Resolves presentation settings from optional CLI flags, `ui.*`
-    /// preferences, `--json` state, environment variables, TTY probes, and
-    /// Win32 virtual terminal enablement.
-    pub fn resolve_with_prefs(
-        color: Option<ColorChoice>,
-        no_pager: bool,
-        time: Option<TimeChoice>,
-        is_json: bool,
-        verbosity: Verbosity,
-        prefs: &UiPreferences,
-    ) -> Self {
-        Self::resolve_with_tty_probes_and_vt(
-            color,
-            no_pager,
-            time,
-            is_json,
-            verbosity,
-            prefs,
-            stdout_is_terminal,
-            crate::console::enable_stdout_vt,
-            stderr_is_terminal,
-            crate::console::enable_stderr_vt,
-        )
-    }
-
-    /// Resolves presentation settings with an explicit `stdout_is_tty` flag for testing
-    /// (also applied to stderr when only one TTY flag is provided).
-    pub fn resolve_with_tty(
-        color: ColorChoice,
-        no_pager: bool,
-        time: Option<TimeChoice>,
-        is_json: bool,
-        verbosity: Verbosity,
-        stdout_is_tty: bool,
-    ) -> Self {
-        Self::resolve_with_ttys(
-            color,
-            no_pager,
-            time,
-            is_json,
-            verbosity,
-            stdout_is_tty,
-            stdout_is_tty,
-        )
-    }
-
-    /// Resolves presentation settings with `ui.*` preferences and an explicit
-    /// `stdout_is_tty` flag for testing.
-    pub fn resolve_with_tty_and_prefs(
-        color: Option<ColorChoice>,
-        no_pager: bool,
-        time: Option<TimeChoice>,
-        is_json: bool,
-        verbosity: Verbosity,
-        prefs: &UiPreferences,
-        stdout_is_tty: bool,
-    ) -> Self {
-        Self::resolve_with_tty_probes_and_vt(
-            color,
-            no_pager,
-            time,
-            is_json,
-            verbosity,
-            prefs,
-            || stdout_is_tty,
-            || VtEnableResult::Enabled,
-            || stdout_is_tty,
-            || VtEnableResult::Enabled,
-        )
-    }
-
-    /// Resolves presentation settings with independent `stdout_is_tty` and
-    /// `stderr_is_tty` probes, gating interactive ANSI color on Win32 VT
-    /// enablement when either stream reports a terminal.
-    pub fn resolve_with_tty_probes(
-        color: ColorChoice,
-        no_pager: bool,
-        time: Option<TimeChoice>,
-        is_json: bool,
-        verbosity: Verbosity,
-        probe_stdout_tty: impl FnOnce() -> bool,
-        probe_stderr_tty: impl FnOnce() -> bool,
-    ) -> Self {
-        Self::resolve_with_tty_probes_and_prefs(
-            Some(color),
-            no_pager,
-            time,
-            is_json,
-            verbosity,
-            &UiPreferences::default(),
-            probe_stdout_tty,
-            probe_stderr_tty,
-        )
-    }
-
-    /// Resolves presentation settings with `ui.*` preferences and independent
-    /// `stdout_is_tty` and `stderr_is_tty` probes.
-    #[allow(clippy::too_many_arguments)]
-    pub fn resolve_with_tty_probes_and_prefs(
-        color: Option<ColorChoice>,
-        no_pager: bool,
-        time: Option<TimeChoice>,
-        is_json: bool,
-        verbosity: Verbosity,
-        prefs: &UiPreferences,
-        probe_stdout_tty: impl FnOnce() -> bool,
-        probe_stderr_tty: impl FnOnce() -> bool,
-    ) -> Self {
-        Self::resolve_with_tty_probes_and_vt(
-            color,
-            no_pager,
-            time,
-            is_json,
-            verbosity,
-            prefs,
-            probe_stdout_tty,
-            crate::console::enable_stdout_vt,
-            probe_stderr_tty,
-            crate::console::enable_stderr_vt,
-        )
-    }
-
-    /// Resolves presentation settings with independent `stdout_is_tty` and
-    /// `stderr_is_tty` flags for testing.
-    pub(crate) fn resolve_with_ttys(
-        color: ColorChoice,
-        no_pager: bool,
-        time: Option<TimeChoice>,
-        is_json: bool,
-        verbosity: Verbosity,
-        stdout_is_tty: bool,
-        stderr_is_tty: bool,
-    ) -> Self {
-        Self::resolve_with_tty_probes_and_vt(
-            Some(color),
-            no_pager,
-            time,
-            is_json,
-            verbosity,
-            &UiPreferences::default(),
-            || stdout_is_tty,
-            || VtEnableResult::Enabled,
-            || stderr_is_tty,
-            || VtEnableResult::Enabled,
-        )
-    }
-
-    /// Resolves presentation settings with explicit `stdout_is_tty` and VT
-    /// enablement hooks so Win32 VT fallback behavior can be tested cleanly.
-    #[cfg(test)]
-    fn resolve_with_tty_and_vt(
-        color: ColorChoice,
-        no_pager: bool,
-        time: Option<TimeChoice>,
-        is_json: bool,
-        verbosity: Verbosity,
-        stdout_is_tty: bool,
-        enable_vt: impl FnOnce() -> VtEnableResult,
-    ) -> Self {
-        Self::resolve_with_tty_probes_and_vt(
-            Some(color),
-            no_pager,
-            time,
-            is_json,
-            verbosity,
-            &UiPreferences::default(),
-            || stdout_is_tty,
-            enable_vt,
-            || false,
-            || VtEnableResult::Enabled,
-        )
-    }
-
-    #[cfg(test)]
-    fn resolve_with_tty_probe_and_vt(
-        color: ColorChoice,
-        no_pager: bool,
-        time: Option<TimeChoice>,
-        is_json: bool,
-        verbosity: Verbosity,
-        probe_tty: impl FnOnce() -> bool,
-        enable_vt: impl FnOnce() -> VtEnableResult,
-    ) -> Self {
-        Self::resolve_with_tty_probes_and_vt(
-            Some(color),
-            no_pager,
-            time,
-            is_json,
-            verbosity,
-            &UiPreferences::default(),
-            probe_tty,
-            enable_vt,
-            || false,
-            || VtEnableResult::Enabled,
-        )
-    }
-
-    /// Resolves presentation settings while probing stdout/stderr TTY at most
-    /// once each and only when `--json`, explicit flags, and environment
-    /// variables do not already determine every setting, gating interactive
-    /// ANSI color on Win32 VT enablement.
-    #[allow(clippy::too_many_arguments)]
-    fn resolve_with_tty_probes_and_vt(
-        color: Option<ColorChoice>,
-        no_pager: bool,
-        time: Option<TimeChoice>,
-        is_json: bool,
-        verbosity: Verbosity,
-        prefs: &UiPreferences,
-        probe_stdout_tty: impl FnOnce() -> bool,
-        enable_stdout_vt: impl FnOnce() -> VtEnableResult,
-        probe_stderr_tty: impl FnOnce() -> bool,
-        enable_stderr_vt: impl FnOnce() -> VtEnableResult,
-    ) -> Self {
-        if is_json {
-            return Self {
-                verbosity,
-                ..Self::json()
-            };
-        }
-        let mut stdout_probe = Some(probe_stdout_tty);
-        let mut cached_stdout_tty: Option<bool> = None;
-        let mut stdout_is_tty = || -> bool {
-            if let Some(tty) = cached_stdout_tty {
-                return tty;
-            }
-            let tty = stdout_probe.take().is_some_and(|f| f());
-            cached_stdout_tty = Some(tty);
-            tty
-        };
-
-        let mut stderr_probe = Some(probe_stderr_tty);
-        let mut cached_stderr_tty: Option<bool> = None;
-        let mut stderr_is_tty = || -> bool {
-            if let Some(tty) = cached_stderr_tty {
-                return tty;
-            }
-            let tty = stderr_probe.take().is_some_and(|f| f());
-            cached_stderr_tty = Some(tty);
-            tty
-        };
-
-        let color_enabled =
-            resolve_color_with_vt(color, prefs.color, &mut stdout_is_tty, enable_stdout_vt);
-        let stderr_color_enabled =
-            resolve_color_with_vt(color, prefs.color, &mut stderr_is_tty, enable_stderr_vt);
-        let pager_enabled = resolve_pager_enabled(
-            no_pager,
-            verbosity,
-            prefs.pager.as_deref(),
-            &mut stdout_is_tty,
-        );
-        let time_format = match time {
-            Some(TimeChoice::Relative) => TimeFormat::Relative,
-            Some(TimeChoice::Utc) => TimeFormat::Utc,
-            None => match prefs.time {
-                Some(TimePref::Relative) => TimeFormat::Relative,
-                Some(TimePref::Utc) => TimeFormat::Utc,
-                Some(TimePref::Auto) | None => {
-                    if stdout_is_tty() {
-                        TimeFormat::Relative
-                    } else {
-                        TimeFormat::Utc
-                    }
-                }
-            },
-        };
-        Self {
-            color: color_enabled,
-            stderr_color: stderr_color_enabled,
-            pager: pager_enabled,
-            time: time_format,
-            json: false,
-            verbosity,
-        }
-    }
-
-    /// Resolves whether ANSI styling is enabled on standard error independently
-    /// of standard output.
-    pub fn resolve_stderr_color(color: ColorChoice, is_json: bool) -> bool {
-        Self::resolve_stderr_color_with_prefs(Some(color), is_json, &UiPreferences::default())
-    }
-
-    /// Resolves whether ANSI styling is enabled on standard error independently
-    /// of standard output, honoring `ui.color` preferences when `--color` is omitted.
-    pub fn resolve_stderr_color_with_prefs(
-        color: Option<ColorChoice>,
-        is_json: bool,
-        prefs: &UiPreferences,
-    ) -> bool {
-        if is_json {
-            return false;
-        }
-        let mut probed: Option<bool> = None;
-        let mut stderr_is_tty = || -> bool {
-            if let Some(tty) = probed {
-                return tty;
-            }
-            let tty = io::stderr().is_terminal();
-            probed = Some(tty);
-            tty
-        };
-        resolve_color_with_vt(
-            color,
-            prefs.color,
-            &mut stderr_is_tty,
-            crate::console::enable_stderr_vt,
-        )
-    }
-
-    /// Sets whether human-readable success output is suppressed (`-q`/`--quiet`).
-    pub const fn with_quiet(mut self, quiet: bool) -> Self {
-        if quiet {
-            self.verbosity = Verbosity::Quiet;
-            self.pager = false;
-        } else if self.verbosity.is_quiet() {
-            self.verbosity = Verbosity::Normal;
-        }
-        self
-    }
-
-    /// Returns a [`Style`] handle matching this presentation's stdout color setting.
-    pub const fn style(self) -> Style {
-        Style {
-            enabled: self.color,
-        }
-    }
-
-    /// Returns a [`Style`] handle matching this presentation's stderr color setting.
-    pub(crate) const fn stderr_style(self) -> Style {
-        Style {
-            enabled: self.stderr_color,
-        }
-    }
-
-    /// Whether non-error advisory output and warnings should be suppressed.
-    pub const fn is_quiet(self) -> bool {
-        self.verbosity.is_quiet()
-    }
-
-    /// Whether diagnostic context should be emitted on standard error.
-    pub const fn is_verbose(self) -> bool {
-        self.verbosity.is_verbose()
-    }
-
-    /// Emits a warning to standard error unless [`Verbosity::Quiet`] is active.
-    pub fn warn(self, text: &str) {
-        if !self.is_quiet() {
-            crate::helpers::write_warning(text);
-        }
-    }
-
-    /// Emits a diagnostic line to standard error when [`Verbosity::Verbose`] is active.
-    pub fn verbose(self, text: &str) {
-        if self.is_verbose() {
-            pqvcs_cli_core::stderr::write_line(&format!("ord: verbose: {text}"));
-        }
-    }
-}
-
-/// Resolves color enablement for non-JSON commands using standard precedence:
-/// explicit `--color`, then non-empty `NO_COLOR` or `TERM=dumb`, then non-empty
-/// `CLICOLOR_FORCE`, then `ui.color` preference (when `--color` was omitted),
-/// and finally `stdout_is_tty` gated by Win32 VT enablement.
-fn resolve_color_with_vt(
-    choice: Option<ColorChoice>,
-    pref_choice: Option<ColorChoice>,
-    stdout_is_tty: &mut impl FnMut() -> bool,
-    enable_vt: impl FnOnce() -> VtEnableResult,
-) -> bool {
-    match choice {
-        Some(ColorChoice::Always) => {
-            if stdout_is_tty() {
-                let _ = enable_vt();
-            }
-            return true;
-        }
-        Some(ColorChoice::Never) => return false,
-        Some(ColorChoice::Auto) | None => {}
-    }
-    if crate::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
-        return false;
-    }
-    if crate::env::var_os("TERM").is_some_and(|v| v == "dumb") {
-        return false;
-    }
-    if crate::env::var_os("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty()) {
-        if stdout_is_tty() {
-            let _ = enable_vt();
-        }
-        return true;
-    }
-    if choice.is_none() {
-        match pref_choice {
-            Some(ColorChoice::Always) => {
-                if stdout_is_tty() {
-                    let _ = enable_vt();
-                }
-                return true;
-            }
-            Some(ColorChoice::Never) => return false,
-            Some(ColorChoice::Auto) | None => {}
-        }
-    }
-    if !stdout_is_tty() {
-        return false;
-    }
-    !matches!(enable_vt(), VtEnableResult::Failed)
-}
-
-fn resolve_pager_enabled(
-    no_pager: bool,
-    verbosity: Verbosity,
-    configured_pager: Option<&str>,
-    stdout_is_tty: &mut impl FnMut() -> bool,
-) -> bool {
-    if no_pager || verbosity.is_quiet() || !stdout_is_tty() {
-        return false;
-    }
-    if configured_pager.map(str::trim) == Some("never") {
-        if let Ok(spec) = crate::env::var("ORD_PAGER") {
-            return split_pager_command(&spec).is_some();
-        }
-        if let Ok(spec) = crate::env::var("PAGER") {
-            return split_pager_command(&spec).is_some();
-        }
-        return false;
-    }
-    true
-}
-
 /// Computes the shortest unique prefix length (at least `min_len`, capped at
 /// each ID's length) for every distinct ASCII ID in `ids`.
 ///
@@ -743,6 +252,14 @@ pub fn print_paged(text: &str, presentation: Presentation) -> Result<(), CliErro
     pager::print_paged_with_cmd_impl(text, presentation, None)
 }
 
+pub(crate) fn print_paged_with_cmd(
+    text: &str,
+    presentation: Presentation,
+    configured_pager: Option<&str>,
+) -> Result<(), CliError> {
+    pager::print_paged_with_cmd_impl(text, presentation, configured_pager)
+}
+
 /// Validates a `ui.pager` preference value: accepts `auto`, `never`, or a
 /// non-empty single-line pager command with balanced quotes.
 pub fn validate_pager_command(value: &str) -> Result<(), CliError> {
@@ -755,34 +272,17 @@ pub use progress::{format_elapsed, ProgressReporter};
 /// Strips ANSI CSI SGR sequences (`\x1b[...m`), preserving standalone `\x1b`
 /// bytes and all non-escape text.
 pub fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            let _ = chars.by_ref().find(|&c| c == 'm');
-        } else {
-            out.push(ch);
-        }
-    }
-    out
+    style::strip_ansi_impl(s)
 }
 
 mod units;
-
-/// Formats a byte count using compact binary IEC units (`B`, `KiB`, `MiB`, `GiB`).
-pub fn format_bytes(bytes: u64) -> String {
-    units::format_bytes(bytes)
-}
-
-/// Formats a millisecond duration into compact human-readable units (`ms`, `s`, `m`, `h`, `d`).
-pub fn format_duration_ms(ms: u64) -> String {
-    units::format_duration_ms(ms)
-}
+pub use units::{format_bytes, format_duration_ms};
 
 #[cfg(test)]
 mod prefs_tests;
 #[cfg(test)]
 mod progress_delay_tests;
+#[cfg(test)]
+mod stderr_defer_tests;
 #[cfg(test)]
 mod tests;

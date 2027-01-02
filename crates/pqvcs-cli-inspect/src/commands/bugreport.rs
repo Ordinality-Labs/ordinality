@@ -39,7 +39,7 @@ use super::version::BUILD_COMMIT_SHA;
 use super::RunContext;
 use crate::error::CliError;
 use crate::git::colocate;
-use crate::json::{self, JsonArray, JsonObject, JsonSink};
+use crate::json::{self, JsonArray, JsonObject, JsonSink, JsonWriter};
 use crate::repo::{Config, LockProbeStatus, Repo};
 
 /// Maximum number of recent operations included in a bug report.
@@ -270,7 +270,10 @@ pub fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), CliError>
     let env_diag = EnvDiagnostic {
         ord_key_dir_set: key_dir_env.ord_key_dir_set,
         pqvcs_key_dir_set: key_dir_env.pqvcs_key_dir_set,
-        git_version: snapshot.git_version.clone(),
+        git_version: snapshot
+            .git_version
+            .as_deref()
+            .map(|ver| redact_text(ver, &extra_paths, key_dir.as_deref())),
         git_unavailable: snapshot.git_unavailable,
         doctor_checks: redact_doctor_checks(&snapshot.checks, &extra_paths, key_dir.as_deref()),
     };
@@ -300,11 +303,18 @@ pub fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), CliError>
         )
     });
 
-    let output_text = if ctx.is_json() {
-        render_json(repo_diag.as_ref(), &env_diag)
-    } else {
-        render_markdown(repo_diag.as_ref(), &env_diag)
-    };
+    if ctx.is_json() {
+        return match args.output.as_deref() {
+            Some(target) => write_json_file(ctx, target, |w| {
+                write_bugreport_json(w, repo_diag.as_ref(), &env_diag);
+            }),
+            None => json::print_success_stream(ctx, "bugreport", |w| {
+                write_bugreport_json(w, repo_diag.as_ref(), &env_diag);
+            }),
+        };
+    }
+
+    let output_text = render_markdown(repo_diag.as_ref(), &env_diag);
     let sanitized = redact_text(&output_text, &extra_paths, key_dir.as_deref());
     write_output(args.output.as_deref(), ctx, &sanitized)
 }
@@ -316,36 +326,47 @@ fn emit_open_error_report(
     error_reason: &str,
     key_dir: Option<&Path>,
 ) -> Result<(), CliError> {
-    let text = if ctx.is_json() {
-        json::success_stream("bugreport", 512, |w| {
-            w.object(|obj| {
-                obj.field_str("product", "Ordinality");
-                obj.field_str("binary", "ord");
-                obj.field_str("version", env!("CARGO_PKG_VERSION"));
-                obj.field_str("commit", BUILD_COMMIT_SHA);
-                obj.field_opt_str("git_version", env_diag.git_version.as_deref());
-                obj.field_str("os", std::env::consts::OS);
-                obj.field_str("arch", std::env::consts::ARCH);
-                obj.field_str("family", std::env::consts::FAMILY);
-                obj.field_bool("ord_key_dir_set", env_diag.ord_key_dir_set);
-                obj.field_bool("pqvcs_key_dir_set", env_diag.pqvcs_key_dir_set);
-                obj.field_array("doctor_checks", |arr| {
-                    write_doctor_checks_json(arr, &env_diag.doctor_checks);
-                });
-                obj.field_bool("repository_found", false);
-                obj.field_str("repository_open_error", error_reason);
-            });
-        })
-    } else {
-        let mut out = String::new();
-        write_env_markdown(&mut out, env_diag);
-        write_doctor_checks_markdown(&mut out, &env_diag.doctor_checks);
-        let _ = writeln!(out, "## Repository");
-        let _ = writeln!(out, "- Status: failed to open repository ({error_reason})");
-        out
-    };
-    let sanitized = redact_text(&text, &[], key_dir);
+    if ctx.is_json() {
+        return match args.output.as_deref() {
+            Some(target) => write_json_file(ctx, target, |w| {
+                write_open_error_json(w, env_diag, error_reason);
+            }),
+            None => json::print_success_stream(ctx, "bugreport", |w| {
+                write_open_error_json(w, env_diag, error_reason);
+            }),
+        };
+    }
+    let mut out = String::new();
+    write_env_markdown(&mut out, env_diag);
+    write_doctor_checks_markdown(&mut out, &env_diag.doctor_checks);
+    let _ = writeln!(out, "## Repository");
+    let _ = writeln!(out, "- Status: failed to open repository ({error_reason})");
+    let sanitized = redact_text(&out, &[], key_dir);
     write_output(args.output.as_deref(), ctx, &sanitized)
+}
+
+fn write_open_error_json<S: JsonSink>(
+    w: &mut JsonWriter<S>,
+    env_diag: &EnvDiagnostic,
+    error_reason: &str,
+) {
+    w.object(|obj| {
+        obj.field_str("product", "Ordinality");
+        obj.field_str("binary", "ord");
+        obj.field_str("version", env!("CARGO_PKG_VERSION"));
+        obj.field_str("commit", BUILD_COMMIT_SHA);
+        obj.field_opt_str("git_version", env_diag.git_version.as_deref());
+        obj.field_str("os", std::env::consts::OS);
+        obj.field_str("arch", std::env::consts::ARCH);
+        obj.field_str("family", std::env::consts::FAMILY);
+        obj.field_bool("ord_key_dir_set", env_diag.ord_key_dir_set);
+        obj.field_bool("pqvcs_key_dir_set", env_diag.pqvcs_key_dir_set);
+        obj.field_array("doctor_checks", |arr| {
+            write_doctor_checks_json(arr, &env_diag.doctor_checks);
+        });
+        obj.field_bool("repository_found", false);
+        obj.field_str("repository_open_error", error_reason);
+    });
 }
 
 fn collect_repo_diagnostic(
@@ -629,94 +650,113 @@ fn write_doctor_checks_json<S: JsonSink>(
     }
 }
 
-fn render_json(repo: Option<&RepoDiagnostic>, env_diag: &EnvDiagnostic) -> String {
-    json::success_stream("bugreport", 1024, |w| {
-        w.object(|obj| {
-            obj.field_str("product", "Ordinality");
-            obj.field_str("binary", "ord");
-            obj.field_str("version", env!("CARGO_PKG_VERSION"));
-            obj.field_str("commit", BUILD_COMMIT_SHA);
-            obj.field_str("package", "pqvcs-cli");
-            obj.field_opt_str("git_version", env_diag.git_version.as_deref());
-            obj.field_str("os", std::env::consts::OS);
-            obj.field_str("arch", std::env::consts::ARCH);
-            obj.field_str("family", std::env::consts::FAMILY);
-            obj.field_bool("ord_key_dir_set", env_diag.ord_key_dir_set);
-            obj.field_bool("pqvcs_key_dir_set", env_diag.pqvcs_key_dir_set);
-            obj.field_array("doctor_checks", |arr| {
-                write_doctor_checks_json(arr, &env_diag.doctor_checks);
-            });
-            obj.field_bool("repository_found", repo.is_some());
-            match repo {
-                None => obj.field_null("repository"),
-                Some(diag) => obj.field_object("repository", |r| {
-                    r.field_object("config", |cfg| {
-                        cfg.field_u64("format", diag.config.format);
-                        cfg.field_str("hash", &diag.config.hash);
-                        cfg.field_str("profile", diag.config.profile);
-                        cfg.field_bool("case_insensitive", diag.config.case_insensitive);
-                        cfg.field_str("normalization", &diag.config.normalization);
-                        cfg.field_u64("max_new_file_size", diag.config.max_new_file_size);
-                        cfg.field_bool(
-                            "git_provenance_trailers",
-                            diag.config.git_provenance_trailers,
-                        );
-                        cfg.field_opt_str("mergetool", diag.config.mergetool.as_deref());
-                        cfg.field_bool(
-                            "pre_save_hook_configured",
-                            diag.config.pre_save_hook_configured,
-                        );
-                        cfg.field_bool(
-                            "allow_tracked_pre_save_hook",
-                            diag.config.allow_tracked_pre_save_hook,
-                        );
-                        cfg.field_bool("git_pre_commit_hook", diag.config.git_pre_commit_hook);
-                    });
-                    r.field_bool("git_colocated", diag.git_colocated);
-                    r.field_str("lock_status", diag.lock_status);
-                    r.field_opt_u64("oplog_corruption_index", diag.oplog_corruption_index);
-                    r.field_object("verify", |v| match &diag.verify {
-                        VerifyDiagnostic::Passed {
-                            operations,
-                            signers,
-                            objects,
-                            unrecovered_tail_bytes,
-                        } => {
-                            v.field_str("status", "passed");
-                            v.field_u64("operations", *operations);
-                            v.field_u64("signers", *signers);
-                            v.field_u64("objects", *objects);
-                            v.field_u64("unrecovered_tail_bytes", *unrecovered_tail_bytes);
-                        }
-                        VerifyDiagnostic::Failed { position, reason } => {
-                            v.field_str("status", "failed");
-                            v.field_opt_u64("position", *position);
-                            v.field_str("reason", reason);
-                        }
-                    });
-                    match &diag.orphans {
-                        Some(orphans) => r.field_object("orphans", |o| orphans.write_json(o)),
-                        None => r.field_null("orphans"),
-                    }
-                    match &diag.hosted {
-                        Some(hosted) => r.field_object("hosted", |h| hosted.write_json(h)),
-                        None => r.field_null("hosted"),
-                    }
-                    r.field_array("recent_operations", |arr| {
-                        for op in &diag.recent_ops {
-                            arr.object(|o| {
-                                o.field_u64("position", op.position);
-                                o.field_str("op_id", &op.op_id);
-                                o.field_str("op_type", &op.op_type);
-                                o.field_u64("time_ms", op.time_ms);
-                                o.field_bool("is_agent", op.is_agent);
-                            });
-                        }
-                    });
-                }),
-            }
+fn write_bugreport_json<S: JsonSink>(
+    w: &mut JsonWriter<S>,
+    repo: Option<&RepoDiagnostic>,
+    env_diag: &EnvDiagnostic,
+) {
+    w.object(|obj| {
+        obj.field_str("product", "Ordinality");
+        obj.field_str("binary", "ord");
+        obj.field_str("version", env!("CARGO_PKG_VERSION"));
+        obj.field_str("commit", BUILD_COMMIT_SHA);
+        obj.field_str("package", "pqvcs-cli");
+        obj.field_opt_str("git_version", env_diag.git_version.as_deref());
+        obj.field_str("os", std::env::consts::OS);
+        obj.field_str("arch", std::env::consts::ARCH);
+        obj.field_str("family", std::env::consts::FAMILY);
+        obj.field_bool("ord_key_dir_set", env_diag.ord_key_dir_set);
+        obj.field_bool("pqvcs_key_dir_set", env_diag.pqvcs_key_dir_set);
+        obj.field_array("doctor_checks", |arr| {
+            write_doctor_checks_json(arr, &env_diag.doctor_checks);
         });
-    })
+        obj.field_bool("repository_found", repo.is_some());
+        match repo {
+            None => obj.field_null("repository"),
+            Some(diag) => obj.field_object("repository", |r| {
+                r.field_object("config", |cfg| {
+                    cfg.field_u64("format", diag.config.format);
+                    cfg.field_str("hash", &diag.config.hash);
+                    cfg.field_str("profile", diag.config.profile);
+                    cfg.field_bool("case_insensitive", diag.config.case_insensitive);
+                    cfg.field_str("normalization", &diag.config.normalization);
+                    cfg.field_u64("max_new_file_size", diag.config.max_new_file_size);
+                    cfg.field_bool(
+                        "git_provenance_trailers",
+                        diag.config.git_provenance_trailers,
+                    );
+                    cfg.field_opt_str("mergetool", diag.config.mergetool.as_deref());
+                    cfg.field_bool(
+                        "pre_save_hook_configured",
+                        diag.config.pre_save_hook_configured,
+                    );
+                    cfg.field_bool(
+                        "allow_tracked_pre_save_hook",
+                        diag.config.allow_tracked_pre_save_hook,
+                    );
+                    cfg.field_bool("git_pre_commit_hook", diag.config.git_pre_commit_hook);
+                });
+                r.field_bool("git_colocated", diag.git_colocated);
+                r.field_str("lock_status", diag.lock_status);
+                r.field_opt_u64("oplog_corruption_index", diag.oplog_corruption_index);
+                r.field_object("verify", |v| match &diag.verify {
+                    VerifyDiagnostic::Passed {
+                        operations,
+                        signers,
+                        objects,
+                        unrecovered_tail_bytes,
+                    } => {
+                        v.field_str("status", "passed");
+                        v.field_u64("operations", *operations);
+                        v.field_u64("signers", *signers);
+                        v.field_u64("objects", *objects);
+                        v.field_u64("unrecovered_tail_bytes", *unrecovered_tail_bytes);
+                    }
+                    VerifyDiagnostic::Failed { position, reason } => {
+                        v.field_str("status", "failed");
+                        v.field_opt_u64("position", *position);
+                        v.field_str("reason", reason);
+                    }
+                });
+                match &diag.orphans {
+                    Some(orphans) => r.field_object("orphans", |o| orphans.write_json(o)),
+                    None => r.field_null("orphans"),
+                }
+                match &diag.hosted {
+                    Some(hosted) => r.field_object("hosted", |h| hosted.write_json(h)),
+                    None => r.field_null("hosted"),
+                }
+                r.field_array("recent_operations", |arr| {
+                    for op in &diag.recent_ops {
+                        arr.object(|o| {
+                            o.field_u64("position", op.position);
+                            o.field_str("op_id", &op.op_id);
+                            o.field_str("op_type", &op.op_type);
+                            o.field_u64("time_ms", op.time_ms);
+                            o.field_bool("is_agent", op.is_agent);
+                        });
+                    }
+                });
+            }),
+        }
+    });
+}
+
+fn write_json_file(
+    ctx: &RunContext,
+    target: &Path,
+    write_data: impl FnOnce(&mut JsonWriter<pqvcs_kernel::json::IoSink<fs::File>>),
+) -> Result<(), CliError> {
+    let resolved = ctx.resolve_external(target);
+    let file = fs::File::create(&resolved).map_err(|source| CliError::Io {
+        path: resolved.clone(),
+        source,
+    })?;
+    pqvcs_kernel::json::write_success_envelope_stream(file, json::SCHEMA, "bugreport", write_data)
+        .map_err(|source| CliError::Io {
+            path: resolved,
+            source,
+        })
 }
 
 fn write_output(path: Option<&Path>, ctx: &RunContext, content: &str) -> Result<(), CliError> {

@@ -11,15 +11,20 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use pqvcs_kernel::json::JsonValue;
+#[cfg(feature = "forge-https")]
 use rustls::pki_types::ServerName;
+#[cfg(feature = "forge-https")]
 use rustls::{ClientConnection, StreamOwned};
 
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::auth::ForgeAuth;
 use crate::forge::http_paginate::resolve_relative_url;
-use crate::forge::http_proxy::{establish_connect_tunnel, resolve_proxy_for, ProxyConfig};
+#[cfg(feature = "forge-https")]
+use crate::forge::http_proxy::establish_connect_tunnel;
+use crate::forge::http_proxy::{resolve_proxy_for, ProxyConfig};
 use crate::forge::http_retry::retry_delay_for;
+#[cfg(feature = "forge-https")]
 use crate::forge::http_tls::cached_tls_config;
 use crate::forge::http_wire::{read_response, summarize_error_body, write_request};
 use crate::forge::parse_forge_json;
@@ -184,6 +189,23 @@ pub(crate) fn api_base_override() -> Option<String> {
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_owned())
         .filter(|s| !s.is_empty())
+}
+
+/// Returns `true` when native HTTP/HTTPS forge transport is usable in this build.
+///
+/// With the `forge-https` feature enabled, native `rustls` HTTPS is always available.
+/// Without `forge-https`, native transport is only available for loopback plaintext
+/// `http://` overrides via `ORD_FORGE_API_BASE`; CLI-backed forge adapters otherwise
+/// fall back to external forge CLIs (`gh`, `glab`, `tea`, `az`).
+pub(crate) fn native_transport_available() -> bool {
+    #[cfg(feature = "forge-https")]
+    {
+        true
+    }
+    #[cfg(not(feature = "forge-https"))]
+    {
+        api_base_override().is_some_and(|base| base.starts_with("http://"))
+    }
 }
 
 /// Shared synchronous HTTP/HTTPS client for forge REST and GraphQL requests.
@@ -472,6 +494,14 @@ fn send_once(
     extra_headers: &[(&str, &str)],
     strip_sensitive: bool,
 ) -> Result<HttpResponse, CliError> {
+    #[cfg(not(feature = "forge-https"))]
+    if parsed.is_https {
+        return Err(CliError::Forge(
+            "native HTTPS forge transport is unavailable in this build (compiled without the `forge-https` feature); rebuild with `--features forge-https` or use an external forge CLI (`gh`, `glab`, `tea`, `az`)"
+                .to_owned(),
+        ));
+    }
+
     let proxy = resolve_proxy_for(parsed.is_https, &parsed.host, parsed.port)?;
     let use_http_proxy_form = !parsed.is_https && proxy.is_some();
     let req = format_http_request(
@@ -492,7 +522,11 @@ fn send_once(
 
     let mut tcp = match &proxy {
         Some(p) => {
+            #[cfg(feature = "forge-https")]
             let mut stream = connect_tcp(&p.host, p.port)?;
+            #[cfg(not(feature = "forge-https"))]
+            let stream = connect_tcp(&p.host, p.port)?;
+            #[cfg(feature = "forge-https")]
             if parsed.is_https {
                 establish_connect_tunnel(&mut stream, &parsed.host, parsed.port, p)?;
             }
@@ -502,6 +536,7 @@ fn send_once(
     };
 
     let no_body = method.eq_ignore_ascii_case("HEAD");
+    #[cfg(feature = "forge-https")]
     if parsed.is_https {
         let tls_config = cached_tls_config()?;
         let server_name = ServerName::try_from(parsed.host.clone()).map_err(|_| {
@@ -514,11 +549,11 @@ fn send_once(
             .map_err(|e| CliError::Forge(format!("TLS handshake init failed: {e}")))?;
         let mut stream = StreamOwned::new(conn, tcp);
         write_request(&mut stream, req.as_bytes(), body.map(str::as_bytes))?;
-        read_response(&mut stream, &parsed.host, no_body)
-    } else {
-        write_request(&mut tcp, req.as_bytes(), body.map(str::as_bytes))?;
-        read_response(&mut tcp, &parsed.host, no_body)
+        return read_response(&mut stream, &parsed.host, no_body);
     }
+
+    write_request(&mut tcp, req.as_bytes(), body.map(str::as_bytes))?;
+    read_response(&mut tcp, &parsed.host, no_body)
 }
 
 #[allow(clippy::too_many_arguments)]

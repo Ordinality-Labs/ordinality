@@ -5,9 +5,9 @@ use std::path::Path;
 
 use super::fast_path::FastPathCommand;
 use super::{
-    color, dispatch, early_error, expand_cli_aliases_with_state, help, json_command,
-    match_fast_path, run_fast_path, run_with_sinks, startup_prefs_mode, Command, FastPath,
-    StartupPrefsMode, StartupState, StartupUiContext,
+    cli_flags_decide_ui_prefs, color, dispatch, early_error, expand_cli_aliases_with_state, help,
+    json_command, match_fast_path, run_fast_path, run_with_sinks, startup_prefs_mode, Command,
+    FastPath, StartupPrefsMode, StartupState, StartupUiContext,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::{OutputBuffer, RunContext};
@@ -89,11 +89,16 @@ fn execute_fast_path_in_process(
     startup_state: &mut StartupState,
 ) -> i32 {
     let is_json = fast.is_json();
+    let verbosity = fast.verbosity();
     let prefs_mode = fast.startup_prefs_mode();
-    let startup = if is_json || prefs_mode == StartupPrefsMode::None {
+    let skip_ui_prefs = is_json
+        || prefs_mode == StartupPrefsMode::None
+        || cli_flags_decide_ui_prefs(fast.color, fast.no_pager, fast.time, verbosity);
+    let startup = if skip_ui_prefs {
         StartupUiContext {
             ui_prefs: UiPreferences::default(),
-            resolved_ctx: (fast.command != FastPathCommand::Version)
+            resolved_ctx: (fast.command != FastPathCommand::Version
+                && prefs_mode != StartupPrefsMode::GlobalOnly)
                 .then(|| {
                     startup_state
                         .take_matching_context(&fast.change_dir, fast.repository.as_deref())
@@ -105,27 +110,31 @@ fn execute_fast_path_in_process(
     };
     let presentation = if is_json {
         Presentation {
-            verbosity: fast.verbosity(),
+            verbosity,
             ..Presentation::json()
         }
     } else if prefs_mode == StartupPrefsMode::None {
         Presentation {
-            verbosity: fast.verbosity(),
+            verbosity,
             ..Presentation::plain()
         }
     } else {
         Presentation::resolve_with_tty_probes_and_prefs(
             fast.color,
             fast.no_pager,
-            None,
+            fast.time,
             false,
-            fast.verbosity(),
+            verbosity,
             &startup.ui_prefs,
             || base_ctx.stdout_is_terminal(),
             || base_ctx.stderr_is_terminal(),
         )
     };
-    let _stderr_color_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    let _stderr_color_guard =
+        helpers::set_stderr_color_guard(presentation.resolve_stderr_color_with(
+            || base_ctx.stderr_is_terminal(),
+            || pqvcs_cli_runtime::VtEnableResult::Enabled,
+        ));
     let result = run_fast_path(
         fast,
         Some(caller_cwd),
@@ -357,7 +366,15 @@ where
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
     let prefs_mode = startup_prefs_mode(&cli.command);
-    let startup = if json_cmd.is_some() || prefs_mode == StartupPrefsMode::None {
+    let skip_ui_prefs = json_cmd.is_some()
+        || prefs_mode == StartupPrefsMode::None
+        || cli_flags_decide_ui_prefs(
+            cli.global.color,
+            cli.global.no_pager,
+            cli.global.time,
+            verbosity,
+        );
+    let startup = if skip_ui_prefs {
         let resolved_ctx = (prefs_mode != StartupPrefsMode::GlobalOnly)
             .then(|| {
                 startup_state
@@ -397,7 +414,11 @@ where
             || base_ctx.stderr_is_terminal(),
         )
     };
-    let _stderr_color_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    let _stderr_color_guard =
+        helpers::set_stderr_color_guard(presentation.resolve_stderr_color_with(
+            || base_ctx.stderr_is_terminal(),
+            || pqvcs_cli_runtime::VtEnableResult::Enabled,
+        ));
     let result = run_with_sinks(
         &cli,
         Some(caller_cwd),

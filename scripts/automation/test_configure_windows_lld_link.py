@@ -73,7 +73,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
 
         # Verify check.yml wires all three Windows jobs through the composite action
         # right after Restore packed Cargo registry cache and before Restore target cache.
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow_text = (CHECK_WORKFLOW.parent / "windows-checks.yml").read_text(encoding="utf-8")
         self.assertNotIn("rust-lld.exe", workflow_text)
         self.assertNotIn("Get-Command lld-link.exe", workflow_text)
         for job_name in (
@@ -97,7 +97,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 action_call = (
                     "      - name: Configure lld-link\n"
                     "        id: windows_linker\n"
-                    "        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true')\n"
+                    "        if: needs.windows_build.result != 'success' && ((inputs.windows_rust == 'true' && inputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true')\n"
                     "        uses: ./actions/configure-windows-lld-link\n"
                     if job_name == "windows_e5"
                     else (
