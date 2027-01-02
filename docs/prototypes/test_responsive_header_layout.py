@@ -275,6 +275,146 @@ def _assert_workbench_settings_popover_clearance(browser: Browser, workbench_url
         page.close()
 
 
+def _assert_workbench_doctor_drawer_stacking(browser: Browser, workbench_url: str) -> None:
+    """Assert #repo-doctor-drawer stacks above .workbench-subbar and below sticky masthead/settings popover on <=960px."""
+    hit_check_js = """() => {
+        const masthead = document.querySelector('header.masthead.sticky');
+        const subbar = document.querySelector('.workbench-subbar.unified-header');
+        const drawer = document.getElementById('repo-doctor-drawer');
+        const closeBtn = document.getElementById('close-doctor-btn');
+        const title = drawer ? drawer.querySelector('.doctor-drawer-head .section-label') : null;
+        if (!masthead || !subbar || !drawer || !closeBtn || !title) {
+            return { error: 'missing masthead, subbar, drawer, close button, or drawer title' };
+        }
+        const mr = masthead.getBoundingClientRect();
+        const dr = drawer.getBoundingClientRect();
+        const cr = closeBtn.getBoundingClientRect();
+        const tr = title.getBoundingClientRect();
+        const closeHit = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2);
+        const titleHit = document.elementFromPoint(tr.left + tr.width / 2, tr.top + tr.height / 2);
+        return {
+            mastheadZ: Number.parseInt(window.getComputedStyle(masthead).zIndex || '0', 10),
+            subbarZ: Number.parseInt(window.getComputedStyle(subbar).zIndex || '0', 10),
+            drawerZ: Number.parseInt(window.getComputedStyle(drawer).zIndex || '0', 10),
+            mastheadBottom: Math.round(mr.bottom),
+            drawerTop: Math.round(dr.top),
+            scrollY: Math.round(window.scrollY),
+            closeHitPasses: Boolean(closeHit && (closeHit === closeBtn || closeBtn.contains(closeHit))),
+            closeHitId: closeHit ? (closeHit.id || null) : null,
+            closeHitTag: closeHit ? closeHit.tagName.toLowerCase() : null,
+            titleHitPasses: Boolean(titleHit && (titleHit === title || title.contains(titleHit))),
+            titleHitId: titleHit ? (titleHit.id || null) : null,
+            titleHitClass: titleHit ? String(titleHit.className || '') : null,
+        };
+    }"""
+
+    for width, height in ((320, 568), (375, 812), (480, 800), (768, 1024)):
+        page = browser.new_page(viewport={"width": width, "height": height})
+        page.goto(f"{workbench_url}#working-copy", wait_until="load")
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+        page.locator("#toggle-doctor-btn").click()
+        page.wait_for_selector("#repo-doctor-drawer.is-open #close-doctor-btn", state="visible", timeout=5000)
+        page.wait_for_function(
+            """() => {
+                const drawer = document.getElementById('repo-doctor-drawer');
+                return Boolean(drawer && window.getComputedStyle(drawer).position === 'fixed');
+            }""",
+            timeout=5000,
+        )
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+        for label, scroll_y in (("top", 0), ("scrolled", 240)):
+            if scroll_y > 0:
+                page.evaluate("(y) => window.scrollTo(0, y)", scroll_y)
+                page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            metrics = page.evaluate(hit_check_js)
+            assert "error" not in metrics, f"worker-bundle {width}x{height} ({label}): {metrics}"
+            assert metrics["subbarZ"] < metrics["drawerZ"] < metrics["mastheadZ"], (
+                f"worker-bundle {width}x{height} ({label}): expected subbarZ < drawerZ < mastheadZ, got {metrics}"
+            )
+            assert abs(metrics["drawerTop"] - metrics["mastheadBottom"]) <= 1, (
+                f"worker-bundle {width}x{height} ({label}): drawer not docked under sticky masthead: {metrics}"
+            )
+            assert metrics["closeHitPasses"], (
+                f"worker-bundle {width}x{height} ({label}): #close-doctor-btn hit-test blocked: {metrics}"
+            )
+            assert metrics["titleHitPasses"], (
+                f"worker-bundle {width}x{height} ({label}): .doctor-drawer-head .section-label hit-test blocked: {metrics}"
+            )
+
+        page.evaluate("() => window.scrollTo(0, 0)")
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+        # Clicking #close-doctor-btn closes the drawer and restores focus to #toggle-doctor-btn.
+        page.locator("#close-doctor-btn").click()
+        page.wait_for_function(
+            "() => !document.getElementById('repo-doctor-drawer')?.classList.contains('is-open')",
+            timeout=5000,
+        )
+        active_id = page.evaluate("() => document.activeElement ? document.activeElement.id : null")
+        assert active_id == "toggle-doctor-btn", (
+            f"worker-bundle {width}x{height}: expected focus restored to #toggle-doctor-btn after closing drawer, got {active_id!r}"
+        )
+        page.close()
+
+    # Edge case: #settings-popover (z-index 55) stays above #repo-doctor-drawer (z-index 45),
+    # and resizing across the 960px breakpoint keeps --doctor-drawer-top synced.
+    edge_page = browser.new_page(viewport={"width": 768, "height": 1024})
+    edge_page.goto(f"{workbench_url}#working-copy", wait_until="load")
+    edge_page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    edge_page.locator("#toggle-doctor-btn").click()
+    edge_page.wait_for_selector("#repo-doctor-drawer.is-open #close-doctor-btn", state="visible", timeout=5000)
+    edge_page.wait_for_function(
+        "() => window.getComputedStyle(document.getElementById('repo-doctor-drawer')).position === 'fixed'",
+        timeout=5000,
+    )
+    z_order = edge_page.evaluate(
+        """() => {
+            const drawer = document.getElementById('repo-doctor-drawer');
+            const popover = document.getElementById('settings-popover');
+            return {
+                drawerZ: Number.parseInt(window.getComputedStyle(drawer).zIndex || '0', 10),
+                popoverZ: Number.parseInt(window.getComputedStyle(popover).zIndex || '0', 10),
+            };
+        }"""
+    )
+    assert z_order["popoverZ"] > z_order["drawerZ"], (
+        f"worker-bundle 768x1024: expected #settings-popover z-index > #repo-doctor-drawer z-index, got {z_order}"
+    )
+    edge_page.set_viewport_size({"width": 1024, "height": 768})
+    edge_page.wait_for_timeout(120)
+    desktop_top = edge_page.evaluate(
+        """() => {
+            const masthead = document.querySelector('header.masthead');
+            const drawer = document.getElementById('repo-doctor-drawer');
+            return {
+                mastheadBottom: Math.round(masthead.getBoundingClientRect().bottom),
+                drawerTop: Math.round(drawer.getBoundingClientRect().top),
+            };
+        }"""
+    )
+    assert abs(desktop_top["drawerTop"] - desktop_top["mastheadBottom"]) <= 1, (
+        f"worker-bundle resize 768->1024: drawer top did not sync to masthead bottom: {desktop_top}"
+    )
+    edge_page.set_viewport_size({"width": 375, "height": 812})
+    edge_page.wait_for_timeout(120)
+    mobile_top = edge_page.evaluate(
+        """() => {
+            const masthead = document.querySelector('header.masthead.sticky');
+            const drawer = document.getElementById('repo-doctor-drawer');
+            return {
+                mastheadBottom: Math.round(masthead.getBoundingClientRect().bottom),
+                drawerTop: Math.round(drawer.getBoundingClientRect().top),
+            };
+        }"""
+    )
+    assert abs(mobile_top["drawerTop"] - mobile_top["mastheadBottom"]) <= 1, (
+        f"worker-bundle resize 1024->375: drawer top did not sync to masthead bottom: {mobile_top}"
+    )
+    edge_page.close()
+
+
 def _assert_workbench_desktop_height_budget(browser: Browser, workbench_url: str) -> None:
     """Assert /workbench/ desktop views fit within window.innerHeight with zero outer vertical overflow."""
     view_containers = {
@@ -644,6 +784,7 @@ def run_suite() -> None:
                     browser, worker_workbench_url, "worker-bundle", responsive_viewports
                 )
                 _assert_workbench_settings_popover_clearance(browser, worker_workbench_url)
+                _assert_workbench_doctor_drawer_stacking(browser, worker_workbench_url)
                 _assert_workbench_desktop_height_budget(browser, worker_workbench_url)
 
             browser.close()
