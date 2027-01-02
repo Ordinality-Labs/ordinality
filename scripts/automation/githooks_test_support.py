@@ -23,6 +23,7 @@ try:
         posix_exit_stub,
         python3_noop_shim_script,
     )
+    from scripts.automation.githooks_template_cache import load_shared_githooks_template_from_env
     from scripts.automation.githooks_warm_python import get_warm_python_dispatcher
     from scripts.automation.harness_helpers import (
         commit_files,
@@ -44,6 +45,7 @@ except ModuleNotFoundError:
         posix_exit_stub,
         python3_noop_shim_script,
     )
+    from githooks_template_cache import load_shared_githooks_template_from_env
     from githooks_warm_python import get_warm_python_dispatcher
     from harness_helpers import (
         commit_files,
@@ -155,6 +157,50 @@ def cleanup_template_cache() -> None:
         shutil.rmtree(cache[0].name, ignore_errors=True)
 
 
+def build_template_fixture_in_dir(
+    template_root: Path, noreply_email: str, pinned_sha: str
+) -> tuple[Path, str, Path, str]:
+    rename_repo = template_root / "rename_repo"
+    rename_repo.mkdir()
+    git(rename_repo, "init")
+    (rename_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    with (rename_repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
+        cfg.write(f"\n[user]\n\tname = Hook Test\n\temail = {noreply_email}\n[commit]\n\tgpgsign = false\n[diff]\n\trenames = true\n")
+    (rename_repo / "deny.toml").write_text("[graph]\nall-features = true\n", encoding="utf-8", newline="\n")
+    git(rename_repo, "add", "deny.toml")
+    git(rename_repo, "commit", "-m", "initial policy")
+    rename_old_sha = git(rename_repo, "rev-parse", "HEAD")
+    (rename_repo / "docs").mkdir()
+    git(rename_repo, "mv", "deny.toml", "docs/deny.md")
+
+    hook_repo = template_root / "hook_repo"
+    hook_repo.mkdir()
+    git(hook_repo, "init")
+    (hook_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    with (hook_repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
+        cfg.write(f"\n[user]\n\tname = Hook Test\n\temail = {noreply_email}\n[commit]\n\tgpgsign = false\n")
+    copy_hook_support_into(hook_repo)
+    write_text(
+        hook_repo / ".github" / "workflows" / "sample.yml",
+        f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{pinned_sha}\n",
+    )
+    write_executable(
+        hook_repo / "scripts" / "check.sh",
+        "#!/usr/bin/env bash\n"
+        "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
+        "  printf 'git environment leaked\\n' >&2\n  exit 99\nfi\n"
+        "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
+    )
+    git(hook_repo, "add", ".")
+    git(hook_repo, "commit", "-m", "initial")
+    hook_head_sha = git(hook_repo, "rev-parse", "HEAD")
+    if os.name != "nt":
+        py_shim_dir = template_root / "py_shim"
+        py_shim_dir.mkdir(exist_ok=True)
+        write_executable(py_shim_dir / "python3", python3_noop_shim_script())
+    return rename_repo, rename_old_sha, hook_repo, hook_head_sha
+
+
 def get_template_fixture(
     noreply_email: str,
     pinned_sha: str,
@@ -170,54 +216,9 @@ def get_template_fixture(
         return _TEMPLATE_CACHE
 
     template_tmp = tempfile.TemporaryDirectory()
-    template_root = Path(template_tmp.name)
-
-    rename_repo = template_root / "rename_repo"
-    rename_repo.mkdir()
-    git(rename_repo, "init")
-    git(rename_repo, "symbolic-ref", "HEAD", "refs/heads/main")
-    git(rename_repo, "config", "user.name", "Hook Test")
-    git(rename_repo, "config", "user.email", noreply_email)
-    git(rename_repo, "config", "commit.gpgsign", "false")
-    git(rename_repo, "config", "diff.renames", "true")
-    with open(rename_repo / "deny.toml", "w", encoding="utf-8", newline="\n") as handle:
-        handle.write("[graph]\nall-features = true\n")
-    git(rename_repo, "add", "deny.toml")
-    git(rename_repo, "commit", "-m", "initial policy")
-    rename_old_sha = git(rename_repo, "rev-parse", "HEAD")
-    (rename_repo / "docs").mkdir()
-    git(rename_repo, "mv", "deny.toml", "docs/deny.md")
-
-    hook_repo = template_root / "hook_repo"
-    hook_repo.mkdir()
-    git(hook_repo, "init")
-    git(hook_repo, "symbolic-ref", "HEAD", "refs/heads/main")
-    git(hook_repo, "config", "user.name", "Hook Test")
-    git(hook_repo, "config", "user.email", noreply_email)
-    git(hook_repo, "config", "commit.gpgsign", "false")
-    copy_hook_support_into(hook_repo)
-    write_text(
-        hook_repo / ".github" / "workflows" / "sample.yml",
-        f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{pinned_sha}\n",
+    rename_repo, rename_old_sha, hook_repo, hook_head_sha = build_template_fixture_in_dir(
+        Path(template_tmp.name), noreply_email, pinned_sha
     )
-    write_executable(
-        hook_repo / "scripts" / "check.sh",
-        "#!/usr/bin/env bash\n"
-        "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
-        "  printf 'git environment leaked\\n' >&2\n"
-        "  exit 99\n"
-        "fi\n"
-        "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
-    )
-    git(hook_repo, "add", ".")
-    git(hook_repo, "commit", "-m", "initial")
-    hook_head_sha = git(hook_repo, "rev-parse", "HEAD")
-
-    if os.name != "nt":
-        py_shim_dir = template_root / "py_shim"
-        py_shim_dir.mkdir(exist_ok=True)
-        write_executable(py_shim_dir / "python3", python3_noop_shim_script())
-
     _TEMPLATE_CACHE = (template_tmp, rename_repo, rename_old_sha, hook_repo, hook_head_sha)
     _TEMPLATE_CACHE_PID = pid
     if _CLEANUP_REGISTERED_PID != pid:
@@ -461,13 +462,14 @@ class GitHooksTestBase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        shared = load_shared_githooks_template_from_env()
         (
             cls._template_tmp,
             cls._template_rename_repo,
             cls._template_rename_old_sha,
             cls._template_hook_repo,
             cls._template_hook_head_sha,
-        ) = get_default_template_fixture()
+        ) = shared if shared is not None else get_default_template_fixture()
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

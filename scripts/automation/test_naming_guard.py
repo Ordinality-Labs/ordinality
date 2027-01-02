@@ -217,17 +217,17 @@ class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("git"), "naming-guard CLI tests require git")
 class NamingGuardRepoIntegrationTest(unittest.TestCase):
+    _tpl_cache: tuple[int, tempfile.TemporaryDirectory[str], Path] | None = None
+
     @classmethod
     def setUpClass(cls) -> None:
-        cls._template_tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls._template_tmp.cleanup)
-        cls._template_repo = Path(cls._template_tmp.name) / "repo"
-        cls._template_repo.mkdir()
-        git(cls._template_repo, "init")
-        git(cls._template_repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(cls._template_repo, "config", "user.name", "Naming Guard Test")
-        git(cls._template_repo, "config", "user.email", NOREPLY_EMAIL)
-        git(cls._template_repo, "config", "commit.gpgsign", "false")
+        pid = os.getpid()
+        if cls._tpl_cache is None or cls._tpl_cache[0] != pid or not cls._tpl_cache[2].is_dir():
+            tmp = tempfile.TemporaryDirectory(prefix="naming_guard_tpl_"); repo = Path(tmp.name) / "repo"; repo.mkdir()
+            git(repo, "init"); (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            cfg = repo / ".git" / "config"; cfg.write_text(cfg.read_text(encoding="utf-8") + f"\n[user]\n\tname = Naming Guard Test\n\temail = {NOREPLY_EMAIL}\n[commit]\n\tgpgsign = false\n", encoding="utf-8")
+            cls._tpl_cache = (pid, tmp, repo)
+        cls._template_tmp, cls._template_repo = cls._tpl_cache[1], cls._tpl_cache[2]
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()

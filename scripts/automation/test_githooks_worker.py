@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import re
@@ -20,6 +21,7 @@ if not __package__:
 from scripts import ci_scope_graph as _ci_scope_graph
 from scripts.automation import githooks_test_support as support
 from scripts.automation.githooks_posix_shim import warm_python_dispatch_sh_snippet
+from scripts.automation.githooks_template_cache import get_or_init_worker_scope_cache
 from scripts.automation.githooks_warm_python import get_warm_python_dispatcher
 from scripts.automation.githooks_test_support import (
     GitHooksTestBase,
@@ -44,9 +46,24 @@ from scripts.ci_scope_helper import (
 )
 
 
+_WORKER_CARGO_META_CACHE: tuple[int, Path, tempfile.TemporaryDirectory[str]] | None = None
+
+
+def _cleanup_worker_cargo_meta() -> None:
+    global _WORKER_CARGO_META_CACHE
+    if _WORKER_CARGO_META_CACHE is not None and _WORKER_CARGO_META_CACHE[0] == os.getpid():
+        _, _, meta_tmp = _WORKER_CARGO_META_CACHE
+        _WORKER_CARGO_META_CACHE = None
+        meta_tmp.cleanup()
+
+
+atexit.register(_cleanup_worker_cargo_meta)
+
+
 class CheckShWorkerHooksTest(GitHooksTestBase):
     @classmethod
     def _init_cargo_metadata_cache(cls) -> None:
+        global _WORKER_CARGO_META_CACHE
         shared_metadata = os.environ.get("ORD_AUTOMATION_CARGO_METADATA_FILE")
         if shared_metadata:
             shared_path = Path(shared_metadata)
@@ -58,68 +75,43 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             if has_content:
                 cls._cached_cargo_metadata_path = shared_path
                 return
+        pid = os.getpid()
+        if _WORKER_CARGO_META_CACHE is not None and _WORKER_CARGO_META_CACHE[0] == pid and _WORKER_CARGO_META_CACHE[1].is_file():
+            cls._cached_cargo_metadata_path = _WORKER_CARGO_META_CACHE[1]
+            return
         real_cargo = shutil.which("cargo")
         if not real_cargo:
             return
         meta_tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(meta_tmp.cleanup)
         env = os.environ.copy()
         preinstalled_tc = resolve_preinstalled_rustup_toolchain()
         if preinstalled_tc and not env.get("RUSTUP_TOOLCHAIN"):
             env["RUSTUP_TOOLCHAIN"] = preinstalled_tc
         proc = subprocess.run(
             [real_cargo, "metadata", "--locked", "--format-version", "1", "--all-features", "--offline"],
-            cwd=ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
+            cwd=ROOT, env=env, capture_output=True, text=True, check=False,
         )
         if proc.returncode != 0:
             proc = subprocess.run(
                 [real_cargo, "metadata", "--locked", "--format-version", "1", "--all-features"],
-                cwd=ROOT,
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
+                cwd=ROOT, env=env, capture_output=True, text=True, check=False,
             )
         if proc.returncode == 0 and proc.stdout:
             cached_path = Path(meta_tmp.name) / "cargo-metadata.json"
             cached_path.write_text(proc.stdout, encoding="utf-8")
+            _WORKER_CARGO_META_CACHE = (pid, cached_path, meta_tmp)
             cls._cached_cargo_metadata_path = cached_path
+        else:
+            meta_tmp.cleanup()
 
     @classmethod
     def _init_scope_graph_cache_and_helper(cls) -> None:
-        try:
-            graph = _ci_scope_graph.load_workspace_graph(ROOT)
-        except Exception:  # noqa: BLE001
-            return
-
-        existing_cache = os.environ.get(CI_SCOPE_GRAPH_CACHE_ENV, "").strip()
-        if existing_cache and Path(existing_cache).is_file():
-            cls._cached_scope_graph_path = Path(existing_cache)
-        else:
-            try:
-                graph_tmp = tempfile.TemporaryDirectory()
-                cls.addClassCleanup(graph_tmp.cleanup)
-                payload = serialize_workspace_graph(ROOT, graph)
-                cache_path = Path(graph_tmp.name) / "workspace-scope-graph.json"
-                cache_path.write_text(
-                    json.dumps(payload, separators=(",", ":")),
-                    encoding="utf-8",
-                )
-                cls._cached_scope_graph_path = cache_path
-            except Exception:  # noqa: BLE001
-                cls._cached_scope_graph_path = None
-
-        try:
-            helper = _WorkerPlanTcpHelper(graph)
-        except OSError:
-            return
-        cls.addClassCleanup(helper.close)
-        cls._scope_helper_addr = helper.addr
-        cls._scope_helper_token = helper.token
+        cache_path, addr, token = get_or_init_worker_scope_cache(
+            ROOT, _ci_scope_graph, serialize_workspace_graph, _WorkerPlanTcpHelper, CI_SCOPE_GRAPH_CACHE_ENV
+        )
+        cls._cached_scope_graph_path = cache_path
+        cls._scope_helper_addr = addr
+        cls._scope_helper_token = token
 
     @classmethod
     def setUpClass(cls):

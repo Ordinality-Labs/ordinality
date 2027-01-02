@@ -346,6 +346,60 @@ class CargoMetadataPrecomputeMixin:
                 else:
                     os.environ[run_tests.CARGO_METADATA_ENV_VAR] = prev_env
 
+    def test_main_runs_cargo_metadata_and_ci_scope_precompute_concurrently(self) -> None:
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            suite_dir = Path(tmp)
+            (suite_dir / "test_both_stub.py").write_text(
+                "import unittest\n\n\n"
+                "class BothStub(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                "        self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            barrier = threading.Barrier(2, timeout=5.0)
+            thread_ids: list[int] = []
+
+            def fake_cargo(_root: Path) -> Path | None:
+                thread_ids.append(threading.get_ident())
+                barrier.wait()
+                return None
+
+            def fake_ci_scope(*, workers: int = 1, include_tracked_non_crate_scopes: bool = True) -> Path | None:
+                _ = workers, include_tracked_non_crate_scopes
+                thread_ids.append(threading.get_ident())
+                barrier.wait()
+                return None
+
+            prev_meta = os.environ.pop(run_tests.CARGO_METADATA_ENV_VAR, None)
+            prev_ci = os.environ.pop(run_tests.CI_SCOPE_FIXTURES_ENV_VAR, None)
+            try:
+                with (
+                    mock.patch.object(
+                        run_tests, "CARGO_METADATA_MODULES", run_tests.CARGO_METADATA_MODULES | {"test_both_stub"}
+                    ),
+                    mock.patch.object(
+                        run_tests, "CI_SCOPE_FIXTURE_MODULES", run_tests.CI_SCOPE_FIXTURE_MODULES | {"test_both_stub"}
+                    ),
+                    mock.patch.object(run_tests, "_precompute_cargo_metadata", side_effect=fake_cargo) as cargo_mock,
+                    mock.patch.object(
+                        run_tests, "_precompute_ci_scope_fixtures", side_effect=fake_ci_scope
+                    ) as ci_mock,
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    rc = run_tests.main(["-s", str(suite_dir), "-j", "2"])
+                self.assertEqual(rc, 0)
+                cargo_mock.assert_called_once()
+                ci_mock.assert_called_once()
+                self.assertEqual(len(set(thread_ids)), 2, "precompute tasks must run concurrently")
+            finally:
+                sys.modules.pop("test_both_stub", None)
+                if prev_meta is not None:
+                    os.environ[run_tests.CARGO_METADATA_ENV_VAR] = prev_meta
+                if prev_ci is not None:
+                    os.environ[run_tests.CI_SCOPE_FIXTURES_ENV_VAR] = prev_ci
+
     def test_cargo_metadata_modules_registry_matches_automation_consumers(self) -> None:
         markers = (run_tests.CARGO_METADATA_ENV_VAR, "CARGO_METADATA_ENV_VAR")
         discovered_consumers, orphan_helpers = _discover_cargo_metadata_consumers(
