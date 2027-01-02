@@ -55,6 +55,28 @@ impl StreamPredicate {
     pub(super) fn is_always(&self) -> bool {
         matches!(self, Self::Always)
     }
+
+    pub(super) fn contains_conflicts(&self) -> bool {
+        match self {
+            Self::Conflicts => true,
+            Self::And(lhs, rhs) | Self::Or(lhs, rhs) => {
+                lhs.contains_conflicts() || rhs.contains_conflicts()
+            }
+            Self::Not(inner) => inner.contains_conflicts(),
+            Self::Always
+            | Self::Description(_)
+            | Self::Author(_)
+            | Self::Files(_)
+            | Self::DiffContains { .. }
+            | Self::After(_)
+            | Self::Before(_)
+            | Self::Merges
+            | Self::Empty
+            | Self::Agent(_)
+            | Self::Mine
+            | Self::NotIn(_) => false,
+        }
+    }
 }
 
 pub(super) struct PlannedExpr {

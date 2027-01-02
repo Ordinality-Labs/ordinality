@@ -712,3 +712,75 @@ fn warm_disk_stats_cache_eliminates_store_gets_for_fast_forward_merges() {
 
     let _ = std::fs::remove_dir_all(&dir_path);
 }
+
+#[test]
+fn seeded_clean_tree_first_conflict_path_with_cache_triggers_zero_loads() {
+    use super::first_conflict_path_with_cache;
+    use pqvcs_cli_core::wc::tree::TreeStatsIndex;
+
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
+    let file_id = store_file(
+        &store.inner(),
+        HashAlgorithm::Sha384,
+        b"clean-content\n",
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let leaf = store
+        .inner()
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"a.txt".to_vec(),
+                kind: EntryKind::File,
+                target: file_id,
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let root = store
+        .inner()
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"dir".to_vec(),
+                kind: EntryKind::Directory,
+                target: leaf,
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+
+    let dir_path = std::env::temp_dir().join(format!(
+        "pqvcs-seeded-first-conflict-{}-{}",
+        std::process::id(),
+        root.render()
+    ));
+    let _ = std::fs::remove_dir_all(&dir_path);
+    std::fs::create_dir_all(&dir_path).unwrap();
+    let mut warmer = TreeCache::new(&store);
+    assert_eq!(
+        first_conflict_path_with_cache(&mut warmer, &root).unwrap(),
+        None
+    );
+    warmer.persist_local_stats_to(&dir_path);
+
+    store.reset();
+    let mut seeded = TreeCache::new(&store);
+    let index = TreeStatsIndex::load_from(&dir_path.join("tree-stats.cache"), 65_536);
+    seeded.seed_stats_from_index(&index);
+
+    assert_eq!(
+        first_conflict_path_with_cache(&mut seeded, &root).unwrap(),
+        None
+    );
+    assert_eq!(
+        store.get_count(),
+        0,
+        "seeded first_conflict_path_with_cache should perform zero object-store loads on a warm clean tree"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir_path);
+}

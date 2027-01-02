@@ -228,7 +228,7 @@ impl<S: ObjectStore> Listing<'_, S> {
         let grep_needle = query.grep.map(str::to_lowercase);
         let author_needle = query.author.map(str::to_lowercase);
         let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
-        let mut tree_cache = TreeCache::new(self.store);
+        let mut tree_cache = TreeCache::with_local_stats(self.store, self.repo);
         let mut follow_state = query
             .follow
             .then(|| query.paths.first())
