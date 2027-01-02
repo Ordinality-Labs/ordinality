@@ -25,6 +25,11 @@ BOOK_TOML = ROOT / "book.toml"
 PAGES_WORKFLOW = ROOT / ".github" / "workflows" / "pages.yml"
 
 
+def _allow_shallow_env() -> dict[str, str]:
+    """Allow shallow CI checkouts (e.g., ``check (linux automation)``) in unit tests."""
+    return {**os.environ, "ORD_ALLOW_SHALLOW_LASTMOD": "1"}
+
+
 def _docs_dir() -> Path:
     return ROOT / check_book_links.load_book_src_dir(BOOK_TOML)
 
@@ -166,8 +171,11 @@ class PostprocessBookSeoTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             book_dir = self._build_synthetic_book(Path(td), stage_prototypes=False)
-            summary = postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
-            # All non-prototype SUMMARY.md chapters + staged prototypes/index.html
+            summary = postprocess_book_seo.postprocess_book_seo(
+                book_dir,
+                book_toml=BOOK_TOML,
+                env=_allow_shallow_env(),
+            )
             self.assertEqual(summary.chapter_pages, non_prototype_chapters)
             self.assertEqual(summary.prototype_pages, prototype_chapters)
             self.assertEqual(summary.sitemap_urls, non_prototype_chapters)
@@ -215,7 +223,11 @@ class PostprocessBookSeoTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             book_dir = self._build_synthetic_book(Path(td), stage_prototypes=True)
-            summary = postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
+            summary = postprocess_book_seo.postprocess_book_seo(
+                book_dir,
+                book_toml=BOOK_TOML,
+                env=_allow_shallow_env(),
+            )
             self.assertEqual(summary.chapter_pages, non_prototype_chapters)
             self.assertEqual(summary.prototype_pages, 4)
             self.assertEqual(summary.noindex_pages, 2 + len(redirects))  # print.html, 404.html, redirects
@@ -303,7 +315,11 @@ class PostprocessBookSeoTest(unittest.TestCase):
             stale.parent.mkdir(parents=True, exist_ok=True)
             stale.write_bytes(b"stale-social-card")
 
-            postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
+            postprocess_book_seo.postprocess_book_seo(
+                book_dir,
+                book_toml=BOOK_TOML,
+                env=_allow_shallow_env(),
+            )
             self.assertFalse(stale.exists(), "stale social card must be removed on postprocess")
             first_snapshot = {
                 p.relative_to(book_dir).as_posix(): p.read_bytes()
@@ -311,7 +327,11 @@ class PostprocessBookSeoTest(unittest.TestCase):
                 if p.is_file()
             }
 
-            postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
+            postprocess_book_seo.postprocess_book_seo(
+                book_dir,
+                book_toml=BOOK_TOML,
+                env=_allow_shallow_env(),
+            )
             second_snapshot = {
                 p.relative_to(book_dir).as_posix(): p.read_bytes()
                 for p in sorted(book_dir.rglob("*"))
@@ -364,7 +384,11 @@ class PostprocessBookSeoTest(unittest.TestCase):
                 "<!DOCTYPE HTML><html><head><title>Empty</title></head><body><main><h1>Empty</h1></main></body></html>\n",
                 encoding="utf-8",
             )
-            postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
+            postprocess_book_seo.postprocess_book_seo(
+                book_dir,
+                book_toml=BOOK_TOML,
+                env=_allow_shallow_env(),
+            )
             parser = check_book_links._HeadSeoParser()
             parser.feed((book_dir / "index.html").read_text(encoding="utf-8"))
             parser.close()

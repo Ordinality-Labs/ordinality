@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import re
 import shutil
 import tempfile
@@ -241,7 +242,11 @@ class CheckBookLinksTest(unittest.TestCase):
             "prototypes/index.html",
             "<!DOCTYPE HTML><html><head><title>Workbench</title></head><body></body></html>",
         )
-        postprocess_book_seo.postprocess_book_seo(book, book_toml=ROOT / "book.toml")
+        postprocess_book_seo.postprocess_book_seo(
+            book,
+            book_toml=ROOT / "book.toml",
+            env={**os.environ, "ORD_ALLOW_SHALLOW_LASTMOD": "1"},
+        )
 
     def test_check_book_seo_passes_on_postprocessed_book(self) -> None:
         with tempfile.TemporaryDirectory() as td:
