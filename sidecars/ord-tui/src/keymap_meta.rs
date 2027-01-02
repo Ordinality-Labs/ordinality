@@ -51,6 +51,9 @@ impl Action {
         Self::Activate,
         Self::LogRevset,
         Self::LogCompare,
+        Self::LogJumpWorkingCopy,
+        Self::LogJumpConflict,
+        Self::LogJumpRef,
         Self::Filter,
         Self::PaneSearch,
         Self::SearchNext,
@@ -164,6 +167,9 @@ impl Action {
             Self::Activate => "activate",
             Self::LogRevset => "log_revset",
             Self::LogCompare => "log_compare",
+            Self::LogJumpWorkingCopy => "log_jump_working_copy",
+            Self::LogJumpConflict => "log_jump_conflict",
+            Self::LogJumpRef => "log_jump_ref",
             Self::Filter => "filter",
             Self::PaneSearch => "pane_search",
             Self::SearchNext => "search_next",
@@ -278,6 +284,9 @@ impl Action {
             Self::Activate => "Activate Selected Item",
             Self::LogRevset => "Filter Log by Revset",
             Self::LogCompare => "Compare Two Revisions (ord diff --from --to)",
+            Self::LogJumpWorkingCopy => "Log: Jump to Working Copy (@)",
+            Self::LogJumpConflict => "Log: Jump to Next Conflict",
+            Self::LogJumpRef => "Log: Jump to Branch or Tag",
             Self::Filter => "Filter Active List",
             Self::PaneSearch => "Search Inside Detail Pane",
             Self::SearchNext => "Next Detail Search Match",
@@ -358,7 +367,13 @@ impl Action {
     /// Applicable tab scope label shown in the command palette.
     pub const fn scope_label(self) -> &'static str {
         match self {
-            Self::LogRevset | Self::LogCompare | Self::Rebase | Self::Abandon => "Log",
+            Self::LogRevset
+            | Self::LogCompare
+            | Self::LogJumpWorkingCopy
+            | Self::LogJumpConflict
+            | Self::LogJumpRef
+            | Self::Rebase
+            | Self::Abandon => "Log",
             Self::ToggleHunk | Self::ClearHunks => "Diff",
             Self::ToggleDiffLayout => "Diff, Conflicts, PRs",
             Self::ConflictResolveHunk
@@ -422,7 +437,13 @@ impl Action {
     /// to that tab if invoked from elsewhere.
     pub const fn primary_tab(self) -> Option<Tab> {
         match self {
-            Self::LogRevset | Self::LogCompare | Self::Rebase | Self::Abandon => Some(Tab::Log),
+            Self::LogRevset
+            | Self::LogCompare
+            | Self::LogJumpWorkingCopy
+            | Self::LogJumpConflict
+            | Self::LogJumpRef
+            | Self::Rebase
+            | Self::Abandon => Some(Tab::Log),
             Self::ToggleHunk | Self::ClearHunks => Some(Tab::Diff),
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
@@ -501,7 +522,10 @@ impl Action {
             | Self::Activate
             | Self::OpenBlame
             | Self::OpenDiff
-            | Self::OpenEvolog => "Navigation & Tabs",
+            | Self::OpenEvolog
+            | Self::LogJumpWorkingCopy
+            | Self::LogJumpConflict
+            | Self::LogJumpRef => "Navigation & Tabs",
             Self::LogRevset
             | Self::Filter
             | Self::PaneSearch
@@ -591,7 +615,15 @@ impl Action {
     pub fn tab_priority(self, tab: Tab) -> Option<u8> {
         match self {
             // Tab-specific highest-priority actions (priority 3)
-            Self::LogRevset | Self::LogCompare if tab == Tab::Log => Some(3),
+            Self::LogRevset
+            | Self::LogCompare
+            | Self::LogJumpWorkingCopy
+            | Self::LogJumpConflict
+            | Self::LogJumpRef
+                if tab == Tab::Log =>
+            {
+                Some(3)
+            }
             Self::ToggleHunk | Self::ClearHunks if tab == Tab::Diff => Some(3),
             Self::ToggleDiffLayout
                 if matches!(tab, Tab::Diff | Tab::Conflicts | Tab::PullRequests) =>

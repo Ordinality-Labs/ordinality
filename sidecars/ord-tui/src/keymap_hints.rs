@@ -223,6 +223,9 @@ impl Keymap {
                     let diff = self.primary_key(Action::OpenDiff);
                     let desc = self.primary_key(Action::Describe);
                     let revset = self.primary_key(Action::LogRevset);
+                    let jump_wc = self.primary_key(Action::LogJumpWorkingCopy);
+                    let jump_conflict = self.primary_key(Action::LogJumpConflict);
+                    let jump_ref = self.primary_key(Action::LogJumpRef);
                     let compare = self.primary_key(Action::LogCompare);
                     let squash = self.primary_key(Action::Squash);
                     let rebase = self.primary_key(Action::Rebase);
@@ -230,7 +233,10 @@ impl Keymap {
                         HintSegment::same(10, &diff, "Diff"),
                         HintSegment::pair(12, &desc, "Describe", "Desc"),
                         HintSegment::pair(24, &revset, "Revset", "Rev"),
-                        HintSegment::pair(28, &compare, "Compare", "Cmp"),
+                        HintSegment::pair(26, &jump_wc, "Jump @", "@"),
+                        HintSegment::pair(27, &jump_conflict, "Conflict", "!"),
+                        HintSegment::pair(29, &jump_ref, "Ref", "Ref"),
+                        HintSegment::pair(30, &compare, "Compare", "Cmp"),
                         HintSegment::pair(32, &squash, "Squash", "Sq"),
                         HintSegment::pair(40, &rebase, "Rebase", "Reb"),
                         HintSegment::same(14, &palette, "Cmd"),

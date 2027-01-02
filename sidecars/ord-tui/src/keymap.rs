@@ -51,6 +51,9 @@ pub enum Action {
     Activate,
     LogRevset,
     LogCompare,
+    LogJumpWorkingCopy,
+    LogJumpConflict,
+    LogJumpRef,
     Filter,
     PaneSearch,
     SearchNext,
@@ -166,6 +169,11 @@ impl Action {
             "activate" => Some(Self::Activate),
             "log_revset" => Some(Self::LogRevset),
             "log_compare" | "compare_revisions" => Some(Self::LogCompare),
+            "log_jump_working_copy" | "jump_working_copy" | "jump_wc" => {
+                Some(Self::LogJumpWorkingCopy)
+            }
+            "log_jump_conflict" | "jump_conflict" => Some(Self::LogJumpConflict),
+            "log_jump_ref" | "jump_ref" | "jump_branch" => Some(Self::LogJumpRef),
             "filter" => Some(Self::Filter),
             "pane_search" | "search" => Some(Self::PaneSearch),
             "search_next" => Some(Self::SearchNext),
@@ -497,6 +505,9 @@ impl Default for Keymap {
             ),
             (Action::LogRevset, &[KeyBinding::char('/')]),
             (Action::LogCompare, &[KeyBinding::char('m')]),
+            (Action::LogJumpWorkingCopy, &[KeyBinding::char('@')]),
+            (Action::LogJumpConflict, &[KeyBinding::char('!')]),
+            (Action::LogJumpRef, &[KeyBinding::char('b')]),
             (
                 Action::Filter,
                 &[KeyBinding::char('/'), KeyBinding::char('f')],

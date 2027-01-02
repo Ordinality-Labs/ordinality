@@ -42,6 +42,8 @@ pub mod keymap;
 mod keymap_help;
 mod keymap_hints;
 mod keymap_meta;
+#[cfg(test)]
+mod log_revset_jump_tests;
 pub mod modal;
 pub mod model;
 mod model_blame;
