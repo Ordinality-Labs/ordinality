@@ -1,6 +1,6 @@
 //! Repository initialization layout and filesystem capability probes.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -142,24 +142,16 @@ pub(super) fn build_layout(
         auto_pack_loose_objects: DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
         auto_pack_loose_bytes: DEFAULT_AUTO_PACK_LOOSE_BYTES,
     };
-    create_flushed(&temp.join("config"), config.render().as_bytes())?;
+    create_flushed_with_owner(&temp.join("config"), config.render().as_bytes())?;
     // An empty file is an empty Operation_Log.
-    create_flushed(&temp.join("oplog"), b"")?;
-    create_flushed(&temp.join("lock"), b"")?;
+    create_flushed_with_owner(&temp.join("oplog"), b"")?;
+    create_flushed_with_owner(&temp.join("lock"), b"")?;
     for name in ["objects", "signers", "runs"] {
         let path = temp.join(name);
         fs::create_dir(&path).map_err(|e| CliError::io(path.as_path(), e))?;
     }
     flush_dir(temp)?;
     Ok(config)
-}
-
-/// Creates `path` (it must not exist), writes `bytes` and flushes the file.
-fn create_flushed(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    let mut file = File::create_new(path).map_err(|e| CliError::io(path, e))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| CliError::io(path, e))
 }
 
 /// Creates `path` (it must not exist), normalizes its Windows owner on the

@@ -1,11 +1,10 @@
 //! Repository metadata ownership checks and Windows owner normalization.
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::fs;
 use std::fs::File;
 #[cfg(windows)]
 use std::fs::OpenOptions;
-#[cfg(any(windows, test))]
 use std::io;
 use std::path::Path;
 
@@ -33,14 +32,6 @@ pub(crate) fn set_metadata_entries_owner(temp: &Path, entries: &[&str]) -> Resul
 }
 
 #[cfg(windows)]
-fn is_real_file(metadata: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-
-    metadata.is_file() && (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
-}
-
-#[cfg(windows)]
 fn security_handle_real_dir(path: &Path, access: u32) -> io::Result<File> {
     let handle = security_handle(path, access)?;
     let meta = handle.metadata()?;
@@ -49,16 +40,6 @@ fn security_handle_real_dir(path: &Path, access: u32) -> io::Result<File> {
             io::ErrorKind::InvalidData,
             "expected a repository directory",
         ));
-    }
-    Ok(handle)
-}
-
-#[cfg(windows)]
-fn security_handle_real_file(path: &Path, access: u32) -> io::Result<File> {
-    let handle = security_handle(path, access)?;
-    let meta = handle.metadata()?;
-    if !is_real_file(&meta) {
-        return Err(super::not_regular_file_error());
     }
     Ok(handle)
 }
@@ -80,32 +61,14 @@ fn normalize_and_validate_dir(
     )
 }
 
-#[cfg(windows)]
-fn normalize_and_validate_file(
-    path: &Path,
-    user: &crate::windows_owner::Sid,
-) -> Result<(), CliError> {
-    use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_OWNER};
-
-    set_owner_with(
-        path,
-        user,
-        |p| security_handle_real_file(p, READ_CONTROL | WRITE_OWNER),
-        |p| security_handle_real_file(p, READ_CONTROL),
-        crate::windows_owner::file_owner_sid,
-        crate::windows_owner::set_file_owner_sid,
-    )
-}
-
 /// Normalizes ownership and validates entry types and reparse-point safety for
-/// all staged `Repo::init` entries in a single pass before publication.
+/// staged `Repo::init` directories in a single pass before publication.
+/// Staged regular files (`config`, `oplog`, `lock`) normalize ownership on
+/// their creation handles in `init_layout::build_layout`.
 #[cfg(windows)]
 pub(super) fn normalize_and_validate_init_dir(temp: &Path) -> Result<(), CliError> {
     let user = crate::windows_owner::current_process_sid().map_err(|e| CliError::io(temp, e))?;
     normalize_and_validate_dir(temp, user)?;
-    for name in ["config", "lock", "oplog"] {
-        normalize_and_validate_file(&temp.join(name), user)?;
-    }
     for name in ["objects", "signers", "runs"] {
         normalize_and_validate_dir(&temp.join(name), user)?;
     }
@@ -279,52 +242,108 @@ impl WindowsOwnerChecker {
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn set_handle_owner_with<H, S: PartialEq>(
-    path: &Path,
+fn set_handle_owner_with_io<H, S: PartialEq>(
     handle: &H,
     user: &S,
     mut get_owner: impl FnMut(&H) -> io::Result<Option<S>>,
     mut write_owner: impl FnMut(&H, &S) -> io::Result<()>,
-) -> Result<(), CliError> {
-    if get_owner(handle)
-        .map_err(|e| CliError::io(path, e))?
-        .is_some_and(|owner| owner == *user)
-    {
+) -> io::Result<()> {
+    if get_owner(handle)?.is_some_and(|owner| owner == *user) {
         return Ok(());
     }
-    write_owner(handle, user).map_err(|e| CliError::io(path, e))
+    write_owner(handle, user)
+}
+
+#[cfg(test)]
+pub(super) fn set_handle_owner_with<H, S: PartialEq>(
+    path: &Path,
+    handle: &H,
+    user: &S,
+    get_owner: impl FnMut(&H) -> io::Result<Option<S>>,
+    write_owner: impl FnMut(&H, &S) -> io::Result<()>,
+) -> Result<(), CliError> {
+    set_handle_owner_with_io(handle, user, get_owner, write_owner)
+        .map_err(|e| CliError::io(path, e))
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn open_and_set_owner_with<H, S: PartialEq>(
+fn open_and_set_owner_with_io<H, S: PartialEq>(
     path: &Path,
     user: &S,
     mut open_rw: impl FnMut(&Path) -> io::Result<H>,
     mut open_read: impl FnMut(&Path) -> io::Result<H>,
     mut get_owner: impl FnMut(&H) -> io::Result<Option<S>>,
     write_owner: impl FnMut(&H, &S) -> io::Result<()>,
-) -> Result<H, CliError> {
+) -> io::Result<H> {
     let handle = match open_rw(path) {
         Ok(handle) => handle,
         Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
             let ro_handle = match open_read(path) {
                 Ok(handle) => handle,
                 Err(ro_err) if ro_err.kind() == io::ErrorKind::AlreadyExists => {
-                    return Err(CliError::io(path, ro_err));
+                    return Err(ro_err);
                 }
-                Err(_) => return Err(CliError::io(path, err)),
+                Err(_) => return Err(err),
             };
             let matched =
                 get_owner(&ro_handle).is_ok_and(|owner| owner.is_some_and(|sid| sid == *user));
             if matched {
                 return Ok(ro_handle);
             }
-            return Err(CliError::io(path, err));
+            return Err(err);
         }
-        Err(err) => return Err(CliError::io(path, err)),
+        Err(err) => return Err(err),
     };
-    set_handle_owner_with(path, &handle, user, get_owner, write_owner)?;
+    set_handle_owner_with_io(&handle, user, get_owner, write_owner)?;
     Ok(handle)
+}
+
+#[cfg(windows)]
+pub(crate) fn create_and_set_owner_with_io<H, S: PartialEq>(
+    path: &Path,
+    user: &S,
+    mut create_rw: impl FnMut(&Path) -> io::Result<H>,
+    mut create_read: impl FnMut(&Path) -> io::Result<H>,
+    get_owner: impl FnMut(&H) -> io::Result<Option<S>>,
+    write_owner: impl FnMut(&H, &S) -> io::Result<()>,
+    remove_created: impl FnOnce(&Path),
+) -> io::Result<H> {
+    let created = std::cell::Cell::new(false);
+    let result = open_and_set_owner_with_io(
+        path,
+        user,
+        |p| {
+            let handle = create_rw(p)?;
+            created.set(true);
+            Ok(handle)
+        },
+        |p| {
+            let handle = create_read(p)?;
+            created.set(true);
+            Ok(handle)
+        },
+        get_owner,
+        write_owner,
+    );
+    if result.is_err() && created.get() {
+        // The created handle was already dropped inside `open_and_set_owner_with_io`,
+        // so removing `path` succeeds even on Windows without FILE_SHARE_DELETE.
+        remove_created(path);
+    }
+    result
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn open_and_set_owner_with<H, S: PartialEq>(
+    path: &Path,
+    user: &S,
+    open_rw: impl FnMut(&Path) -> io::Result<H>,
+    open_read: impl FnMut(&Path) -> io::Result<H>,
+    get_owner: impl FnMut(&H) -> io::Result<Option<S>>,
+    write_owner: impl FnMut(&H, &S) -> io::Result<()>,
+) -> Result<H, CliError> {
+    open_and_set_owner_with_io(path, user, open_rw, open_read, get_owner, write_owner)
+        .map_err(|e| CliError::io(path, e))
 }
 
 #[cfg(any(windows, test))]
@@ -353,28 +372,40 @@ fn create_new_handle(path: &Path, access: u32) -> io::Result<File> {
 
 /// Creates a new regular file at `path` (failing with `AlreadyExists` if it
 /// already exists) and normalizes its Windows owner SID on the newly created
-/// handle without reopening `path` or its parent directory.
+/// handle without reopening `path` or its parent directory. If owner
+/// normalization fails after file creation, closes the handle and removes
+/// `path`.
 #[cfg(windows)]
-pub(crate) fn create_new_file_with_owner(path: &Path) -> Result<File, CliError> {
+pub(crate) fn create_new_file_with_owner_io(path: &Path) -> io::Result<File> {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_GENERIC_READ, FILE_GENERIC_WRITE, READ_CONTROL, WRITE_OWNER,
     };
 
-    let user = crate::windows_owner::current_process_sid().map_err(|e| CliError::io(path, e))?;
+    let user = crate::windows_owner::current_process_sid()?;
     let base_access = FILE_GENERIC_READ | FILE_GENERIC_WRITE | READ_CONTROL;
-    open_and_set_owner_with(
+    create_and_set_owner_with_io(
         path,
         user,
         |p| create_new_handle(p, base_access | WRITE_OWNER),
         |p| create_new_handle(p, base_access),
         crate::windows_owner::file_owner_sid,
         crate::windows_owner::set_file_owner_sid,
+        |p| {
+            let _ = fs::remove_file(p);
+        },
     )
 }
 
 #[cfg(not(windows))]
+pub(crate) fn create_new_file_with_owner_io(path: &Path) -> io::Result<File> {
+    File::create_new(path)
+}
+
+/// Creates a new regular file at `path` (failing with `AlreadyExists` if it
+/// already exists) and normalizes its Windows owner SID on the newly created
+/// handle without reopening `path` or its parent directory.
 pub(crate) fn create_new_file_with_owner(path: &Path) -> Result<File, CliError> {
-    File::create_new(path).map_err(|e| CliError::io(path, e))
+    create_new_file_with_owner_io(path).map_err(|e| CliError::io(path, e))
 }
 
 #[cfg(windows)]

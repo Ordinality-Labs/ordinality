@@ -400,17 +400,18 @@ impl Repo {
         }
         Config::parse(bytes)?;
         use pqvcs_kernel::sync_policy::sync_file_all;
-        let (temp, mut file) = make_config_temp(&self.dir)?;
+        let (temp, mut file) = temp_name::create_prefixed_temp_file_with_creator(
+            &self.dir,
+            temp_name::CONFIG_TEMP_PREFIX,
+            create_new_file_with_owner_io,
+        )
+        .map_err(|(path, source)| CliError::io(path, source))?;
         if let Err(source) = file.write_all(bytes).and_then(|()| sync_file_all(&file)) {
             drop(file);
             let _ = fs::remove_file(&temp);
             return Err(CliError::io(temp.as_path(), source));
         }
         drop(file);
-        if let Err(err) = set_metadata_entry_owner(&temp) {
-            let _ = fs::remove_file(&temp);
-            return Err(err);
-        }
 
         let target = self.dir.join("config");
         if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target) {
@@ -421,12 +422,6 @@ impl Repo {
         self.config = config;
         Ok(())
     }
-}
-
-/// Creates a unique sibling temporary file in `.ord` for atomic config writes.
-fn make_config_temp(repo_dir: &Path) -> Result<(PathBuf, File), CliError> {
-    temp_name::create_prefixed_temp_file(repo_dir, temp_name::CONFIG_TEMP_PREFIX)
-        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 /// Returns `true` when `path` is already absolute and contains no `.` or `..`
@@ -734,6 +729,8 @@ pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
 }
 
 mod owner;
+#[cfg(all(windows, test))]
+pub(crate) use self::owner::create_and_set_owner_with_io;
 use self::owner::normalize_and_validate_init_dir;
 #[cfg(unix)]
 pub(crate) use self::owner::require_owner;
@@ -742,7 +739,8 @@ pub(crate) use self::owner::set_metadata_entries_owner;
 #[cfg(windows)]
 pub(crate) use self::owner::WindowsOwnerChecker;
 pub(crate) use self::owner::{
-    create_new_file_with_owner, set_metadata_entry_owner, validate_repo_owner_and_read_config,
+    create_new_file_with_owner, create_new_file_with_owner_io, set_metadata_entry_owner,
+    validate_repo_owner_and_read_config,
 };
 #[cfg(test)]
 use self::owner::{

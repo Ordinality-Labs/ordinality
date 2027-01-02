@@ -21,11 +21,11 @@ use crate::repo::lock::{
 use crate::repo::nonblocking::probe_lock_file_nonblocking;
 use crate::repo::{
     check_file_owner, check_oplog_owner, claim, create_flushed_with_owner,
-    create_new_file_with_owner, exists, flush_dir, io_err, lock_open_file, make_init_dir,
-    not_repo_dir_error, open_file_nofollow, probe_repo_dir, read_config_from_file,
-    resolve_lock_wait, set_metadata_entry_owner, unclaim, validate_repo_owner_and_read_config,
-    write_lock_info, Config, LockMode, LockProbeStatus, OplogCheck, Repo, DEFAULT_WORKSPACE_NAME,
-    LOCK_INFO_FILE, LOCK_WAIT_ENV, REPO_DIR,
+    create_new_file_with_owner, create_new_file_with_owner_io, exists, flush_dir, io_err,
+    lock_open_file, make_init_dir, not_repo_dir_error, open_file_nofollow, probe_repo_dir,
+    read_config_from_file, resolve_lock_wait, set_metadata_entry_owner, unclaim,
+    validate_repo_owner_and_read_config, write_lock_info, Config, LockMode, LockProbeStatus,
+    OplogCheck, Repo, DEFAULT_WORKSPACE_NAME, LOCK_INFO_FILE, LOCK_WAIT_ENV, REPO_DIR,
 };
 use crate::temp_name;
 
@@ -525,9 +525,11 @@ impl Repo {
             primary: primary_dir,
         };
         let target = workspace_dir.join(WORKSPACE_POINTER_FILE);
-        let (temp, mut file) = temp_name::create_temp_file(workspace_dir, |suffix| {
-            format!("{WORKSPACE_POINTER_FILE}.tmp-{suffix}")
-        })
+        let (temp, mut file) = temp_name::create_temp_file_with_creator(
+            workspace_dir,
+            |suffix| format!("{WORKSPACE_POINTER_FILE}.tmp-{suffix}"),
+            create_new_file_with_owner_io,
+        )
         .map_err(|(path, source)| io_err(&path, source))?;
         let written = file
             .write_all(pointer.render().as_bytes())
@@ -536,10 +538,6 @@ impl Repo {
         if let Err(e) = written {
             let _ = fs::remove_file(&temp);
             return Err(io_err(&target, e));
-        }
-        if let Err(e) = set_metadata_entry_owner(&temp) {
-            let _ = fs::remove_file(&temp);
-            return Err(e);
         }
         if let Err(e) = pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target) {
             let _ = fs::remove_file(&temp);

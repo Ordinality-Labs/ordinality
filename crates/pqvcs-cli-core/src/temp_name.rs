@@ -185,15 +185,44 @@ pub(crate) fn create_temp_file_alpha(
     create_temp_file_with(dir, next_alpha_suffix, make_name)
 }
 
+/// Creates a new temporary file in `dir` via `create`, retrying on
+/// `ErrorKind::AlreadyExists` with fresh monotonic suffixes.
+pub(crate) fn create_temp_file_with_creator(
+    dir: &Path,
+    make_name: impl Fn(&str) -> String,
+    create: impl FnMut(&Path) -> io::Result<File>,
+) -> Result<(PathBuf, File), (PathBuf, io::Error)> {
+    create_temp_file_inner(dir, next_suffix, make_name, create).map(|(path, file, _)| (path, file))
+}
+
+/// Creates a new temporary file in `dir` named `<prefix><suffix>` via `create`,
+/// retrying on `ErrorKind::AlreadyExists`.
+pub(crate) fn create_prefixed_temp_file_with_creator(
+    dir: &Path,
+    prefix: &str,
+    create: impl FnMut(&Path) -> io::Result<File>,
+) -> Result<(PathBuf, File), (PathBuf, io::Error)> {
+    create_temp_file_with_creator(dir, |suffix| format!("{prefix}{suffix}"), create)
+}
+
 fn create_temp_file_with(
+    dir: &Path,
+    next: impl FnMut() -> String,
+    make_name: impl Fn(&str) -> String,
+) -> Result<(PathBuf, File, String), (PathBuf, io::Error)> {
+    create_temp_file_inner(dir, next, make_name, |path| File::create_new(path))
+}
+
+fn create_temp_file_inner(
     dir: &Path,
     mut next: impl FnMut() -> String,
     make_name: impl Fn(&str) -> String,
+    mut create: impl FnMut(&Path) -> io::Result<File>,
 ) -> Result<(PathBuf, File, String), (PathBuf, io::Error)> {
     for _ in 0..MAX_RETRIES {
         let suffix = next();
         let path = dir.join(make_name(&suffix));
-        match File::create_new(&path) {
+        match create(&path) {
             Ok(file) => return Ok((path, file, suffix)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err((path, err)),
