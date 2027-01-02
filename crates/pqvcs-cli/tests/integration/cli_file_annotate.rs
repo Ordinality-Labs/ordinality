@@ -484,3 +484,205 @@ fn log_follow_tracks_exact_and_fuzzy_renames_across_modes_and_validates_paths() 
     assert!(p_text.contains("+line1"), "{p_text}");
     assert!(!p_text.contains("other.txt"), "{p_text}");
 }
+
+#[test]
+fn blame_highlights_supported_languages_and_honors_syntax_flags_and_env() {
+    use std::ffi::OsStr;
+    use std::fs;
+
+    use pqvcs_cli::term::{strip_ansi, Style};
+    use pqvcs_cli_test_support::{OrdHarness, TestDir};
+
+    let ord = OrdHarness::shared("blame-syntax-highlight");
+    let config_home = TestDir::new("blame-syntax-config-home");
+    let config_home_str = config_home.path().to_str().unwrap();
+
+    let run_with = |args: &[&str], extra_env: &[(&str, Option<&OsStr>)]| {
+        let mut env = vec![
+            ("ORD_CONFIG_HOME", Some(OsStr::new(config_home_str))),
+            ("NO_COLOR", None),
+            ("TERM", Some(OsStr::new("xterm-256color"))),
+            ("ORD_PAGER", None),
+            ("PAGER", None),
+        ];
+        env.extend_from_slice(extra_env);
+        ord.run_in_process_with_env(&ord.work(), args, &env)
+    };
+
+    assert_eq!(run_with(&["init", "--no-git"], &[]).status.code(), Some(0));
+
+    let long_rs = format!("let oversized = \"{}\";\n", "x".repeat(1100));
+    let rs_body = format!(
+        "pub fn greet() -> usize {{\n    let msg = \"hi\"; // \x1b[31mraw\n    42\n}}\n{long_rs}"
+    );
+    fs::create_dir_all(ord.work().join("src")).unwrap();
+    fs::write(ord.work().join("src/lib.rs"), &rs_body).unwrap();
+    fs::write(
+        ord.work().join("app.py"),
+        "def run(n: int) -> str:\n    return \"ok\"\n",
+    )
+    .unwrap();
+    fs::write(
+        ord.work().join("mod.ts"),
+        "export const count: number = 7;\n",
+    )
+    .unwrap();
+    fs::write(
+        ord.work().join("Cargo.toml"),
+        "[package]\nname = \"demo\"\n",
+    )
+    .unwrap();
+    fs::write(
+        ord.work().join("notes.unknownext"),
+        "pub fn plain_only() {}\n",
+    )
+    .unwrap();
+
+    let save = run_with(&["save", "-m", "seed syntax fixtures"], &[]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    let style = Style::colored();
+
+    // 1. Supported languages highlight code tokens and satisfy strip_ansi(colored) == plain.
+    for (path, expected_token) in [
+        ("src/lib.rs", style.syntax_keyword("pub")),
+        ("app.py", style.syntax_keyword("def")),
+        ("mod.ts", style.syntax_keyword("export")),
+        ("Cargo.toml", style.syntax_type("[package]")),
+    ] {
+        let plain_out = run_with(&["--color=never", "blame", path], &[]);
+        assert_eq!(plain_out.status.code(), Some(0), "{}", stderr(&plain_out));
+        let plain = stdout(&plain_out);
+        assert!(
+            !plain.contains('\x1b'),
+            "plain must not contain ANSI: {plain}"
+        );
+
+        let colored_out = run_with(&["--color=always", "blame", path], &[]);
+        assert_eq!(
+            colored_out.status.code(),
+            Some(0),
+            "{}",
+            stderr(&colored_out)
+        );
+        let colored = stdout(&colored_out);
+        assert!(
+            colored.contains(&expected_token),
+            "path={path} missing syntax token {expected_token:?} in:\n{colored}"
+        );
+        assert_eq!(strip_ansi(&colored), plain, "path={path}");
+    }
+
+    // Check Rust-specific escaping, oversized line cap, and --syntax never.
+    let rs_plain = stdout(&run_with(&["--color=never", "blame", "src/lib.rs"], &[]));
+    let rs_colored = stdout(&run_with(&["--color=always", "blame", "src/lib.rs"], &[]));
+    assert!(
+        rs_colored.contains(&style.syntax_number("42")),
+        "{rs_colored}"
+    );
+    assert!(!rs_colored.contains("\x1b[31mraw"), "{rs_colored}");
+    assert!(rs_colored.contains("\\x1b[31mraw"), "{rs_colored}");
+    assert!(
+        rs_colored.contains(&format!(": {long_rs}")),
+        "oversized line must skip syntax highlighting"
+    );
+
+    // 2. `--syntax never` suppresses code syntax SGR while keeping blame gutter styling.
+    let rs_syntax_never = stdout(&run_with(
+        &["--color=always", "blame", "--syntax", "never", "src/lib.rs"],
+        &[],
+    ));
+    assert_eq!(strip_ansi(&rs_syntax_never), rs_plain);
+    assert!(!rs_syntax_never.contains(&style.syntax_keyword("pub")));
+    assert!(
+        rs_syntax_never.contains(&style.line_number("1")),
+        "gutter styling must remain active with --syntax never:\n{rs_syntax_never}"
+    );
+
+    // 3. Unknown extension falls back to plain code while keeping gutter styling.
+    let unknown_plain = stdout(&run_with(
+        &["--color=never", "blame", "notes.unknownext"],
+        &[],
+    ));
+    let unknown_colored = stdout(&run_with(
+        &["--color=always", "blame", "notes.unknownext"],
+        &[],
+    ));
+    assert_eq!(strip_ansi(&unknown_colored), unknown_plain);
+    assert!(!unknown_colored.contains(&style.syntax_keyword("pub")));
+    assert!(unknown_colored.contains(&style.line_number("1")));
+
+    // 4. `--json`, non-TTY default, `NO_COLOR=1` (overriding `ui.color=always`), and `TERM=dumb` emit zero 0x1b bytes.
+    let json_out = run_with(&["blame", "--json", "src/lib.rs"], &[]);
+    assert_eq!(json_out.status.code(), Some(0), "{}", stderr(&json_out));
+    assert!(!stdout(&json_out).contains('\x1b'));
+
+    let non_tty = run_with(&["blame", "src/lib.rs"], &[]);
+    assert_eq!(non_tty.status.code(), Some(0), "{}", stderr(&non_tty));
+    assert!(!stdout(&non_tty).contains('\x1b'));
+
+    assert_eq!(
+        run_with(&["config", "set", "--local", "ui.color", "always"], &[])
+            .status
+            .code(),
+        Some(0)
+    );
+    let ui_color_always = run_with(&["blame", "src/lib.rs"], &[]);
+    assert_eq!(
+        ui_color_always.status.code(),
+        Some(0),
+        "{}",
+        stderr(&ui_color_always)
+    );
+    assert!(stdout(&ui_color_always).contains(&style.syntax_keyword("pub")));
+
+    let no_color = run_with(
+        &["blame", "src/lib.rs"],
+        &[("NO_COLOR", Some(OsStr::new("1")))],
+    );
+    assert_eq!(no_color.status.code(), Some(0), "{}", stderr(&no_color));
+    assert!(!stdout(&no_color).contains('\x1b'));
+
+    let term_dumb = run_with(
+        &["blame", "src/lib.rs"],
+        &[("TERM", Some(OsStr::new("dumb")))],
+    );
+    assert_eq!(term_dumb.status.code(), Some(0), "{}", stderr(&term_dumb));
+    assert!(!stdout(&term_dumb).contains('\x1b'));
+
+    assert_eq!(
+        run_with(&["config", "unset", "--local", "ui.color"], &[])
+            .status
+            .code(),
+        Some(0)
+    );
+
+    // 5. `diff.syntax = never` disables code syntax while `--syntax always` overrides it.
+    assert_eq!(
+        run_with(&["config", "set", "--local", "diff.syntax", "never"], &[])
+            .status
+            .code(),
+        Some(0)
+    );
+    let cfg_never = stdout(&run_with(
+        &["--color=always", "file", "annotate", "src/lib.rs"],
+        &[],
+    ));
+    assert_eq!(strip_ansi(&cfg_never), rs_plain);
+    assert!(!cfg_never.contains(&style.syntax_keyword("pub")));
+    assert!(cfg_never.contains(&style.line_number("1")));
+
+    let cli_override = stdout(&run_with(
+        &[
+            "--color=always",
+            "file",
+            "annotate",
+            "--syntax",
+            "always",
+            "src/lib.rs",
+        ],
+        &[],
+    ));
+    assert_eq!(strip_ansi(&cli_override), rs_plain);
+    assert!(cli_override.contains(&style.syntax_keyword("pub")));
+}

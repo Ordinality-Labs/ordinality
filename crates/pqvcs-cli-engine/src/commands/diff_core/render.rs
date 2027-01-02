@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+#[cfg(test)]
 use pqvcs_kernel::history::EntryKind;
 
 use super::syntax::{detect_language, Language};
@@ -19,8 +20,10 @@ use crate::error::CliError;
 use crate::json::{JsonArray, JsonObject, JsonSink};
 use crate::term::{Presentation, Style};
 use crate::wc::myers::collect_matches;
+pub use highlight::highlight_escaped_line;
 use highlight::{
-    render_change_line_styled, render_context_line_syntax, render_intraline_spans_with_syntax,
+    highlight_optional_line, render_change_line_styled, render_context_line_syntax,
+    render_intraline_spans_with_syntax,
 };
 use pqvcs_cli_core::tree_path;
 
@@ -40,47 +43,8 @@ pub const DEFAULT_SIDE_BY_SIDE_WIDTH: usize = 80;
 mod lines;
 mod side_by_side;
 
-use self::lines::render_word_diff_line_styled;
+use self::lines::{render_word_diff_line_styled, stat_markers};
 pub use self::lines::{split_patch_lines, strip_single_trailing_cr, PatchLine};
-
-fn stat_markers(entry: &FileDiff) -> Vec<String> {
-    let mut markers = Vec::new();
-    if entry.binary {
-        markers.push("binary".to_owned());
-    }
-    match (entry.before_kind, entry.after_kind) {
-        (Some(EntryKind::File), Some(EntryKind::Executable)) => {
-            markers.push("mode 100644 -> 100755".to_owned());
-        }
-        (Some(EntryKind::Executable), Some(EntryKind::File)) => {
-            markers.push("mode 100755 -> 100644".to_owned());
-        }
-        (None, Some(EntryKind::Executable)) | (Some(EntryKind::Executable), None) => {
-            markers.push("executable".to_owned());
-        }
-        _ => {}
-    }
-    if entry.before_kind == Some(EntryKind::Symlink) || entry.after_kind == Some(EntryKind::Symlink)
-    {
-        markers.push("symlink".to_owned());
-    }
-    if entry.before_kind == Some(EntryKind::Conflict)
-        || entry.after_kind == Some(EntryKind::Conflict)
-    {
-        markers.push("conflict".to_owned());
-    }
-    if entry.before_kind == Some(EntryKind::Directory)
-        || entry.after_kind == Some(EntryKind::Directory)
-    {
-        markers.push("directory".to_owned());
-    }
-    if entry.before_kind == Some(EntryKind::Submodule)
-        || entry.after_kind == Some(EntryKind::Submodule)
-    {
-        markers.push("submodule".to_owned());
-    }
-    markers
-}
 
 /// Renders `--name-only` lines after escaping repository paths.
 pub fn render_name_only(out: &mut String, diffs: &[FileDiff]) {
@@ -536,7 +500,12 @@ fn render_unified_patch_lines(
 ///
 /// Escapes all untrusted repository bytes with [`escape`] before applying ANSI
 /// SGR sequences, preserving `strip_ansi(colored) == plain`.
-pub(crate) fn render_hunk_styled(out: &mut String, hunk: &Hunk, style: Style) {
+pub(crate) fn render_hunk_styled(
+    out: &mut String,
+    hunk: &Hunk,
+    language: Option<Language>,
+    style: Style,
+) {
     let _ = writeln!(
         out,
         "{}",
@@ -554,7 +523,7 @@ pub(crate) fn render_hunk_styled(out: &mut String, hunk: &Hunk, style: Style) {
         match line.kind {
             HunkLineKind::Delete => {
                 if !added.is_empty() {
-                    flush_diff_run(out, &mut deleted, &mut added, None, style);
+                    flush_diff_run(out, &mut deleted, &mut added, language, style);
                 }
                 let mut trailing_markers = Vec::new();
                 if !line.has_newline {
@@ -576,15 +545,20 @@ pub(crate) fn render_hunk_styled(out: &mut String, hunk: &Hunk, style: Style) {
                 });
             }
             HunkLineKind::Context => {
-                flush_diff_run(out, &mut deleted, &mut added, None, style);
-                let _ = writeln!(out, " {}", escape(display_bytes));
+                flush_diff_run(out, &mut deleted, &mut added, language, style);
+                let escaped = escape(display_bytes);
+                let _ = writeln!(
+                    out,
+                    " {}",
+                    highlight_optional_line(&escaped, language, style)
+                );
                 if !line.has_newline {
                     let _ = writeln!(out, "{}", style.dim("\\ No newline at end of file"));
                 }
             }
         }
     }
-    flush_diff_run(out, &mut deleted, &mut added, None, style);
+    flush_diff_run(out, &mut deleted, &mut added, language, style);
 }
 
 fn flush_diff_run(
