@@ -699,6 +699,7 @@ class TestPrototypeCliAuditRegressions(_WarrantedProofAuditMixin, unittest.TestC
             patch("docs.prototypes.prototype_audit.audit_walkthrough_pages", return_value=ok_report),
             patch("docs.prototypes.prototype_audit.audit_html_dag_viewer", return_value=ok_report),
             patch("docs.prototypes.prototype_audit.audit_html_rehearse_viewer", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_html_op_timeline_viewer", return_value=ok_report),
             patch("docs.prototypes.prototype_audit.audit_site_assets", return_value=ok_report),
             patch("docs.prototypes.prototype_audit.audit_design_tokens", return_value=ok_report),
             patch("docs.prototypes.prototype_audit.audit_control_states", return_value=ok_report),

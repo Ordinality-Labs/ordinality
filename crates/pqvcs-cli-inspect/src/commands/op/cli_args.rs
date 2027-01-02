@@ -1,6 +1,8 @@
 //! Manual `clap` trait implementations for `op`.
 
-use super::{OpAbandonArgs, OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
+use super::{
+    LogFormat, OpAbandonArgs, OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs,
+};
 
 impl clap::Subcommand for OpCommand {
     fn augment_subcommands(cmd: clap::Command) -> clap::Command {
@@ -168,6 +170,23 @@ impl clap::Args for OpLogArgs {
                 .long("reverse")
                 .help("Reverse output order (oldest first)"),
         );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::value_enum::<LogFormat>("format")
+                .long("format")
+                .value_name("FORMAT")
+                .conflicts_with("json")
+                .default_value({
+                    static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                    DEFAULT
+                        .get_or_init(|| {
+                            clap::ValueEnum::to_possible_value(&(LogFormat::Text))
+                                .map(|v| v.get_name().to_owned())
+                                .unwrap_or_default()
+                        })
+                        .as_str()
+                })
+                .help("Output format (`text`, `dot`, `mermaid`, or `html`)"),
+        );
         cmd
     }
 
@@ -189,6 +208,7 @@ impl clap::FromArgMatches for OpLogArgs {
             since: pqvcs_cli_runtime::cli_args::take_opt(matches, "since")?,
             until: pqvcs_cli_runtime::cli_args::take_opt(matches, "until")?,
             reverse: pqvcs_cli_runtime::cli_args::take_flag(matches, "reverse"),
+            format: pqvcs_cli_runtime::cli_args::take_req(matches, "format")?,
         })
     }
 
