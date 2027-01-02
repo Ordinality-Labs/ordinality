@@ -21,7 +21,10 @@ const ALWAYS_HIDDEN_STRINGS = [
   'Signed Pilot license ready',
   'Reset filter',
   'Email verification code',
-  'Resend code'
+  'Resend code',
+  'Try probe',
+  'JavaScript is disabled',
+  'Run fixture'
 ];
 
 const PREVIEW_HIDDEN_BILLING_STRINGS = [
@@ -65,12 +68,22 @@ export function collectLlmsDiscoveryErrors(path, text, { origin = 'https://ordin
     errors.push(`${label}: unresolved fragment-only Markdown link ${relativeAnchor[0]}`);
   }
 
+  if (/\/blob\/[^/\s)]+\/docs\//.test(text)) {
+    if (!/\/blob\/[^/\s)]+\/docs\/README\.md/.test(text)) {
+      errors.push(`${label}: missing resolved docs/README.md URL in repo-blob mode`);
+    }
+    if (/\/blob\/[^/\s)]+\/docs\/index\.md/.test(text)) {
+      errors.push(`${label}: raw docs/index.md URL found in repo-blob mode`);
+    }
+  }
+
   if (path === '/llms.txt') {
     for (const needle of [
+      'sidecars/ord-tui/README.md',
       'sidecars/ord-mcp/README.md',
+      'editors/vscode/README.md',
       'editors/neovim/README.md',
-      'ord-tui',
-      'editors/vscode',
+      'actions/sign/README.md',
       'actions/verify-proof/README.md',
       'actions/verify-provenance/README.md',
       'examples/parallel-agents-demo/README.md',
@@ -85,6 +98,12 @@ export function collectLlmsDiscoveryErrors(path, text, { origin = 'https://ordin
       }
     }
   } else if (path === '/llms-full.txt') {
+    if (!text.includes('## Ordinality Workbench')) {
+      errors.push(`${label}: missing ## Ordinality Workbench section`);
+    }
+    if (!text.includes(`URL: ${origin}/workbench/`)) {
+      errors.push(`${label}: missing URL: ${origin}/workbench/ in workbench section`);
+    }
     for (const cli of REQUIRED_CLI_PLACEHOLDERS) {
       if (!text.includes(cli)) {
         errors.push(`${label}: missing intact CLI placeholder command ${cli}`);
