@@ -9,7 +9,7 @@ Read .entire/agent-guide.md only when `entire` is on `PATH` for Entire Brain wor
 ## Hard rules
 
 - **Do not run full CI suites manually before pushing.** Iterate with targeted checks (`cargo test -p <pkg>`, `bash scripts/check.sh --worker -p <pkg> -E '<filter>'`, `pwsh scripts/check.ps1 -Quick`); by default `.githooks/pre-push` runs targeted worker checks with `PROPTEST_CASES=16` when Rust paths change (set `ORD_FULL_PREPUSH=1` to run the full validation suite locally), and let CI run the full suite.
-- **Do not manually consolidate PRs into Wave branches.** Green non-draft PRs targeting `main` auto-queue in `.mergify.yml` (batches `1–5`, speculative parallel checks `3`; ruleset `29454572` uses `strict_required_status_checks_policy: false`). Use Draft or `hold` to pause a PR.
+- **Do not manually consolidate PRs into Wave branches.** Green non-draft PRs targeting `main` auto-queue in `.mergify.yml` (`default` batches `1–6` with `3 min` max wait and `max_parallel_checks: 6`; `core-solo` uses 1-PR batches for `pqvcs-kernel`, `pqvcs-keystore`, `.mergify.yml`, and the 5 required-check workflows without interrupting running `default` batches; ruleset `29454572` uses `strict_required_status_checks_policy: false`). Use Draft or `hold` to pause a PR.
 - **Do not bypass or weaken guardrails** (`deny.toml`, `pqvcs-build-firewall`, Gitleaks, action SHA pins, `privacy-guard.py`, tracked hooks).
 - **Never commit agent-injected `.githooks/` shims.**
 - **Local hygiene:** reuse one warm `CARGO_TARGET_DIR` + `sccache`; on Linux set `LC_ALL=C` and a short `TMPDIR` (e.g. `/tmp/ord`).
