@@ -16,7 +16,7 @@
 //!   binary blobs cleanly.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,7 @@ mod blame_provenance;
 mod check_ignore;
 mod ignore_load;
 mod ignore_revs;
+mod list;
 mod search;
 mod show;
 #[cfg(test)]
@@ -61,18 +62,19 @@ use pqvcs_cli_engine::commands::file_blame::{
 };
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, EntryKind, Tree};
+#[cfg(test)]
+use pqvcs_kernel::history::Tree;
+use pqvcs_kernel::history::{Change, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
+#[cfg(test)]
 use pqvcs_kernel::KernelError;
 
 use super::diff::SyntaxChoice;
 use super::file_search::is_binary_content;
 use super::integrate::load_change;
 use super::log::{
-    format_time, hex_prefix, prefix, print, print_paged, warn_unreadable_key, Listing,
-    CHANGE_PREFIX, HEX_PREFIX,
+    format_time, hex_prefix, prefix, warn_unreadable_key, Listing, CHANGE_PREFIX, HEX_PREFIX,
 };
 use super::wc_overlay::resolve_read_only_revision as resolve_ro_rev;
 use super::RunContext;
@@ -83,8 +85,9 @@ use crate::repo::{LockMode, Repo};
 #[cfg(test)]
 use crate::revset;
 use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
-use crate::wc::state::Entry;
-use crate::wc::tree::{flatten, EmptyDirs, TreeCache};
+use crate::wc::portable::NameFolding;
+use crate::wc::state::{Entry, FlatEntries};
+use crate::wc::tree::{EmptyDirs, TreeCache};
 use pqvcs_cli_core::tree_path;
 
 /// Subcommands of `ord file`.
@@ -667,66 +670,25 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = super::open_index_read_only(&repo)?;
     let bridge = super::warn_if_git_stale(ctx, &repo, &idx);
     let resolved = resolve_ro_rev(&repo, &idx, ctx, args.revision.as_deref(), &filters, bridge)?;
-    let rev_id = resolved.rev_id;
-    let change = load_change(&resolved.overlay, &rev_id)?;
-    let entries = flatten_revision_tree(&resolved.overlay, &change.tree)?;
-    let resolved_filters = resolve_path_filters(&entries, &filters, folding)?;
+    list_from_store(&resolved.overlay, &resolved.rev_id, &filters, folding, ctx)
+}
+
+pub(super) fn list_from_store(
+    store: &dyn ObjectStore,
+    rev_id: &ObjectId,
+    filters: &[Vec<u8>],
+    folding: NameFolding,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
+    let change = load_change(store, rev_id)?;
+    let entries = flatten_revision_tree_scoped(store, &change.tree, filters, folding)?;
+    let resolved_filters = resolve_path_filters(&entries, filters, folding)?;
 
     let matched_entries: Vec<(&[u8], &Entry)> = entries
         .iter()
         .filter(|(path, _)| matches_any_filter(path, &resolved_filters))
-        .map(|(path, entry)| (path.as_slice(), entry))
         .collect();
-
-    if ctx.is_json() {
-        let rev_hex = hex::encode(rev_id.digest());
-        let paths_bytes: usize = matched_entries.iter().fold(0usize, |acc, (p, _)| {
-            acc.saturating_add(p.len()).saturating_add(3)
-        });
-        let capacity = 256usize.saturating_add(paths_bytes);
-        let out = json::success_stream("file list", capacity, |w| {
-            w.object(|data| {
-                data.field_str("revision", &rev_hex);
-                data.field_array("files", |arr| {
-                    for (path, _) in &matched_entries {
-                        let path_str = bytes_to_json_str(path);
-                        arr.str(&path_str);
-                    }
-                });
-                data.field_array("conflicted", |arr| {
-                    for (path, entry) in &matched_entries {
-                        if entry.kind == EntryKind::Conflict {
-                            let path_str = bytes_to_json_str(path);
-                            arr.str(&path_str);
-                        }
-                    }
-                });
-            });
-        });
-        return print(&out, ctx);
-    }
-
-    let style = ctx.presentation().style();
-    let mut out = String::new();
-    for (path, entry) in matched_entries {
-        let escaped = escape(path);
-        if entry.kind == EntryKind::Conflict {
-            let _ = writeln!(
-                out,
-                "{} {}",
-                style.conflict(&escaped),
-                style.conflict("(conflicted)")
-            );
-        } else {
-            let styled_path = match entry.kind {
-                EntryKind::Executable => style.added(&escaped),
-                EntryKind::Symlink => style.branch_badge(&escaped),
-                _ => style.path(&escaped),
-            };
-            let _ = writeln!(out, "{styled_path}");
-        }
-    }
-    print_paged(&out, ctx)
+    list::emit_list_output(rev_id, &matched_entries, ctx)
 }
 
 fn write_annotate_json<S: json::JsonSink>(
@@ -784,14 +746,21 @@ struct RevisionMeta {
     origin_path: Vec<u8>,
 }
 
-fn flatten_revision_tree(
+pub(super) fn flatten_revision_tree_scoped(
     store: &dyn ObjectStore,
     tree_id: &ObjectId,
-) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
-    let tree_bytes = store.get(tree_id)?;
-    let tree = Tree::decode(&tree_bytes).map_err(KernelError::from)?;
-    let mut entries = BTreeMap::new();
-    flatten(store, &tree, &mut entries, None, EmptyDirs::Omit)?;
+    filters: &[Vec<u8>],
+    folding: NameFolding,
+) -> Result<FlatEntries, CliError> {
+    let mut entries = FlatEntries::new();
+    TreeCache::new(store).flatten_entries_scoped(
+        tree_id,
+        filters,
+        folding,
+        &mut entries,
+        None,
+        EmptyDirs::Omit,
+    )?;
     Ok(entries)
 }
 
@@ -817,10 +786,10 @@ fn matches_any_filter(path: &[u8], filters: &[Vec<u8>]) -> bool {
         .any(|prefix| tree_path::path_matches_prefix(path, prefix, strict))
 }
 
-fn resolve_path_filters(
-    entries: &BTreeMap<Vec<u8>, Entry>,
+pub(super) fn resolve_path_filters(
+    entries: &FlatEntries,
     filters: &[Vec<u8>],
-    folding: crate::wc::portable::NameFolding,
+    folding: NameFolding,
 ) -> Result<Vec<Vec<u8>>, CliError> {
     let mut resolved = Vec::with_capacity(filters.len());
     for filter in filters {
@@ -828,9 +797,7 @@ fn resolve_path_filters(
             resolved.push(Vec::new());
             continue;
         }
-        let Some(matched) =
-            tree_path::resolve_path_filter(entries.keys().map(Vec::as_slice), filter, folding)?
-        else {
+        let Some(matched) = tree_path::resolve_path_filter(entries.keys(), filter, folding)? else {
             return Err(CliError::PathNotFound(filter.clone()));
         };
         resolved.push(matched);
@@ -856,6 +823,8 @@ fn bytes_to_json_str(bytes: &[u8]) -> Cow<'_, str> {
     }
 }
 
+#[cfg(test)]
+mod scoped_tests;
 #[cfg(test)]
 mod tests;
 

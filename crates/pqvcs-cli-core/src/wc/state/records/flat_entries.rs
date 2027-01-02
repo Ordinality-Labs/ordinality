@@ -131,7 +131,7 @@ impl FlatEntries {
     }
 
     /// Iterates over paths in ascending order.
-    pub fn keys(&self) -> impl DoubleEndedIterator<Item = &[u8]> + ExactSizeIterator {
+    pub fn keys(&self) -> impl DoubleEndedIterator<Item = &[u8]> + ExactSizeIterator + Clone {
         self.inner.keys()
     }
 
