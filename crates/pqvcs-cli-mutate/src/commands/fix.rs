@@ -2,6 +2,8 @@
 //! [-n|--dry-run] [--force]` — format matching files across a stack of mutable
 //! revisions in one atomic `op_type::REBASE` operation.
 
+#[cfg(test)]
+mod cache_tests;
 mod output;
 mod runner;
 #[cfg(test)]
@@ -372,7 +374,7 @@ fn compute_fix(
 
     let now = SystemClock.now();
     let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
-    let mut tree_cache = TreeCache::new(store);
+    let mut tree_cache = TreeCache::with_local_stats(store, repo);
     let fmt_cache = FormatterCache::new();
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
@@ -614,6 +616,10 @@ fn compute_fix(
         if !conflicts.is_empty() {
             conflicted_revs.push((new_id, conflicts));
         }
+    }
+
+    if !dry_run {
+        tree_cache.persist_local_stats(repo);
     }
 
     if created.is_empty() {
