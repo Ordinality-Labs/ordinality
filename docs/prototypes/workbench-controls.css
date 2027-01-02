@@ -622,13 +622,6 @@
   border-radius: 0 calc(var(--radius-sm) - 1px) calc(var(--radius-sm) - 1px) 0;
 }
 
-.stepper-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-  position: relative;
-  z-index: 1;
-}
-
 .stepper-btn:hover:not(:disabled) {
   background: var(--surface-low);
 }
@@ -820,4 +813,7 @@
   font-weight: 600;
   color: var(--accent);
 }
+}
+@layer workbench-overrides {
+.stepper-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; position: relative; z-index: 1; }
 }
