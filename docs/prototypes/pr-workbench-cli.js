@@ -69,6 +69,72 @@
     return ['gh', 'api', 'graphql', '-f', 'query=' + mutation, '-f', 'threadId=' + threadId];
   }
 
+  function buildPrUrl(forge, prNumber) {
+    var repo = (forge && forge.repo) || '';
+    return forge && forge.id === 'gitlab'
+      ? 'https://gitlab.com/' + repo + '/-/merge_requests/' + prNumber
+      : 'https://github.com/' + repo + '/pull/' + prNumber;
+  }
+
+  function buildPrHeadOid(pr) {
+    if (pr && pr.headOid) return String(pr.headOid);
+    var m = pr && pr.proofFile ? String(pr.proofFile).match(/([0-9a-f]{8})/i) : null;
+    var seed = m ? m[1].toLowerCase() : ('00000000' + String((pr && pr.number) || 0)).slice(-8);
+    return seed + 'e0b74d3a1c92f8015a3b6e2d9041c7f2';
+  }
+
+  function buildPrUnifiedDiff(pr, relDiffPathFn) {
+    if (!pr || !pr.diffFile || !Array.isArray(pr.diffLines)) return null;
+    var path = typeof relDiffPathFn === 'function' ? relDiffPathFn(pr.diffFile) : String(pr.diffFile).replace(/^[A-Z]\s+/, '');
+    return '--- a/' + path + '\n+++ b/' + path + '\n' + String(pr.hunkHeader || '') + '\n' + pr.diffLines.map(function (l) { return l.sign + l.text; }).join('\n');
+  }
+
+  function buildPrListInput(forge, state) {
+    return {
+      forge: forge.id, repo: forge.repo, state: state || 'open',
+      requests: (forge.items || []).map(function (it) {
+        return { number: it.number, title: it.title || '', state: it.state || 'open', author: it.author || 'reviewer', base_ref: it.base || 'main', head_ref: it.branch || '', head_oid: buildPrHeadOid(it), url: buildPrUrl(forge, it.number) };
+      })
+    };
+  }
+
+  function buildPrViewInput(forge, pr, opts) {
+    var o = opts || {};
+    return {
+      forge: forge.id, repo: forge.repo, number: pr.number, title: pr.title || '', state: pr.state || 'open',
+      author: pr.author || 'reviewer', base_ref: pr.base || 'main', head_ref: pr.branch || '', head_oid: buildPrHeadOid(pr),
+      url: buildPrUrl(forge, pr.number), body: pr.body || (pr.rehearsal && pr.rehearsal.summary) || '',
+      draft: Boolean(pr.draft), diff: o.noDiff ? null : buildPrUnifiedDiff(pr, o.relDiffPath)
+    };
+  }
+
+  function buildPrChecksInput(forge, pr) {
+    var checksUrl = buildPrUrl(forge, pr.number) + '/checks';
+    return {
+      forge: forge.id, repo: forge.repo, number: pr.number,
+      checks: (pr.checks || []).map(function (c) {
+        var bucket = c.status === 'pass' ? 'pass' : c.status === 'fail' ? 'fail' : 'pending';
+        return { name: c.name, state: c.status || bucket, bucket: bucket, url: checksUrl, job_id: null, run_id: null };
+      })
+    };
+  }
+
+  function buildPrMergeInput(forge, pr, args) {
+    var a = args || [];
+    var method = hasFlag(a, '--squash') ? 'squash' : hasFlag(a, '--rebase') ? 'rebase' : 'merge';
+    return { forge: forge.id, repo: forge.repo, number: pr.number, method: method, delete_branch: hasFlag(a, '--delete-branch'), auto: hasFlag(a, '--auto'), queue: hasFlag(a, '--queue'), dry_run: true };
+  }
+
+  function buildPrCheckoutInput(forge, pr, args) {
+    var a = args || [], wsPath = readFlagValue(a, '--workspace'), isolated = Boolean(wsPath) || hasFlag(a, '--isolated');
+    return {
+      forge: forge.id, repo: forge.repo, number: pr.number, dry_run: true, isolated: isolated,
+      workspace: isolated ? (wsPath ? wsPath.split('/').pop() : 'pr-' + pr.number) : null,
+      workspace_path: isolated ? (wsPath || '.ord/pr-workspaces/pr-' + pr.number) : null,
+      colocated_synced: false, warnings: []
+    };
+  }
+
   function extractPrNumber(args) {
     var valueFlags = { '--forge': true, '--proof': true, '--body': true, '-b': true, '--path': true, '--line': true, '--title': true, '--thread': true, '--state': true };
     for (var i = 0; i < args.length; i += 1) {
@@ -157,17 +223,14 @@
           return;
         }
         var rPr = resolved.pr;
-        ctx.setOutput(fullCmd, global.OrdCliEnvelope.buildRehearsePr({
-          forge: resolved.forge.id,
-          repo: resolved.forge.repo,
-          number: rPr.number,
-          read_only: true,
-          clean_merge: rPr.rehearsal.clean,
-          conflicts: rPr.rehearsal.conflicts,
-          objects_written: rPr.rehearsal.objectsWritten,
-          summary: rPr.rehearsal.summary
-        }, { pretty: true }));
-        ctx.announce('Rehearsed ' + resolved.forge.itemTerm + ' ' + resolved.forge.itemPrefix + rPr.number + ': ' + rPr.rehearsal.summary);
+        ctx.setOutput(
+          fullCmd,
+          global.OrdCliEnvelope.buildRehearsePr(
+            buildPrViewInput(resolved.forge, rPr, { noDiff: hasFlag(rehearseArgs, '--no-diff'), relDiffPath: ctx.relDiffPath }),
+            { pretty: true }
+          )
+        );
+        ctx.announce('Deprecated command: use ord pr view instead. Viewed ' + resolved.forge.itemTerm + ' ' + resolved.forge.itemPrefix + rPr.number + ' ' + rPr.title + '.');
         return;
       }
 
@@ -186,16 +249,7 @@
       var pr = target.pr;
 
       if (sub === 'list') {
-        emitPr(fullCmd, 'list', {
-          forge: forge.id,
-          cli: forge.cli,
-          repo: forge.repo,
-          state: readFlagValue(args, '--state') || 'open',
-          count: forge.items.length,
-          requests: forge.items.map(function (it) {
-            return { number: it.number, branch: it.branch, base: it.base, stack: it.stackLabel, proof_verified: it.proofVerified };
-          })
-        });
+        emitPr(fullCmd, 'list', buildPrListInput(forge, readFlagValue(args, '--state') || 'open'));
         ctx.announce('Listed ' + forge.items.length + ' requests for ' + forge.repo + ' (' + forge.label + ').');
         return;
       }
@@ -229,7 +283,7 @@
             return {
               number: it.number,
               branch: it.branch,
-              rehearsal_clean: it.rehearsal.clean,
+              clean: it.rehearsal.clean,
               proof_verified: it.proofVerified,
               verdict: it.rehearsal.clean && it.proofVerified ? 'ready' : 'blocked'
             };
@@ -271,23 +325,13 @@
       }
 
       if (sub === 'view') {
-        emitPr(fullCmd, 'view', {
-          forge: forge.id,
-          repo: forge.repo,
-          number: pr.number,
-          title: pr.title,
-          head: pr.branch,
-          base: pr.base,
-          stack: pr.stackLabel,
-          proof_bundle: pr.proofPath,
-          rehearsal: pr.rehearsal
-        });
+        emitPr(fullCmd, 'view', buildPrViewInput(forge, pr, { noDiff: hasFlag(args, '--no-diff'), relDiffPath: ctx.relDiffPath }));
         ctx.announce('Viewed ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ' ' + pr.title + '.');
         return;
       }
 
       if (sub === 'checks') {
-        emitPr(fullCmd, 'checks', { forge: forge.id, repo: forge.repo, number: pr.number, checks: pr.checks || [] });
+        emitPr(fullCmd, 'checks', buildPrChecksInput(forge, pr));
         ctx.announce('Loaded CI checks for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
       }
@@ -424,32 +468,26 @@
       if (sub === 'merge') {
         var mergeTrust = evaluatePrProofTrust(pr);
         if (mergeTrust.refused) {
-          emitPr(fullCmd, 'merge', {
-            forge: forge.id,
-            action: 'merge_refused',
-            number: pr.number,
-            status: 'refused',
-            reason: 'proof signer ' + mergeTrust.signerLabel + ' ' + mergeTrust.stateWord,
-            proof_bundle: pr.proofPath,
-            objects_written: 0
-          });
+          ctx.setOutput(
+            fullCmd,
+            global.OrdCliEnvelope.cliErrorEnvelope(
+              'pr merge',
+              'proof_refused',
+              'merge blocked: proof signer ' + mergeTrust.signerLabel + ' ' + mergeTrust.stateWord,
+              'Re-trust the signer or attach a verified proof bundle before merging.',
+              { pretty: true }
+            )
+          );
           ctx.announce('Merge blocked for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ': proof signer ' + mergeTrust.stateWord + '.');
           return;
         }
-        emitPr(fullCmd, 'merge', {
-          forge: forge.id,
-          action: 'merge_dry_run',
-          number: pr.number,
-          target_base: pr.base,
-          rehearsal_clean: pr.rehearsal.clean,
-          objects_written: 0
-        });
+        emitPr(fullCmd, 'merge', buildPrMergeInput(forge, pr, args));
         ctx.announce('Previewed merge for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
       }
 
       if (sub === 'checkout') {
-        emitPr(fullCmd, 'checkout', { forge: forge.id, repo: forge.repo, number: pr.number, branch: pr.branch, dry_run: true, colocated_sync: 'planned' });
+        emitPr(fullCmd, 'checkout', buildPrCheckoutInput(forge, pr, args));
         ctx.announce('Previewed checkout for ' + pr.branch + '.');
         return;
       }
@@ -736,6 +774,11 @@
     create: create,
     bindOutputToolbar: bindOutputToolbar,
     buildThreadCommand: buildThreadCommand,
+    buildPrListInput: buildPrListInput,
+    buildPrViewInput: buildPrViewInput,
+    buildPrChecksInput: buildPrChecksInput,
+    buildPrMergeInput: buildPrMergeInput,
+    buildPrCheckoutInput: buildPrCheckoutInput,
     evaluatePrProofTrust: evaluatePrProofTrust,
     syncPrProofTrustUi: syncPrProofTrustUi
   };
