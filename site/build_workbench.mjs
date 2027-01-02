@@ -1,5 +1,24 @@
 import vm from 'node:vm';
 
+export const WORKBENCH_TITLE = 'Ordinality Workbench | Interactive browser walkthrough';
+export const WORKBENCH_DESCRIPTION =
+  'Explore Ordinality in your browser: inspect working-copy diffs, review signed agent runs, try selective undo, and verify proofs interactively.';
+
+export function extractWorkbenchViews(rawHtml) {
+  const views = [];
+  const seen = new Set();
+  const tabRe = /<button\b[^>]*class="[^"]*\bnav-tab\b[^"]*"[^>]*data-view="([^"]+)"[^>]*>([\s\S]*?)<\/button>/gi;
+  for (const match of rawHtml.matchAll(tabRe)) {
+    const id = match[1].trim();
+    const label = match[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    if (!id || !label || seen.has(id)) continue;
+    seen.add(id);
+    views.push({ hash: `#${id}`, label });
+  }
+  views.push({ hash: '#working-copy?cli=1', label: 'CLI Command Drawer' });
+  return views;
+}
+
 export const workbenchCoreCssFiles = [
   'tokens.css',
   'control-states.css',
@@ -308,7 +327,8 @@ export function prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeH
     changes,
     conflicts
   });
-  return { revId: rev.id, filePath: selectedFile, diffHtml: hunksHtml, fileTreeHtml, patchShelfHtml, statusOutput };
+  const repositories = (fixtures.repositories || []).map(r => r.id).filter(Boolean);
+  return { revId: rev.id, repoId, repositories, filePath: selectedFile, diffHtml: hunksHtml, fileTreeHtml, patchShelfHtml, statusOutput };
 }
 
 export function packageWorkbenchIndex({
@@ -350,9 +370,8 @@ export function packageWorkbenchIndex({
   let coreCssInserted = false;
   let coreJsInserted = false;
 
-  const workbenchTitle = 'Ordinality Workbench | Interactive browser walkthrough';
-  const workbenchDescription =
-    'Explore Ordinality in your browser: inspect working-copy diffs, review signed agent runs, try selective undo, and verify proofs interactively.';
+  const workbenchTitle = WORKBENCH_TITLE;
+  const workbenchDescription = WORKBENCH_DESCRIPTION;
   const escapedSocialImageAlt = escapeHtmlAttr(socialImageAlt);
   const workbenchHead = [
     `<title>${workbenchTitle}</title>`,
@@ -526,4 +545,14 @@ export function bundleWorkbench({
     rewriteAssetRefs,
     minifyHtml
   }));
+  const otherRepos = ssrInit.repositories.filter(id => id !== ssrInit.repoId);
+  const repoSummary = otherRepos.length > 0
+    ? ` Default fixture workspace: \`${ssrInit.repoId}\` at \`${ssrInit.revId}\` (\`${ssrInit.filePath}\`); also includes ${otherRepos.map(id => `\`${id}\``).join(' and ')}.`
+    : '';
+  return {
+    title: WORKBENCH_TITLE,
+    description: WORKBENCH_DESCRIPTION,
+    fixtureSummary: `Interactive 12-view client-side workbench running on local static fixtures modeled on \`ord\` CLI output with no daemon or server required.${repoSummary}`,
+    views: extractWorkbenchViews(rawIndexHtml)
+  };
 }

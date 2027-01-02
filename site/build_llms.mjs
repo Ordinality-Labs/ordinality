@@ -35,6 +35,15 @@ const VOID_HTML_ELEMENTS = new Set([
   'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'
 ]);
 
+const CHROME_BUTTON_CLASSES = new Set([
+  'copy',
+  'capability-probe',
+  'filter-btn',
+  'fixture-run',
+  'fixture-format',
+  'docs-filter-reset'
+]);
+
 function decodeEntities(text) {
   return text.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g, (match, dec, hex, named) => {
     if (dec) return String.fromCodePoint(Number(dec));
@@ -205,7 +214,13 @@ export function htmlToMarkdown(origin, html, pagePath = '/') {
   const inlineCodes = [];
   let text = stripHiddenElements(html)
     .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '')
-    .replace(/<button\b[^>]*class="[^"]*\bcopy\b[^"]*"[^>]*>[\s\S]*?<\/button>/gi, '')
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, '')
+    .replace(/<button\b([^>]*)>[\s\S]*?<\/button>/gi, (match, attrs) => {
+      const classMatch = attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      if (!classMatch) return match;
+      const classes = (classMatch[1] ?? classMatch[2] ?? '').trim().split(/\s+/);
+      return classes.some(cls => CHROME_BUTTON_CLASSES.has(cls)) ? '' : match;
+    })
     .replace(/<span\b[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/span>/gi, '')
     .replace(/<pre\b[^>]*>\s*<code\b[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_, code) => {
       const idx = codeBlocks.push(decodeEntities(code).replace(/\r\n/g, '\n').trimEnd()) - 1;
@@ -318,7 +333,36 @@ export function buildLlmsTxt({ origin, pages, repoDocEntries }) {
   ].join('\n');
 }
 
-export function buildLlmsFullTxt({ origin, repo, docs, walkthrough, pages, renderedPages }) {
+function formatWorkbenchSection(origin, workbenchSummary) {
+  const lines = [
+    '## Ordinality Workbench',
+    '',
+    `URL: ${origin}/workbench/`,
+    '',
+    decodeEntities(workbenchSummary.description)
+  ];
+  if (workbenchSummary.fixtureSummary) {
+    lines.push('', decodeEntities(workbenchSummary.fixtureSummary));
+  }
+  if (Array.isArray(workbenchSummary.views) && workbenchSummary.views.length > 0) {
+    lines.push('', '### Workbench views', '');
+    for (const view of workbenchSummary.views) {
+      lines.push(`- [${decodeEntities(view.label)}](${origin}/workbench/${view.hash})`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function buildLlmsFullTxt({
+  origin,
+  repo,
+  docs,
+  docsIndexUrl,
+  walkthrough,
+  pages,
+  renderedPages,
+  workbenchSummary = null
+}) {
   const sections = renderedPages.map(({ path, title, description, html }) => {
     const mainMatch = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i);
     const mainMarkdown = htmlToMarkdown(origin, mainMatch ? mainMatch[1] : '', path);
@@ -332,6 +376,9 @@ export function buildLlmsFullTxt({ origin, repo, docs, walkthrough, pages, rende
       mainMarkdown
     ].join('\n');
   });
+  if (workbenchSummary) {
+    sections.push(formatWorkbenchSection(origin, workbenchSummary));
+  }
   return [
     '# Ordinality',
     '',
@@ -339,7 +386,7 @@ export function buildLlmsFullTxt({ origin, repo, docs, walkthrough, pages, rende
     '',
     `Site: ${origin}/`,
     `Repository: ${repo}`,
-    `Documentation: ${docs}/index.md`,
+    `Documentation: ${docsIndexUrl || `${docs}/index.md`}`,
     `Walkthrough: ${resolveUrl(origin, walkthrough)}`,
     '',
     sections.join('\n\n---\n\n'),
