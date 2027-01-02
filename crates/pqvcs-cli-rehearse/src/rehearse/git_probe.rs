@@ -3,8 +3,8 @@
 //! Every call here is a Git command that only reads: `for-each-ref`,
 //! `rev-parse`, `cat-file --batch-check`, `cat-file --batch`, `merge-base`,
 //! and `rev-list`.
-//! The Git configuration is read with `read_uncached`, which unlike
-//! `config::read` writes no cache file under `.ord`.
+//! The Git configuration is read with `config::find_and_read_read_only`, which
+//! reuses a valid `.ord/git/config-cache` without writing under `.ord`.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -16,9 +16,9 @@ use super::types::{Probe, State};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
-use crate::git::config::{self, GitConfig};
+use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::objects::{parse_tree, CatFile, CatFileCheck};
-use crate::git::{colocate, import};
+use crate::git::{colocate, import, refs};
 use crate::repo::Repo;
 
 /// Tree entry modes `git/import.rs` accepts.
@@ -135,14 +135,22 @@ impl GitAccess {
 
 impl GitCtx {
     fn open(repo: &Repo) -> Result<Self, String> {
-        let git = Git::find(repo.root()).map_err(|unavailable| unavailable.0.to_owned())?;
-        let config = config::read_uncached(&git).map_err(|error| error.to_string())?;
+        let (git, config) = match config::find_and_read_read_only(repo) {
+            Ok(FoundGitConfig::Ready(git, config)) => (git, *config),
+            Ok(FoundGitConfig::Unavailable(unavailable)) => {
+                return Err(unavailable.0.to_owned());
+            }
+            Err(error) => return Err(error.to_string()),
+        };
         let format = config.object_format;
         let shallow = import::shallow_commits(&git, format).map_err(|error| error.to_string())?;
-        let head = match run(&git, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
-            Ok(out) => Some(text(&out)),
-            Err(error) if exit_status(&error) == Some(1) => None,
-            Err(error) => return Err(error.to_string()),
+        let head = match refs::read_head_and_commit(git.git_dir(), &config, &git) {
+            Ok((_, id)) => id.map(|id| hex::encode(id.bytes())),
+            Err(_) => match run(&git, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
+                Ok(out) => Some(text(&out)),
+                Err(error) if exit_status(&error) == Some(1) => None,
+                Err(error) => return Err(error.to_string()),
+            },
         };
         Ok(Self {
             git,
