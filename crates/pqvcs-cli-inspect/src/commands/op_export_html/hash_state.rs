@@ -4,7 +4,6 @@
 pub(super) const JS_HASH: &str = r#"
 (function () {
   var VALID_ACTORS = { all: true, human: true, agent: true, bridge: true };
-
   function resolveOpIdx(ops, token) {
     if (!token || !ops || !ops.length) return -1;
     var needle = String(token).trim().toLowerCase();
@@ -14,6 +13,12 @@ pub(super) const JS_HASH: &str = r#"
     }
     for (var j = 0; j < ops.length; j++) {
       if (ops[j].opId && ops[j].opId.toLowerCase() === needle) return j;
+    }
+    if (/^#\d+$/.test(needle)) {
+      var posStr = needle.slice(1);
+      for (var k = 0; k < ops.length; k++) {
+        if (String(ops[k].position) === posStr) return k;
+      }
     }
     return -1;
   }
@@ -27,6 +32,7 @@ pub(super) const JS_HASH: &str = r#"
   }
 
   function readHashState(ops, controls) {
+    var ctrl = controls || {};
     var out = {
       opIdx: -1,
       cmpIdx: -1,
@@ -44,12 +50,12 @@ pub(super) const JS_HASH: &str = r#"
       var actor = params.get('actor');
       if (actor && VALID_ACTORS[actor]) out.actor = actor;
       var ty = params.get('type');
-      if (ty && hasSelectOption(controls.typeFilter, ty)) out.type = ty;
+      if (ty && hasSelectOption(ctrl.typeFilter, ty)) out.type = ty;
       var run = params.get('run');
-      if (run && hasSelectOption(controls.runFilter, run)) out.run = run;
+      if (run && hasSelectOption(ctrl.runFilter, run)) out.run = run;
       var undone = params.get('undone');
-      if (undone === 'hide') out.hideUndone = true;
-      else if (undone === 'only') out.undoneOnly = true;
+      if (undone === 'hide' && ctrl.hideUndoneBtn !== null) out.hideUndone = true;
+      else if (undone === 'only' && ctrl.undoneChip !== null) out.undoneOnly = true;
       var q = params.get('q');
       if (q) out.q = q.trim();
       var opIdx = resolveOpIdx(ops, params.get('op'));
@@ -64,10 +70,9 @@ pub(super) const JS_HASH: &str = r#"
   function writeHashState(state) {
     try {
       var params = new URLSearchParams();
-      if (state.op && (state.forceOp || state.selectedIdx > 0)) params.set('op', state.op);
-      if (state.cmp && state.compareIdx !== -1 && state.compareIdx !== state.selectedIdx) {
-        params.set('cmp', state.cmp);
-      }
+      var hasCompare = !!(state.cmp && state.compareIdx !== -1 && state.compareIdx !== state.selectedIdx);
+      if (state.op && (state.forceOp || state.selectedIdx > 0 || hasCompare)) params.set('op', state.op);
+      if (hasCompare) params.set('cmp', state.cmp);
       if (state.actor && state.actor !== 'all' && VALID_ACTORS[state.actor]) params.set('actor', state.actor);
       if (state.type && state.type !== 'all') params.set('type', state.type);
       if (state.run && state.run !== 'all') params.set('run', state.run);
@@ -341,6 +346,11 @@ pub(super) const JS_HASH: &str = r#"
       });
     }
   }
+
+  window.__ordOpHash = {
+    readHashState: readHashState,
+    writeHashState: writeHashState
+  };
 
   window.__ordOpExtras = {
     readHashState: readHashState,

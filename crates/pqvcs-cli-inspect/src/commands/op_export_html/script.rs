@@ -158,7 +158,7 @@ pub(super) const JS: &str = r#"
     }
     if (compareIdx !== -1 && compareIdx !== selectedIdx && yByIdx[selectedIdx] !== undefined && yByIdx[compareIdx] !== undefined) {
       railSvg.appendChild(svgEl('line', {
-        class: 'rail-spine-range',
+        class: 'rail-spine-range rail-range-span',
         x1: spineX, y1: Math.min(yByIdx[selectedIdx], yByIdx[compareIdx]),
         x2: spineX, y2: Math.max(yByIdx[selectedIdx], yByIdx[compareIdx])
       }));
@@ -222,6 +222,7 @@ pub(super) const JS: &str = r#"
 
       var cls = 'rail-node-shape ' + (op.undone ? 'rail-node-undone' : (op.actor === 'agent' ? 'rail-node-agent' : (op.actor === 'bridge' ? 'rail-node-bridge' : 'rail-node-human')));
       if (isSelected) cls += ' rail-node-selected';
+      if (isCompare) cls += ' rail-node-compare';
       if (op.actor === 'agent') {
         var x = spineX, y = pt.y, d = 7;
         g.appendChild(svgEl('polygon', { class: cls, points: x + ',' + (y - d) + ' ' + (x + d) + ',' + y + ' ' + x + ',' + (y + d) + ' ' + (x - d) + ',' + y }));
@@ -248,6 +249,10 @@ pub(super) const JS: &str = r#"
     }
     if (visibleIndices.length > 0 && visibleIndices.indexOf(selectedIdx) === -1) {
       selectedIdx = visibleIndices[0];
+      if (compareIdx === selectedIdx) {
+        compareIdx = -1;
+        comparePicking = false;
+      }
     }
 
     while (streamEl.firstChild) streamEl.removeChild(streamEl.firstChild);
@@ -256,7 +261,6 @@ pub(super) const JS: &str = r#"
     var hasRange = compareIdx !== -1 && compareIdx !== selectedIdx;
     var rangeMin = hasRange ? Math.min(selectedIdx, compareIdx) : -1;
     var rangeMax = hasRange ? Math.max(selectedIdx, compareIdx) : -1;
-
     visibleIndices.forEach(function (idx) {
       var op = ops[idx];
       var isSel = idx === selectedIdx;
@@ -295,6 +299,12 @@ pub(super) const JS: &str = r#"
       btn.appendChild(meta);
 
       btn.addEventListener('click', function (ev) { handleOpActivate(idx, ev.shiftKey, false); });
+      btn.addEventListener('keydown', function (ev) {
+        if ((ev.key === 'Enter' || ev.key === ' ') && ev.shiftKey) {
+          ev.preventDefault();
+          handleOpActivate(idx, true, false);
+        }
+      });
       btn.addEventListener('mouseenter', function () { setHoveredIdx(idx, true); });
       btn.addEventListener('mouseleave', function () { setHoveredIdx(idx, false); });
       streamEl.appendChild(btn);
@@ -369,20 +379,11 @@ pub(super) const JS: &str = r#"
     banner.appendChild(actions);
     rangePanel.appendChild(banner);
 
-    var stats = window.__ordOpExtras ? window.__ordOpExtras.computeRangeStats(ops, selectedIdx, compareIdx) : { opCount: 0, undoneCount: 0, createdCount: 0, netDeltas: [] };
-    var summary = el('div', 'range-summary');
-    summary.id = 'range-summary';
-    summary.appendChild(el('div', 'range-summary-title', 'Range Summary'));
-    var parts = [
-      stats.opCount + (stats.opCount === 1 ? ' operation' : ' operations'),
-      stats.createdCount + (stats.createdCount === 1 ? ' created rev' : ' created revs')
-    ];
-    if (stats.undoneCount > 0) parts.push(stats.undoneCount + ' undone');
-    parts.push(stats.netDeltas.length + (stats.netDeltas.length === 1 ? ' net branch delta' : ' net branch deltas'));
-    summary.appendChild(el('div', 'range-summary-text', parts.join(' \u00b7 ')));
-    if (stats.netDeltas.length > 0) summary.appendChild(makeDeltaList(stats.netDeltas));
-    summary.appendChild(makeCliRow('ord op diff --from ' + opA.opPrefix + ' --to ' + opB.opPrefix));
-    rangePanel.appendChild(summary);
+    if (window.__ordOpRange) {
+      var card = window.__ordOpRange.buildRangeSummary(ops, opA, opB);
+      card.appendChild(makeCliRow('ord op diff --from ' + opA.opPrefix + ' --to ' + opB.opPrefix));
+      rangePanel.appendChild(card);
+    }
   }
 
   function renderDetails() {
@@ -452,41 +453,30 @@ pub(super) const JS: &str = r#"
 
     if (op.gitSync) detailBody.appendChild(makeKv('Git Sync', op.gitSync, null));
 
-    if (op.created && op.created.length > 0) {
-      var cBox = el('div', 'kv');
-      cBox.appendChild(el('div', 'kv-label', 'Created Revisions (' + (op.created.length + (op.createdOverflow || 0)) + ')'));
-      var cList = el('ul', 'detail-list');
-      op.created.forEach(function (rev) {
-        var li = el('li', 'detail-item');
-        li.appendChild(el('div', 'detail-mono', rev.change + ' ' + rev.rev));
-        if (rev.description) li.appendChild(el('div', '', rev.description));
-        cList.appendChild(li);
-      });
-      if (op.createdOverflow > 0) {
-        cList.appendChild(el('li', 'detail-item', '... ' + op.createdOverflow + ' additional revisions omitted'));
-      }
-      cBox.appendChild(cList);
-      detailBody.appendChild(cBox);
+    if (op.created && op.created.length > 0 && window.__ordOpRange) {
+      detailBody.appendChild(window.__ordOpRange.buildCreatedBox(op));
     }
 
-    if (op.branchDeltas && op.branchDeltas.length > 0) {
-      var bBox = el('div', 'kv');
-      bBox.appendChild(el('div', 'kv-label', 'Branch Deltas (' + (op.branchDeltas.length + (op.branchDeltasOverflow || 0)) + ')'));
-      var bList = makeDeltaList(op.branchDeltas);
-      if (op.branchDeltasOverflow > 0) {
-        bList.appendChild(el('li', 'detail-item', '... ' + op.branchDeltasOverflow + ' additional branch deltas omitted'));
-      }
-      bBox.appendChild(bList);
-      detailBody.appendChild(bBox);
+    if (op.branchDeltas && op.branchDeltas.length > 0 && window.__ordOpRange) {
+      detailBody.appendChild(window.__ordOpRange.buildBranchDeltasBox(op));
     }
 
     var cliSec = el('div', 'cli-actions');
-    cliSec.appendChild(el('h3', 'cli-actions-title', 'CLI Recovery Commands'));
-    var diffCmd = compareOp
-      ? ('ord op diff --from ' + op.opPrefix + ' --to ' + compareOp.opPrefix)
-      : ('ord op diff --from ' + op.opPrefix + ' --to @');
-    var cmds = ['ord op show ' + op.opPrefix, diffCmd, 'ord op restore ' + op.opPrefix + ' --dry-run'];
-    if (op.agentRunPrefix) cmds.push('ord undo --run ' + op.agentRunPrefix + ' --dry-run');
+    cliSec.appendChild(el('h3', 'cli-actions-title', compareOp ? 'CLI Recovery Commands (Range Compare)' : 'CLI Recovery Commands'));
+    var cmds = compareOp
+      ? [
+        'ord op diff --from ' + op.opPrefix + ' --to ' + compareOp.opPrefix,
+        'ord op diff --from ' + op.opPrefix + ' --to ' + compareOp.opPrefix + ' --stat',
+        'ord op diff --from ' + op.opPrefix + ' --to ' + compareOp.opPrefix + ' --patch',
+        'ord op show ' + op.opPrefix,
+        'ord op restore ' + op.opPrefix + ' --dry-run'
+      ]
+      : [
+        'ord op show ' + op.opPrefix,
+        'ord op diff --from ' + op.opPrefix + ' --to @',
+        'ord op restore ' + op.opPrefix + ' --dry-run'
+      ];
+    if (!compareOp && op.agentRunPrefix) cmds.push('ord undo --run ' + op.agentRunPrefix + ' --dry-run');
     cmds.forEach(function (cmd) { cliSec.appendChild(makeCliRow(cmd)); });
     detailBody.appendChild(cliSec);
 
@@ -529,7 +519,7 @@ pub(super) const JS: &str = r#"
   }
 
   function setComparePicking(on) {
-    comparePicking = !!on;
+    comparePicking = !!on && ops.length > 1;
     renderDetails();
     announceStatus(comparePicking ? 'Select another operation to compare.' : 'Compare mode cancelled.');
   }
@@ -602,7 +592,12 @@ pub(super) const JS: &str = r#"
     if (!window.__ordOpExtras) return;
     isHydratingHash = true;
     try {
-      var h = window.__ordOpExtras.readHashState(ops, { typeFilter: typeFilter, runFilter: runFilter });
+      var h = window.__ordOpExtras.readHashState(ops, {
+        typeFilter: typeFilter,
+        runFilter: runFilter,
+        hideUndoneBtn: hideUndoneBtn,
+        undoneChip: undoneChip
+      });
       activeActor = h.actor;
       activeType = h.type;
       activeRun = h.run;
@@ -614,9 +609,14 @@ pub(super) const JS: &str = r#"
       if (hideUndoneBtn) hideUndoneBtn.setAttribute('aria-pressed', hideUndone ? 'true' : 'false');
       if (undoneChip) undoneChip.setAttribute('aria-pressed', undoneOnly ? 'true' : 'false');
       if (searchInput) searchInput.value = h.q;
-      if (h.opIdx !== -1) selectedIdx = h.opIdx;
+      selectedIdx = h.opIdx !== -1 ? h.opIdx : (ops.length > 0 ? 0 : -1);
       compareIdx = h.cmpIdx;
+      comparePicking = false;
       renderStream();
+      if (h.opIdx !== -1) {
+        var selRow = streamEl.querySelector('.op-row[data-idx="' + selectedIdx + '"]');
+        if (selRow && typeof selRow.scrollIntoView === 'function') selRow.scrollIntoView({ block: 'nearest' });
+      }
     } finally {
       isHydratingHash = false;
     }
@@ -728,10 +728,12 @@ pub(super) const JS: &str = r#"
         return;
       }
       if (comparePicking) {
+        ev.preventDefault();
         setComparePicking(false);
         return;
       }
       if (compareIdx !== -1) {
+        ev.preventDefault();
         clearCompare();
         return;
       }

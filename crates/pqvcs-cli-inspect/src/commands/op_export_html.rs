@@ -14,6 +14,7 @@ use super::op_export::{build_op_node_ids, build_op_run_clusters, ExportOp};
 
 mod hash_state;
 mod payload;
+mod range_summary;
 mod script;
 mod styles;
 #[cfg(test)]
@@ -21,6 +22,7 @@ mod tests;
 
 use hash_state::JS_HASH;
 use payload::build_json_payload;
+use range_summary::JS_RANGE;
 use script::JS;
 use styles::CSS;
 
@@ -50,6 +52,7 @@ pub(crate) fn render_html(ops: &[ExportOp]) -> String {
     let mut out = String::with_capacity(
         CSS.len()
             .saturating_add(JS_HASH.len())
+            .saturating_add(JS_RANGE.len())
             .saturating_add(JS.len())
             .saturating_add(ops.len().saturating_mul(384))
             .saturating_add(4096),
@@ -169,7 +172,7 @@ pub(crate) fn render_html(ops: &[ExportOp]) -> String {
     out.push_str("        <div><dt><kbd>Shift+Click</kbd> / <kbd>Shift+Enter</kbd></dt><dd>Compare operation range</dd></div>\n");
     out.push_str("        <div><dt><kbd>?</kbd></dt><dd>Toggle shortcut guide</dd></div>\n");
     out.push_str(
-        "        <div><dt><kbd>Escape</kbd></dt><dd>Close guide, clear range or search</dd></div>\n",
+        "        <div><dt><kbd>Escape</kbd></dt><dd>Close guide, exit compare, or clear search</dd></div>\n",
     );
     out.push_str("      </dl>\n");
     out.push_str("    </div>\n");
@@ -190,6 +193,7 @@ pub(crate) fn render_html(ops: &[ExportOp]) -> String {
     out.push_str("</script>\n");
     out.push_str("<script>");
     out.push_str(JS_HASH);
+    out.push_str(JS_RANGE);
     out.push_str(JS);
     out.push_str("</script>\n</body>\n</html>\n");
     out

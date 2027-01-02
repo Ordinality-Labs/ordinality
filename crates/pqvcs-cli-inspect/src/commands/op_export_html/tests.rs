@@ -150,3 +150,83 @@ fn html_escapes_script_breakout_and_xss_payloads_in_branch_and_description() {
         "expected unicode-escaped </script> in JSON"
     );
 }
+
+#[test]
+fn html_includes_link_button_hash_state_and_range_compare_hooks() {
+    let op0 = sample_op(0, "a1b2c3d4", "save", OpActorKind::Human);
+    let mut op1 = sample_op(1, "e5f60718", "save", OpActorKind::Agent);
+    op1.agent_run = Some("ab448baf0a2f36173dba134322695475".to_owned());
+    op1.agent_run_prefix = Some("ab448baf".to_owned());
+
+    let html = render_html(&[op1, op0]);
+
+    // Toolbar Link button & shortcut guide updates.
+    assert!(html.contains("id=\"copy-link\""));
+    assert!(html.contains(">Link</button>"));
+    assert!(html.contains("Shift+Click"));
+    assert!(html.contains("Shift+Enter"));
+
+    // Hash state helper & hydration hooks inside the single inline script.
+    assert!(html.contains("window.__ordOpHash"));
+    assert!(html.contains("readHashState"));
+    assert!(html.contains("writeHashState"));
+    assert!(html.contains("isHydratingHash"));
+    assert!(html.contains("hashchange"));
+    assert!(html.contains("URLSearchParams"));
+    assert!(html.contains("replaceState"));
+
+    // Compare mode, causal rail span, Range Summary, and two-op CLI diff variants.
+    assert!(html.contains("compareIdx"));
+    assert!(html.contains("comparePicking"));
+    assert!(html.contains("Compare with..."));
+    assert!(html.contains("Cancel compare"));
+    assert!(html.contains("swap-compare-btn"));
+    assert!(html.contains("clear-compare-btn"));
+    assert!(html.contains("range-compare-banner"));
+    assert!(html.contains("range-summary-card"));
+    assert!(html.contains("rail-range-span"));
+    assert!(html.contains("rail-node-compare"));
+    assert!(html.contains(".op-row.compare"));
+    assert!(html.contains(" --stat"));
+    assert!(html.contains(" --patch"));
+
+    // Two </script> tags invariant still holds with JS_HASH + JS concatenated.
+    assert_eq!(html.matches("</script>").count(), 2);
+}
+
+#[test]
+fn html_preserves_flat_cobalt_css_and_offline_determinism() {
+    let op0 = sample_op(0, "1111aaaa", "save", OpActorKind::Human);
+    let op1 = sample_op(1, "2222bbbb", "save", OpActorKind::Agent);
+    let ops = [op1, op0];
+
+    let html1 = render_html(&ops);
+    let html2 = render_html(&ops);
+    assert_eq!(html1, html2, "render_html output must be deterministic");
+
+    let style_start = html1.find("<style>").expect("missing <style>");
+    let style_end = html1.find("</style>").expect("missing </style>");
+    let css = &html1[style_start..style_end];
+
+    assert!(!css.contains("rgba("), "flat Cobalt CSS forbids rgba()");
+    assert!(
+        !css.contains("gradient("),
+        "flat Cobalt CSS forbids gradients"
+    );
+    assert!(
+        !css.contains("box-shadow"),
+        "flat Cobalt CSS forbids box-shadow"
+    );
+    assert!(css.contains(".range-swap-btn:focus-visible"));
+    assert!(css.contains(".range-clear-btn:focus-visible"));
+    assert!(css.contains(".compare-pick-btn:focus-visible"));
+    assert!(css.contains("--compare-accent"));
+    assert!(css.contains("--compare-bg"));
+
+    assert!(!html1
+        .replace("http://www.w3.org/2000/svg", "")
+        .contains("http://"));
+    assert!(!html1.contains("https://"));
+    assert!(!html1.contains("<link "));
+    assert!(!html1.contains("<script src="));
+}
