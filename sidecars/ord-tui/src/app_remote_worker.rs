@@ -3,6 +3,7 @@
 
 use crate::app::{App, Tab, TabLoadState};
 use crate::modal::{ActiveModal, ConfirmAction, ConfirmModal};
+use crate::sanitize::sanitize_display;
 use crate::worker::{RequestId, WorkerPayload};
 
 impl App {
@@ -238,7 +239,26 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok(data) => self.pr_comments = Some(data),
+                    Ok(data) => {
+                        self.pr_comments = Some(data);
+                        self.clamp_pr_thread_selection();
+                    }
+                    Err(err) => self.set_error(Tab::PullRequests, &err),
+                }
+            }
+            WorkerPayload::PrDiff(result) => {
+                if self.latest_pr_diff_req != Some(id) {
+                    return;
+                }
+                match result {
+                    Ok(data) => {
+                        let number = data.number;
+                        self.pr_diff = Some(data);
+                        self.pr_scroll = 0;
+                        self.pr_diff_hscroll = 0;
+                        self.clear_cached_pane_scroll_bounds();
+                        self.set_info(format!("loaded diff for PR #{number}"));
+                    }
                     Err(err) => self.set_error(Tab::PullRequests, &err),
                 }
             }
@@ -462,6 +482,243 @@ impl App {
                             "PR #{} marked as {}",
                             data.number,
                             if data.draft { "draft" } else { "ready" }
+                        ));
+                    }
+                    Err(err) => self.set_error(Tab::PullRequests, &err),
+                }
+            }
+            WorkerPayload::PrReview {
+                params,
+                dry_run,
+                result,
+            } => {
+                if dry_run {
+                    if self.latest_pr_action_req != Some(id) {
+                        return;
+                    }
+                } else if !self.take_write_mutation_if_active(id) {
+                    return;
+                }
+                match result {
+                    Ok(data) if dry_run => {
+                        let mut lines = vec![
+                            format!(
+                                "Forge: {} ({})",
+                                sanitize_display(&data.forge),
+                                sanitize_display(&data.repo)
+                            ),
+                            format!("PR: #{}", data.number),
+                            format!("Verdict: {}", sanitize_display(&data.action)),
+                        ];
+                        if let Some(body) = &params.body {
+                            lines.push(format!("Body: {}", sanitize_display(body)));
+                        }
+                        lines.push(format!(
+                            "Planned command: {}",
+                            sanitize_display(&data.command.join(" "))
+                        ));
+                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
+                            title: " Confirm PR Review ".to_owned(),
+                            header: format!(
+                                "Dry-Run Preview: ord pr review {} --{} --dry-run",
+                                params.number, params.action
+                            ),
+                            lines,
+                            confirm_prompt: "Press [y] to submit review, or [n]/[Esc] to cancel."
+                                .to_owned(),
+                            scroll: 0,
+                            action: ConfirmAction::PrReview(params),
+                        }));
+                    }
+                    Ok(data) => {
+                        self.refresh_pr_after_mutation(data.number, false);
+                        self.set_info(format!(
+                            "submitted {} review on PR #{}",
+                            sanitize_display(&data.action),
+                            data.number
+                        ));
+                    }
+                    Err(err) => self.set_error(Tab::PullRequests, &err),
+                }
+            }
+            WorkerPayload::PrReply {
+                params,
+                dry_run,
+                result,
+            } => {
+                if dry_run {
+                    if self.latest_pr_action_req != Some(id) {
+                        return;
+                    }
+                } else if !self.take_write_mutation_if_active(id) {
+                    return;
+                }
+                match result {
+                    Ok(data) if dry_run => {
+                        let lines = vec![
+                            format!(
+                                "Forge: {} ({})",
+                                sanitize_display(&data.forge),
+                                sanitize_display(&data.repo)
+                            ),
+                            format!("PR: #{}", data.number),
+                            format!("Thread ID: {}", sanitize_display(&data.thread_id)),
+                            format!("Reply: {}", sanitize_display(&params.body)),
+                            format!(
+                                "Planned command: {}",
+                                sanitize_display(&data.command.join(" "))
+                            ),
+                        ];
+                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
+                            title: " Confirm Thread Reply ".to_owned(),
+                            header: format!(
+                                "Dry-Run Preview: ord pr reply {} --dry-run",
+                                params.number
+                            ),
+                            lines,
+                            confirm_prompt: "Press [y] to post reply, or [n]/[Esc] to cancel."
+                                .to_owned(),
+                            scroll: 0,
+                            action: ConfirmAction::PrReply(params),
+                        }));
+                    }
+                    Ok(data) => {
+                        self.refresh_pr_after_mutation(data.number, false);
+                        self.set_info(format!(
+                            "replied to thread {} on PR #{}",
+                            sanitize_display(&data.thread_id),
+                            data.number
+                        ));
+                    }
+                    Err(err) => self.set_error(Tab::PullRequests, &err),
+                }
+            }
+            WorkerPayload::PrResolveThread {
+                params,
+                dry_run,
+                result,
+            } => {
+                if dry_run {
+                    if self.latest_pr_action_req != Some(id) {
+                        return;
+                    }
+                } else if !self.take_write_mutation_if_active(id) {
+                    return;
+                }
+                match result {
+                    Ok(data) if dry_run => {
+                        let verb = if params.undo { "unresolve" } else { "resolve" };
+                        let lines = vec![
+                            format!(
+                                "Forge: {} ({})",
+                                sanitize_display(&data.forge),
+                                sanitize_display(&data.repo)
+                            ),
+                            format!("PR: #{}", data.number),
+                            format!("Thread ID: {}", sanitize_display(&data.thread_id)),
+                            format!("Action: {verb} thread"),
+                            format!(
+                                "Planned command: {}",
+                                sanitize_display(&data.command.join(" "))
+                            ),
+                        ];
+                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
+                            title: " Confirm Thread Resolution ".to_owned(),
+                            header: format!(
+                                "Dry-Run Preview: ord pr resolve-thread {}{} --dry-run",
+                                params.number,
+                                if params.undo { " --undo" } else { "" }
+                            ),
+                            lines,
+                            confirm_prompt: format!(
+                                "Press [y] to {verb} thread, or [n]/[Esc] to cancel."
+                            ),
+                            scroll: 0,
+                            action: ConfirmAction::PrResolveThread(params),
+                        }));
+                    }
+                    Ok(data) => {
+                        self.refresh_pr_after_mutation(data.number, false);
+                        self.set_info(format!(
+                            "{} thread {} on PR #{}",
+                            if data.resolved {
+                                "resolved"
+                            } else {
+                                "unresolved"
+                            },
+                            sanitize_display(&data.thread_id),
+                            data.number
+                        ));
+                    }
+                    Err(err) => self.set_error(Tab::PullRequests, &err),
+                }
+            }
+            WorkerPayload::PrMerge {
+                params,
+                dry_run,
+                result,
+            } => {
+                if dry_run {
+                    if self.latest_pr_action_req != Some(id) {
+                        return;
+                    }
+                } else if !self.take_write_mutation_if_active(id) {
+                    return;
+                }
+                match result {
+                    Ok(data) if dry_run => {
+                        let mut flags = Vec::new();
+                        if data.auto {
+                            flags.push("auto-merge");
+                        }
+                        if data.queue {
+                            flags.push("merge-queue");
+                        }
+                        if data.delete_branch {
+                            flags.push("delete-branch");
+                        }
+                        let mode_suffix = if flags.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", flags.join(", "))
+                        };
+                        let lines = vec![
+                            format!(
+                                "Forge: {} ({})",
+                                sanitize_display(&data.forge),
+                                sanitize_display(&data.repo)
+                            ),
+                            format!("PR: #{}", data.number),
+                            format!("Method: {}{mode_suffix}", sanitize_display(&data.method)),
+                            format!(
+                                "Planned command: {}",
+                                sanitize_display(&data.command.join(" "))
+                            ),
+                        ];
+                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
+                            title: " Confirm PR Merge ".to_owned(),
+                            header: format!(
+                                "Dry-Run Preview: ord pr merge {} --{} --dry-run",
+                                params.number, params.method
+                            ),
+                            lines,
+                            confirm_prompt: "Press [y] to merge PR, or [n]/[Esc] to cancel."
+                                .to_owned(),
+                            scroll: 0,
+                            action: ConfirmAction::PrMerge(params),
+                        }));
+                    }
+                    Ok(data) => {
+                        self.refresh_pr_after_mutation(data.number, true);
+                        let outcome = data
+                            .outcome
+                            .as_deref()
+                            .map(|o| sanitize_display(o).into_owned())
+                            .unwrap_or_else(|| "merged".to_owned());
+                        self.set_info(format!(
+                            "PR #{} ({}, {outcome})",
+                            data.number,
+                            sanitize_display(&data.method)
                         ));
                     }
                     Err(err) => self.set_error(Tab::PullRequests, &err),
