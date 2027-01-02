@@ -87,10 +87,21 @@
   };
 
   function create(opts) {
-    var getState = opts.getState;
-    var escapeHtml = opts.escapeHtml;
-    var announceStatus = opts.announceStatus;
-    var executeCliCommand = opts.executeCliCommand;
+    var cfg = opts || {};
+    var getState = cfg.getState || function () { return {}; };
+    var escapeHtml = cfg.escapeHtml || function (s) {
+      return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    };
+    var announceStatus = cfg.announceStatus || function () {};
+    var onExecute = cfg.onExecute || cfg.executeCliCommand || function () {};
+    var containerId = cfg.containerId || 'cli-drawer';
+    var formId = cfg.formId || 'cli-command-form';
+    var inputId = cfg.inputId || 'cli-command-input';
+    var popoverId = cfg.popoverId || 'cli-autocomplete-popover';
+    var optionIdPrefix = cfg.optionIdPrefix || (popoverId === 'cli-autocomplete-popover' ? 'cli-ac-opt-' : popoverId + '-opt-');
+    var placement = cfg.placement === 'bottom' ? 'bottom' : 'top';
+    var overlayId = cfg.overlayId || '';
+    var maxSuggestions = typeof cfg.maxSuggestions === 'number' && cfg.maxSuggestions > 0 ? cfg.maxSuggestions : 6;
 
     var HINT_UNSELECTED = 'Tab to accept · Enter to run typed command';
     var HINT_SELECTED = 'Enter to run selected suggestion · Esc to clear';
@@ -100,10 +111,25 @@
     var acOpen = false;
     var acBound = false;
 
+    function syncAutocompleteOverlay(isOpen, popover, input) {
+      if (!overlayId || !window.OrdAriaState || typeof window.OrdAriaState.syncOverlay !== 'function') return;
+      if (isOpen) {
+        window.OrdAriaState.syncOverlay(overlayId, true, {
+          panel: popover,
+          returnFocusEl: input,
+          restoreFocus: 'always',
+          isOpen: function () { return acOpen; },
+          close: closeAutocomplete
+        });
+      } else {
+        window.OrdAriaState.syncOverlay(overlayId, false);
+      }
+    }
+
     function setAutocompleteActive(nextIdx) {
       acActiveIdx = nextIdx;
-      var popover = document.getElementById('cli-autocomplete-popover');
-      var input = document.getElementById('cli-command-input');
+      var popover = document.getElementById(popoverId);
+      var input = document.getElementById(inputId);
       if (!popover || !input) return;
       var optsList = popover.querySelectorAll('.cli-autocomplete-item');
       var activeId = '';
@@ -130,8 +156,9 @@
       acOpen = false;
       acItems = [];
       acActiveIdx = -1;
-      var popover = document.getElementById('cli-autocomplete-popover');
-      var input = document.getElementById('cli-command-input');
+      syncAutocompleteOverlay(false);
+      var popover = document.getElementById(popoverId);
+      var input = document.getElementById(inputId);
       if (popover) {
         popover.classList.add('is-hidden');
         popover.innerHTML = '';
@@ -143,7 +170,7 @@
     }
 
     function selectAutocompleteItem(item, shouldRun) {
-      var input = document.getElementById('cli-command-input');
+      var input = document.getElementById(inputId);
       if (input) {
         input.value = item.cmd;
         input.focus();
@@ -151,29 +178,35 @@
       closeAutocomplete();
       announceStatus('Selected ' + item.cmd + ' (' + item.label + ').');
       if (shouldRun) {
-        executeCliCommand(item.cmd);
+        onExecute(item.cmd);
       }
     }
 
     function ensureAutocompleteElements() {
-      var drawer = document.getElementById('cli-drawer');
-      var form = document.getElementById('cli-command-form');
-      var input = document.getElementById('cli-command-input');
-      if (!drawer || !form || !input) return null;
+      var container = document.getElementById(containerId);
+      var form = document.getElementById(formId);
+      var input = document.getElementById(inputId);
+      if (!container || !form || !input) return null;
 
-      var popover = document.getElementById('cli-autocomplete-popover');
+      var popover = document.getElementById(popoverId);
       if (!popover) {
         popover = document.createElement('div');
-        popover.id = 'cli-autocomplete-popover';
-        popover.className = 'cli-autocomplete-popover is-hidden';
+        popover.id = popoverId;
+        popover.className = 'cli-autocomplete-popover is-hidden' + (placement === 'bottom' ? ' is-placement-bottom' : '');
         popover.setAttribute('role', 'listbox');
         popover.setAttribute('aria-label', 'Registered ord command suggestions');
-        drawer.insertBefore(popover, form);
+        if (placement === 'bottom') {
+          container.appendChild(popover);
+        } else {
+          container.insertBefore(popover, form);
+        }
+      } else if (placement === 'bottom') {
+        popover.classList.add('is-placement-bottom');
       }
 
       input.setAttribute('role', 'combobox');
       input.setAttribute('aria-autocomplete', 'list');
-      input.setAttribute('aria-controls', 'cli-autocomplete-popover');
+      input.setAttribute('aria-controls', popoverId);
       if (!input.hasAttribute('aria-expanded')) {
         input.setAttribute('aria-expanded', 'false');
       }
@@ -192,6 +225,9 @@
             e.preventDefault();
             setAutocompleteActive(acActiveIdx <= 0 ? acItems.length - 1 : acActiveIdx - 1);
           } else if (e.key === 'Escape') {
+            if (overlayId && window.OrdAriaState && typeof window.OrdAriaState.syncOverlay === 'function') {
+              return;
+            }
             e.preventDefault();
             e.stopPropagation();
             closeAutocomplete();
@@ -235,8 +271,8 @@
     function updateAutocomplete(rawQuery) {
       var els = ensureAutocompleteElements();
       if (!els) return;
-      var trimmed = String(rawQuery || '').trim();
-      if (!trimmed) {
+      var cleanedQuery = String(rawQuery || '').replace(/^\$\s*/, '').trim();
+      if (!cleanedQuery) {
         closeAutocomplete();
         return;
       }
@@ -244,7 +280,7 @@
       var activeView = (state && state.activeView) || 'working-copy';
       var suggestions =
         window.OrdCommandRouter && typeof window.OrdCommandRouter.getAutocompleteSuggestions === 'function'
-          ? window.OrdCommandRouter.getAutocompleteSuggestions(rawQuery, activeView, 6)
+          ? window.OrdCommandRouter.getAutocompleteSuggestions(cleanedQuery, activeView, maxSuggestions)
           : [];
       if (!suggestions || suggestions.length === 0) {
         closeAutocomplete();
@@ -257,7 +293,8 @@
         suggestions
           .map(function (item, idx) {
             return (
-              '<button type="button" class="cli-autocomplete-item" role="option" id="cli-ac-opt-' +
+              '<button type="button" class="cli-autocomplete-item" role="option" id="' +
+              optionIdPrefix +
               idx +
               '" aria-selected="false" data-ac-index="' +
               idx +
@@ -280,6 +317,7 @@
       els.popover.classList.remove('is-hidden');
       els.input.setAttribute('aria-expanded', 'true');
       els.input.removeAttribute('aria-activedescendant');
+      syncAutocompleteOverlay(true, els.popover, els.input);
     }
 
     function renderQuickChips() {
@@ -307,7 +345,8 @@
     return {
       ensureAutocompleteElements: ensureAutocompleteElements,
       renderQuickChips: renderQuickChips,
-      closeAutocomplete: closeAutocomplete
+      closeAutocomplete: closeAutocomplete,
+      updateAutocomplete: updateAutocomplete
     };
   }
 
