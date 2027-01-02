@@ -406,6 +406,8 @@ if (masthead && typeof window !== 'undefined' && typeof window.getComputedStyle 
       const box = Array.isArray(e?.borderBoxSize) ? e.borderBoxSize[0] : e?.borderBoxSize;
       syncOffset(typeof box?.blockSize === 'number' ? box.blockSize : e?.contentRect?.height);
     }).observe(masthead);
-  } else scheduleSync();
-  window.addEventListener?.('resize', scheduleSync);
+  } else {
+    scheduleSync();
+    window.addEventListener?.('resize', scheduleSync);
+  }
 }

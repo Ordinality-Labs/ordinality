@@ -558,11 +558,10 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
       };
     };
 
-    // 7a. ResizeObserver path: no synchronous reads on load, uses observed box sizes, coalesces resize rAF, clears on static
+    // 7a. ResizeObserver path: no synchronous reads on load, no window resize listener or rAF, uses observed box sizes, clears on static
     let styleCalls = 0;
     let rectCalls = 0;
     let mastheadPos = 'sticky';
-    let rectHeight = 70.4;
     let observerCallback = null;
     let observedTarget = null;
     const rafQueue = [];
@@ -596,13 +595,14 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
         const masthead = doc.querySelector('header.masthead');
         masthead.getBoundingClientRect = () => {
           rectCalls += 1;
-          return { height: rectHeight };
+          return { height: 70.4 };
         };
       }
     });
     assert.equal(styleCalls, 0, 'site.js must not call getComputedStyle synchronously during load');
     assert.equal(rectCalls, 0, 'site.js must not call getBoundingClientRect synchronously during load');
     assert.equal(observedTarget, roDoc.querySelector('header.masthead'), 'ResizeObserver must observe header.masthead');
+    assert.equal(resizeListeners.length, 0, 'ResizeObserver path must not register a window resize listener');
     assert.equal(rafQueue.length, 0, 'ResizeObserver path must not schedule an initial rAF');
 
     observerCallback([{ borderBoxSize: [{ blockSize: 64.2 }], contentRect: { height: 60 } }]);
@@ -613,45 +613,45 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.equal(roProps.get('--sticky-header-offset'), '108px', 'ResizeObserver must fall back to contentRect.height');
     assert.equal(rectCalls, 0, 'ResizeObserver contentRect update must not call getBoundingClientRect');
 
-    assert.equal(resizeListeners.length, 1, 'site.js must register a window resize listener');
-    resizeListeners[0]();
-    resizeListeners[0]();
-    assert.equal(rafQueue.length, 1, 'Multiple resize events in one frame must coalesce into a single rAF');
-
     mastheadPos = 'static';
-    rafQueue.shift()();
-    assert.ok(!roProps.has('--sticky-header-offset'), 'Resize to static masthead must remove --sticky-header-offset');
+    observerCallback([{ borderBoxSize: [{ blockSize: 64.2 }] }]);
+    assert.ok(!roProps.has('--sticky-header-offset'), 'ResizeObserver update on static masthead must remove --sticky-header-offset');
+    assert.equal(rectCalls, 0, 'ResizeObserver static update must not call getBoundingClientRect');
 
     mastheadPos = 'fixed';
-    resizeListeners[0]();
-    assert.equal(rafQueue.length, 1, 'Subsequent resize after rAF flush must schedule a new rAF');
-    rafQueue.shift()();
-    assert.equal(rectCalls, 1, 'Resize fallback without observer entry must read getBoundingClientRect once');
-    assert.equal(roProps.get('--sticky-header-offset'), '86px', 'Fixed masthead resize must set --sticky-header-offset');
+    observerCallback([{ borderBoxSize: [{ blockSize: 70.4 }] }]);
+    assert.equal(roProps.get('--sticky-header-offset'), '86px', 'ResizeObserver update on fixed masthead must set --sticky-header-offset');
+    assert.equal(rectCalls, 0, 'ResizeObserver fixed update must not call getBoundingClientRect');
+    assert.equal(rafQueue.length, 0, 'ResizeObserver updates must not schedule rAF');
 
-    // 7b. Fallback path without ResizeObserver: defers initial measurement to requestAnimationFrame
+    // 7b. Fallback path without ResizeObserver: defers initial measurement and coalesced resize updates to requestAnimationFrame
     let rafStyleCalls = 0;
     let rafRectCalls = 0;
+    let fallbackPos = 'sticky';
+    let fallbackRectHeight = 65;
     const fallbackRafQueue = [];
+    const fallbackResizeListeners = [];
     const { props: rafProps, style: rafStyle } = createStyleStore();
     loadPageIntoVm(mastheadHtml, [siteJs], {
       window: {
         getSelection: () => null,
         getComputedStyle: () => {
           rafStyleCalls += 1;
-          return { position: 'sticky' };
+          return { position: fallbackPos };
         },
         requestAnimationFrame: cb => {
           fallbackRafQueue.push(cb);
           return fallbackRafQueue.length;
         },
-        addEventListener: () => {}
+        addEventListener: (type, fn) => {
+          if (type === 'resize') fallbackResizeListeners.push(fn);
+        }
       },
       beforeRun: doc => {
         doc.documentElement = { style: rafStyle };
         doc.querySelector('header.masthead').getBoundingClientRect = () => {
           rafRectCalls += 1;
-          return { height: 65 };
+          return { height: fallbackRectHeight };
         };
       }
     });
@@ -661,6 +661,23 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     fallbackRafQueue.shift()();
     assert.equal(rafRectCalls, 1, 'rAF fallback flush must measure masthead height once');
     assert.equal(rafProps.get('--sticky-header-offset'), '80px', 'rAF fallback must set --sticky-header-offset');
+
+    assert.equal(fallbackResizeListeners.length, 1, 'Fallback path without ResizeObserver must register a window resize listener');
+    fallbackResizeListeners[0]();
+    fallbackResizeListeners[0]();
+    assert.equal(fallbackRafQueue.length, 1, 'Multiple fallback resize events in one frame must coalesce into a single rAF');
+
+    fallbackPos = 'static';
+    fallbackRafQueue.shift()();
+    assert.ok(!rafProps.has('--sticky-header-offset'), 'Fallback resize to static masthead must remove --sticky-header-offset');
+
+    fallbackPos = 'fixed';
+    fallbackRectHeight = 70.4;
+    fallbackResizeListeners[0]();
+    assert.equal(fallbackRafQueue.length, 1, 'Subsequent fallback resize after rAF flush must schedule a new rAF');
+    fallbackRafQueue.shift()();
+    assert.equal(rafRectCalls, 2, 'Fallback resize without observer entry must read getBoundingClientRect once');
+    assert.equal(rafProps.get('--sticky-header-offset'), '86px', 'Fallback fixed masthead resize must set --sticky-header-offset');
 
     // 7c. Minimal environment without ResizeObserver or requestAnimationFrame: safe no-op
     let minStyleCalls = 0;
