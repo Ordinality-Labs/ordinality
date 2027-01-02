@@ -668,7 +668,7 @@ REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = (
 )
 
 try:
-    from scripts.cli_docs_hosted_checks import check_agent_workflows_policy_precedence, check_command_section_standalone_flags, scope_subcommand_section
+    from scripts.cli_docs_hosted_checks import check_agent_checkpoint_and_mcp_parity, check_agent_workflows_policy_precedence, check_command_section_standalone_flags, scope_subcommand_section
     from scripts.cli_docs_guide_checks import (
         check_agent_base_default, check_agent_exit_status_subcommands, check_agent_promote_drift_merge_docs,
         check_agent_readonly_lock_classification, check_agent_scope_violation_modes, check_agent_workflows_pref_keys,
@@ -678,7 +678,7 @@ try:
         check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity, check_ord_tui_cli_flags, extract_ord_tui_cli_flags, resolve_and_check_ord_tui_cli_flags,
     )
 except ModuleNotFoundError:
-    from cli_docs_hosted_checks import check_agent_workflows_policy_precedence, check_command_section_standalone_flags, scope_subcommand_section  # type: ignore[import-not-found,no-redef]
+    from cli_docs_hosted_checks import check_agent_checkpoint_and_mcp_parity, check_agent_workflows_policy_precedence, check_command_section_standalone_flags, scope_subcommand_section  # type: ignore[import-not-found,no-redef]
     from cli_docs_guide_checks import (  # type: ignore[import-not-found,no-redef]
         check_agent_base_default, check_agent_exit_status_subcommands, check_agent_promote_drift_merge_docs,
         check_agent_readonly_lock_classification, check_agent_scope_violation_modes, check_agent_workflows_pref_keys,
@@ -737,7 +737,7 @@ def check_guide_detail_parity(root: Path, *, commands: Mapping[str, Any] | None 
     errors.extend(check_agent_workflows_pref_keys(prefs_rs, root / "crates/pqvcs-cli-core/src/prefs/agent.rs", agent_workflows_md) + check_agent_workflows_policy_precedence(root / "crates/pqvcs-cli-core/src/agent_policy.rs", root / "crates/pqvcs-cli-core/src/prefs/agent.rs", agent_workflows_md, commands=commands))
     errors.extend(check_ord_mcp_guide_parity(root / "sidecars/ord-mcp/src/main.rs", root / "sidecars/ord-mcp/src/resources.rs", agent_workflows_md) + check_docs_editor_links_parity(root / "docs/index.md", root / "docs/README.md"))
     errors.extend(check_context_min_max_bytes(inspect_cmds / "context.rs", m2_readme) + check_agent_base_default(agent_args_rs, m2_readme))
-    errors.extend(check_agent_readonly_lock_classification(m2_readme, agent_dir / "close.rs", agent_dir / "review.rs"))
+    errors.extend(check_agent_readonly_lock_classification(m2_readme, agent_dir / "close.rs", agent_dir / "review.rs") + check_agent_checkpoint_and_mcp_parity(root, commands=commands))
     errors.extend(check_hosted_diagnostics_docs_parity(inspect_cmds / "doctor/hosted.rs", inspect_cmds / "bugreport/hosted.rs", m2_readme, m3_readme) + check_agent_promote_drift_merge_docs(m2_readme, agent_workflows_md) + check_log_format_variants(inspect_cmds / "log/format.rs", m2_readme) + check_diff_exit_codes(inspect_cmds / "diff.rs", m2_readme))
     return errors
 
