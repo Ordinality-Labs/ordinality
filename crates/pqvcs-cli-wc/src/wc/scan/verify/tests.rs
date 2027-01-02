@@ -238,14 +238,14 @@ fn ignored_entries_issue_zero_metadata_syscalls_and_zero_file_opens() {
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     let saved = fresh_state(&f.repo);
 
-    let mut forbidden = vec![
+    let forbidden = [
         root(&f).join("skip1.ign"),
         root(&f).join("sub/skip2.ign"),
         root(&f).join("ignored_dir"),
         root(&f).join("ignored_dir/inside.txt"),
+        #[cfg(unix)]
+        root(&f).join("ignored_link"),
     ];
-    #[cfg(unix)]
-    forbidden.push(root(&f).join("ignored_link"));
 
     for (label, workers, min_entries) in
         [("inline", 1usize, PARALLEL_MIN_ENTRIES), ("parallel", 4, 0)]
