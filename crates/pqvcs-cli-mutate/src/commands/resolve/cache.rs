@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use pqvcs_cli_wc::wc::resolution_cache::{CachedEntryInfo, CachedResolution, ResolutionCache};
+use pqvcs_cli_wc::wc::resolution_cache::{
+    BatchRecordEntry, CachedEntryInfo, CachedResolution, ResolutionCache,
+};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::{EntryKind, MultiConflict, Tree};
@@ -42,14 +44,26 @@ pub(super) fn extract_cached_resolution(entry: Option<&Entry>) -> CachedResoluti
 
 /// Best-effort recording of committed resolutions into `.ord/resolution-cache/`.
 pub(super) fn record_entries_best_effort(repo: &Repo, entries: &[PendingCacheEntry]) {
-    if entries.is_empty() {
+    let batch: Vec<BatchRecordEntry<'_>> = entries
+        .iter()
+        .filter(|item| {
+            !matches!(
+                &item.resolution,
+                CachedResolution::Entry(entry) if entry.kind == EntryKind::Conflict
+            )
+        })
+        .map(|item| BatchRecordEntry {
+            conflict: &item.conflict,
+            path_hint: Some(&item.path),
+            resolution: &item.resolution,
+        })
+        .collect();
+    if batch.is_empty() {
         return;
     }
     let cache = ResolutionCache::open(repo.dir());
     let now = SystemClock.now();
-    for item in entries {
-        let _ = cache.record(&item.conflict, Some(&item.path), &item.resolution, now);
-    }
+    let _ = cache.record_batch(&batch, now);
 }
 
 /// Formats `--cache-list` human-readable output with styled keys, timestamps,
