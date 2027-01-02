@@ -291,11 +291,11 @@ def compute_linux_shard_count(packages: Iterable[str], *, weights_path: Path | N
     count = len(pkg_set)
     if count == 0:
         return 4
-    count_shards = 1 if count <= 8 else (2 if count <= 20 else (3 if count <= 40 else 4))
     pkg_weights = load_shard_package_weights(weights_path)
+    if not pkg_weights:
+        return 1 if count <= 8 else (2 if count <= 20 else (3 if count <= 40 else 4))
     total_weight = sum(pkg_weights.get(pkg, 0.0) for pkg in pkg_set)
-    weight_shards = 1 if total_weight < 15.0 else (2 if total_weight < 60.0 else (3 if total_weight < 120.0 else 4))
-    return max(count_shards, weight_shards)
+    return 1 if total_weight < 60.0 else (2 if total_weight < 125.0 else (3 if total_weight < 190.0 else 4))
 
 
 def compute_windows_pr_core_shard_count(
