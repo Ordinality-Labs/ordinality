@@ -34,7 +34,7 @@
           var entry = reh.pairMatrix[key] || {
             a: active[i].id,
             b: active[j].id,
-            class: 'clean_disjoint',
+            class: 'clean-disjoint',
             shared_paths: [],
             conflicts: [],
             error: null
@@ -42,8 +42,7 @@
           pairs.push({
             a: i,
             b: j,
-            pair_ids: [active[i].id, active[j].id],
-            class: entry.class,
+            class: String(entry.class || 'clean-disjoint').replace(/_/g, '-'),
             shared_paths: entry.shared_paths,
             conflicts: entry.conflicts.map(function (c) {
               return { path: c.path, kind: c.kind };
