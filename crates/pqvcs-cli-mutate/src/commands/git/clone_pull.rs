@@ -2,7 +2,7 @@
 
 use super::super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::super::init::InitArgs;
-use super::super::integrate::{discover_stack_branches_in_repo, load_change};
+use super::super::integrate::{discover_stack_branches_in_repo, is_ancestor_in_repo, load_change};
 use super::super::log::{hex_prefix, HEX_PREFIX};
 use super::super::save::id_prefix;
 use super::super::undo::refuse_git_in_progress;
@@ -26,6 +26,7 @@ use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout::{self, CheckoutTx};
 use crate::CliError;
+use pqvcs_cli_core::commit_graph::CommitGraphCache;
 use pqvcs_cli_git::git::remotes::{
     collect_trunk_revs, is_excluded_trunk, observe_all_upstreams, resolve_remote_trunk,
 };
@@ -496,17 +497,15 @@ pub(super) fn pull(
         return Ok(up_to_date(&upstream_rev));
     }
 
-    let upstream_ancestors = revset::ancestors_of(&repo, [upstream_rev.clone()])?;
-    let can_ff = match &local_rev {
-        None => true,
-        Some(local) => upstream_ancestors.contains(local),
-    };
-    if let Some(local) = &local_rev {
-        let local_ancestors = revset::ancestors_of(&repo, [local.clone()])?;
-        if local_ancestors.contains(&upstream_rev) {
+    let can_ff = if let Some(local) = &local_rev {
+        let mut graph = CommitGraphCache::load(&repo);
+        if graph.is_ancestor_of_any(repo.store(), &upstream_rev, [local], None)? {
             return Ok(up_to_date(local));
         }
-    }
+        graph.is_ancestor_of_any(repo.store(), local, [&upstream_rev], None)?
+    } else {
+        true
+    };
 
     if can_ff {
         let upstream_change = load_change(repo.store(), &upstream_rev)?;
@@ -791,10 +790,9 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                 ),
             );
         }
-        let upstream_ancestors = revset::ancestors_of_with(state.overlay, [upstream_rev.clone()])?;
         let can_ff = match &local_rev {
             None => true,
-            Some(local) => upstream_ancestors.contains(local),
+            Some(local) => is_ancestor_in_repo(state.repo, state.overlay, local, [&upstream_rev])?,
         };
         if can_ff {
             if ctx.is_json() {

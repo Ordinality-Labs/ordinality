@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 
+use pqvcs_cli_core::commit_graph::CommitGraphCache;
 use pqvcs_cli_core::head::{self, LocalHead};
 use pqvcs_cli_engine::commands::integrate::{
     dedup_preserving_order, load_change, load_change_cached, load_current_view,
@@ -16,7 +17,6 @@ use pqvcs_cli_engine::commands::integrate::{
 use pqvcs_cli_engine::commands::{
     finish_sync_with_context, open_index_read_only, open_index_write, prepare_sync, RunContext,
 };
-use pqvcs_cli_engine::revset::{ancestors_of_bounded_cached, ancestors_of_cached};
 use pqvcs_cli_git::git::remotes::{
     branches_needing_export, filter_pushable_stack_branches, resolve_remote_trunk,
 };
@@ -415,11 +415,10 @@ fn apply_local_sync(
         })
         .collect();
 
-    // Lazily populated ancestor sets keyed by original `old_base_ref` tip,
-    // plus one shared decoded `Change` cache across all plan branches.
-    let mut orig_base_ancestors: HashMap<ObjectId, HashSet<ObjectId>> = HashMap::new();
+    // Shared read-only commit graph and decoded `Change` cache across all plan
+    // branches (unpersisted batch commits are layered in memory only).
+    let mut commit_graph = CommitGraphCache::load(&repo);
     let mut change_cache: HashMap<ObjectId, Change> = HashMap::new();
-    let empty_excluded: HashSet<ObjectId> = HashSet::new();
 
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
@@ -459,16 +458,12 @@ fn apply_local_sync(
                     orig_old_base_tip.as_ref(),
                     &new_base_tip,
                     merged_set.contains(item.old_base_ref.as_str()),
-                    &mut orig_base_ancestors,
+                    &mut commit_graph,
                     &mut change_cache,
                 )?
                 else {
                     continue;
                 };
-                let excluded = orig_old_base_tip
-                    .as_ref()
-                    .and_then(|tip| orig_base_ancestors.get(tip))
-                    .unwrap_or(&empty_excluded);
 
                 let order = topo_sort_cached(cache.store(), &to_replay, &mut change_cache)?;
                 let mut branch_had_conflict = false;
@@ -479,7 +474,10 @@ fn apply_local_sync(
                     for parent in &change.parents {
                         if let Some(mapped) = rewritten.get(parent) {
                             new_parents.push(mapped.clone());
-                        } else if excluded.contains(parent) {
+                        } else if !to_replay.contains(parent) {
+                            // `to_replay = ancestors(old_tip) \ ancestors(orig_old_base_tip)`,
+                            // so any parent of a replayed commit absent from `to_replay` lies
+                            // in the excluded old-base history and reparents onto `new_base_tip`.
                             new_parents.push(new_base_tip.clone());
                         } else {
                             new_parents.push(parent.clone());
@@ -753,52 +751,25 @@ pub(super) fn plan_branch_replay(
     orig_old_base_tip: Option<&ObjectId>,
     new_base_tip: &ObjectId,
     old_base_merged: bool,
-    orig_base_ancestors: &mut HashMap<ObjectId, HashSet<ObjectId>>,
+    commit_graph: &mut CommitGraphCache,
     change_cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<Option<HashSet<ObjectId>>, CliError> {
-    let empty_excluded = HashSet::new();
-    let excluded = if let Some(base_tip) = orig_old_base_tip {
-        if !orig_base_ancestors.contains_key(base_tip) {
-            let anc = ancestors_of_cached(store, [base_tip.clone()], change_cache)?;
-            orig_base_ancestors.insert(base_tip.clone(), anc);
-        }
-        orig_base_ancestors.get(base_tip).unwrap_or(&empty_excluded)
-    } else {
-        &empty_excluded
-    };
-
-    let to_replay = ancestors_of_bounded_cached(store, [old_tip.clone()], excluded, change_cache)?;
+    let to_replay = commit_graph.ancestors_excluding(
+        store,
+        [old_tip],
+        orig_old_base_tip,
+        Some(change_cache),
+    )?;
 
     if !old_base_merged {
-        let already_descends = if old_tip == new_base_tip || to_replay.contains(new_base_tip) {
-            true
-        } else if excluded.contains(new_base_tip) {
-            if orig_old_base_tip == Some(new_base_tip) {
-                // `new_base_tip` is the tip of `excluded`; by DAG acyclicity it is
-                // an ancestor of `old_tip` iff `old_tip == new_base_tip` (handled
-                // above) or a commit in `to_replay` has `new_base_tip` as a parent.
-                to_replay.iter().any(|rev_id| {
-                    change_cache
-                        .get(rev_id)
-                        .is_some_and(|c| c.parents.contains(new_base_tip))
-                })
-            } else {
-                let boundary_roots: Vec<ObjectId> = if excluded.contains(old_tip) {
-                    vec![old_tip.clone()]
-                } else {
-                    to_replay
-                        .iter()
-                        .filter_map(|rev_id| change_cache.get(rev_id))
-                        .flat_map(|c| c.parents.iter())
-                        .filter(|p| excluded.contains(*p))
-                        .cloned()
-                        .collect()
-                };
-                ancestors_of_cached(store, boundary_roots, change_cache)?.contains(new_base_tip)
-            }
-        } else {
-            false
-        };
+        let already_descends = old_tip == new_base_tip
+            || to_replay.contains(new_base_tip)
+            || commit_graph.is_ancestor_of_any(
+                store,
+                new_base_tip,
+                [old_tip],
+                Some(change_cache),
+            )?;
         if already_descends {
             return Ok(None);
         }
