@@ -283,6 +283,7 @@ impl App {
             Tab::Conflicts => {
                 self.conflict_hunk_selected = 0;
                 self.conflict_scroll = 0;
+                self.conflict_hscroll = 0;
                 self.schedule_conflict_preview_debounce();
             }
             Tab::Agents => {
@@ -380,17 +381,7 @@ impl App {
             },
             (Tab::Diff, _) => self.diff_rendered_line_count(),
             (Tab::Blame, _) => self.blame.lines.len().max(1),
-            (Tab::Conflicts, _) => match &self.conflict_preview {
-                Some(entry) => {
-                    let preview_lines = if entry.preview.trim().is_empty() {
-                        1
-                    } else {
-                        entry.preview.lines().count().max(1)
-                    };
-                    crate::ui_conflicts::conflict_preview_header_line_count(entry) + preview_lines
-                }
-                None => 1,
-            },
+            (Tab::Conflicts, _) => self.conflict_rendered_line_count(),
             (Tab::Agents, _) => match &self.agent_detail {
                 Some(detail) => 8 + detail.changes.len().max(1),
                 None => 1,
@@ -581,6 +572,7 @@ impl App {
                     self.conflict_selected = next;
                     self.conflict_hunk_selected = 0;
                     self.conflict_scroll = 0;
+                    self.conflict_hscroll = 0;
                     self.clear_cached_pane_scroll_bounds();
                     self.schedule_conflict_preview_debounce();
                 }

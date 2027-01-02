@@ -171,6 +171,7 @@ impl App {
             self.pending_conflict_debounce = None;
             self.conflict_preview = None;
             self.conflict_scroll = 0;
+            self.conflict_hscroll = 0;
             return;
         };
         self.pending_conflict_debounce = Some((
@@ -547,6 +548,7 @@ impl App {
                         }
                         self.conflict_preview = matched;
                         self.conflict_scroll = 0;
+                        self.conflict_hscroll = 0;
                         self.clear_cached_pane_scroll_bounds();
                         self.refresh_pane_search_on_content_change(Tab::Conflicts);
                     }

@@ -12,10 +12,56 @@ pub(super) const JS_DETAILS: &str = r#"
   const {
     DATA, CANDIDATES, GRAPH_EDGES, IS_PLAN, state,
     conflictCountByCand, overlapCountByCand, waveByCand, splitsByCand, groupsByCand,
-    escHtml, shortId, shellArg, getPair, renderAll, announce
+    escHtml, shortId, shellArg, getPair, isDeferred, getActiveMetrics, renderAll, announce
   } = CTX;
 
+  function togglePathFilter(path) {
+    const clean = String(path || "");
+    const lower = clean.toLowerCase();
+    const input = document.getElementById("candidate-search");
+    if (state.search === lower && lower !== "") {
+      state.search = "";
+      if (input) input.value = "";
+      announce("Cleared path filter");
+    } else {
+      state.search = lower;
+      if (input) input.value = clean;
+      announce("Filtered by path " + clean);
+    }
+    renderAll();
+  }
+
+  function toggleDeferCandidate(idx) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= CANDIDATES.length) return;
+    const label = CANDIDATES[idx].label;
+    if (state.deferred.has(idx)) {
+      state.deferred.delete(idx);
+      announce("Restored " + label);
+    } else {
+      state.deferred.add(idx);
+      announce("Deferred " + label + " in preview");
+    }
+    renderAll();
+  }
+
+  function clearDeferred() {
+    if (!state.deferred || state.deferred.size === 0) return;
+    state.deferred.clear();
+    announce("Cleared all deferred candidates");
+    renderAll();
+  }
+
   function buildCliCommand(sel) {
+    if (state.deferred && state.deferred.size > 0) {
+      const sub = IS_PLAN ? "plan" : "pairs";
+      const activeArgs = CANDIDATES
+        .filter((_, idx) => !isDeferred(idx))
+        .map(c => "--candidate " + shellArg(c.label))
+        .join(" ");
+      return activeArgs
+        ? ("ord rehearse " + sub + " " + activeArgs)
+        : ("ord rehearse " + sub + " --candidate <name>");
+    }
     if (!sel || CANDIDATES.length === 0) {
       return "ord rehearse package --candidate <name>";
     }
@@ -82,6 +128,25 @@ pub(super) const JS_DETAILS: &str = r#"
     const cmd = buildCliCommand(sel);
     codeEl.textContent = cmd;
     codeEl.title = cmd;
+    const hasDeferred = Boolean(state.deferred && state.deferred.size > 0);
+    const activeCount = CANDIDATES.length - (state.deferred ? state.deferred.size : 0);
+    const lblEl = document.getElementById("cli-footer-label");
+    const badgeEl = document.getElementById("cli-preview-badge");
+    const noteEl = document.getElementById("cli-preview-note");
+    if (lblEl) {
+      lblEl.textContent = hasDeferred
+        ? ("Reduced Rehearsal Command (" + activeCount + " active)")
+        : "Rehearsal Command";
+    }
+    if (badgeEl) badgeEl.hidden = !hasDeferred;
+    if (noteEl) {
+      noteEl.hidden = !hasDeferred;
+      if (hasDeferred) {
+        noteEl.textContent = activeCount === 0
+          ? "All candidates are deferred in this client-side preview; restore at least one to run a rehearsal."
+          : "Client-side conflict preview only; run this command to verify merges.";
+      }
+    }
   }
 
   function planContextHtml(candIdx) {
@@ -148,22 +213,28 @@ pub(super) const JS_DETAILS: &str = r#"
     return html;
   }
 
+  function deferButtonHtml(candIdx, showName) {
+    const c = CANDIDATES[candIdx];
+    if (!c) return "";
+    const def = isDeferred(candIdx);
+    const action = def ? "Restore" : "Defer";
+    const text = showName ? (action + " " + c.label) : (def ? "Restore candidate" : "Defer candidate");
+    return '<button type="button" class="defer-btn' + (def ? ' is-deferred' : '') +
+      '" data-defer-cand="' + candIdx + '" aria-pressed="' + (def ? "true" : "false") +
+      '" aria-label="' + escHtml(action + " " + c.label) +
+      '" title="' + escHtml(def ? ("Restore " + c.label + " into active preview") : ("Defer " + c.label + " in client-side preview")) + '">' +
+      escHtml(text) + '</button>';
+  }
+
   function bindDetailActions(body) {
     body.querySelectorAll(".path-btn[data-filter-path]").forEach(btn => {
       btn.addEventListener("click", () => {
-        const path = btn.getAttribute("data-filter-path") || "";
-        const lower = path.toLowerCase();
-        const searchInput = document.getElementById("candidate-search");
-        if (state.search === lower) {
-          state.search = "";
-          if (searchInput) searchInput.value = "";
-          announce("Cleared path filter");
-        } else {
-          state.search = lower;
-          if (searchInput) searchInput.value = path;
-          announce("Filtered by path " + path);
-        }
-        renderAll();
+        togglePathFilter(btn.getAttribute("data-filter-path") || "");
+      });
+    });
+    body.querySelectorAll(".defer-btn[data-defer-cand]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        toggleDeferCandidate(Number(btn.getAttribute("data-defer-cand")));
       });
     });
   }
@@ -197,6 +268,7 @@ pub(super) const JS_DETAILS: &str = r#"
       const conflicts = (pair && pair.conflicts) || [];
       const shared = (pair && pair.shared_paths) || [];
       let html = '<div class="detail-title">' + escHtml(left.label) + ' &times; ' + escHtml(right.label) + '</div>';
+      html += '<div class="defer-actions">' + deferButtonHtml(sel.a, true) + deferButtonHtml(sel.b, true) + '</div>';
       html += '<div class="detail-kv-list">';
       html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + sel.a + '" title="Inspect candidate ' + escHtml(left.label) + '"><span class="k">' + escHtml(left.label) + '</span><span class="v">' + escHtml(shortId(left.head)) + '</span></button>';
       html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + sel.b + '" title="Inspect candidate ' + escHtml(right.label) + '"><span class="k">' + escHtml(right.label) + '</span><span class="v">' + escHtml(shortId(right.head)) + '</span></button>';
@@ -242,6 +314,7 @@ pub(super) const JS_DETAILS: &str = r#"
       setCliCommand(sel);
 
       let html = '<div class="detail-title">' + escHtml(left.label) + ' &mdash; ' + escHtml(right.label) + '</div>';
+      html += '<div class="defer-actions">' + deferButtonHtml(edge.a, true) + deferButtonHtml(edge.b, true) + '</div>';
       html += '<div class="detail-kv-list">';
       html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + edge.a + '" title="Inspect candidate ' + escHtml(left.label) + '"><span class="k">' + escHtml(left.label) + '</span><span class="v">' + escHtml(shortId(left.head)) + '</span></button>';
       html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + edge.b + '" title="Inspect candidate ' + escHtml(right.label) + '"><span class="k">' + escHtml(right.label) + '</span><span class="v">' + escHtml(shortId(right.head)) + '</span></button>';
@@ -310,7 +383,8 @@ pub(super) const JS_DETAILS: &str = r#"
     badge.className = "badge " + escHtml(c.state);
     setCliCommand(sel);
 
-    let html = '<div class="detail-title">' + escHtml(c.label) + '</div>';
+    let html = '<div class="detail-title">' + escHtml(c.label) + (isDeferred(sel.idx) ? ' <span class="badge deferred-badge">deferred</span>' : '') + '</div>';
+    html += '<div class="defer-actions">' + deferButtonHtml(sel.idx, false) + '</div>';
     html += '<div class="detail-kv-list">';
     html += '<div class="detail-kv-row"><span class="k">Head</span><span class="v">' + escHtml(shortId(c.head)) + '</span></div>';
     html += '<div class="detail-kv-row"><span class="k">Availability</span><span class="v">' + escHtml(c.availability) + '</span></div>';
@@ -334,6 +408,56 @@ pub(super) const JS_DETAILS: &str = r#"
     bindDetailActions(body);
   }
 
+  function updateTopbarMetrics() {
+    const m = getActiveMetrics ? getActiveMetrics() : { conflictPairs: 0, overlapPairs: 0, hotspots: [] };
+    const conflictLbl = document.getElementById("conflict-chip-label");
+    if (conflictLbl) {
+      conflictLbl.textContent = m.conflictPairs + (m.conflictPairs === 1 ? " conflict" : " conflicts");
+    }
+    const overlapLbl = document.getElementById("overlap-chip-label");
+    if (overlapLbl) {
+      overlapLbl.textContent = m.overlapPairs + (m.overlapPairs === 1 ? " overlap" : " overlaps");
+    }
+    const defPill = document.getElementById("deferred-pill");
+    const defCount = document.getElementById("deferred-count");
+    if (defPill && defCount) {
+      const n = state.deferred ? state.deferred.size : 0;
+      defPill.hidden = n === 0;
+      defCount.textContent = n + " deferred";
+    }
+  }
+
+  function renderHotspotStrip() {
+    const strip = document.getElementById("hotspot-strip");
+    const list = document.getElementById("hotspot-list");
+    if (!strip || !list) return;
+    const m = getActiveMetrics ? getActiveMetrics() : { hotspots: [] };
+    const hotspots = m.hotspots || [];
+    if (hotspots.length === 0) {
+      strip.hidden = true;
+      list.innerHTML = "";
+      return;
+    }
+    strip.hidden = false;
+    const top = hotspots.slice(0, 6);
+    list.innerHTML = top.map(h => {
+      const active = state.search !== "" && state.search === h.path.toLowerCase();
+      return '<button type="button" class="hotspot-chip" data-hotspot-path="' + escHtml(h.path) +
+        '" aria-pressed="' + (active ? "true" : "false") +
+        '" title="Filter by conflict hotspot ' + escHtml(h.path) + ' (' + h.count + ' active)">' +
+        '<span class="hotspot-path">' + escHtml(h.path) + '</span>' +
+        '<span class="hotspot-count">' + h.count + '</span></button>';
+    }).join("");
+    list.querySelectorAll(".hotspot-chip").forEach(btn => {
+      btn.addEventListener("click", () => togglePathFilter(btn.getAttribute("data-hotspot-path") || ""));
+    });
+  }
+
+  window.__ordRenderTriage = function () {
+    updateTopbarMetrics();
+    renderHotspotStrip();
+  };
+  window.__ordClearDeferred = clearDeferred;
   window.__ordRenderDetails = renderDetails;
 })();
 "#;

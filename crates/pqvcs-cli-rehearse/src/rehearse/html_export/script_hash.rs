@@ -45,6 +45,7 @@ pub(super) const JS_HASH: &str = r##"
       search: "",
       conflictOnly: false,
       overlapOnly: false,
+      deferred: [],
       selection: null,
       selectedCandidate: null
     };
@@ -75,6 +76,16 @@ pub(super) const JS_HASH: &str = r##"
       const candidates = ctx.candidates || [];
       const graphEdges = ctx.graphEdges || [];
       const groups = ctx.groups || [];
+
+      const deferRaw = params.get("defer");
+      if (deferRaw) {
+        const seen = new Set();
+        for (const part of deferRaw.split(",")) {
+          const idx = resolveCandidateIdx(candidates, part);
+          if (idx !== -1) seen.add(idx);
+        }
+        out.deferred = Array.from(seen).sort((a, b) => a - b);
+      }
 
       const pairRaw = params.get("pair");
       const edgeRaw = params.get("edge");
@@ -124,6 +135,13 @@ pub(super) const JS_HASH: &str = r##"
       if (state.search) params.set("q", state.search);
       if (state.conflictOnly) params.set("conflicts", "1");
       if (state.overlapOnly) params.set("overlaps", "1");
+      if (state.deferred && state.deferred.size > 0) {
+        const candLen = (ctx.candidates || []).length;
+        const defList = Array.from(state.deferred)
+          .filter(i => Number.isInteger(i) && i >= 0 && i < candLen)
+          .sort((a, b) => a - b);
+        if (defList.length > 0) params.set("defer", defList.join(","));
+      }
       if (state.selection && !selectionsEqual(state.selection, defaultSel)) {
         const sel = state.selection;
         if (sel.type === "pair") params.set("pair", sel.a + "," + sel.b);
@@ -185,6 +203,7 @@ pub(super) const JS_HASH: &str = r##"
     state.search = h.search.toLowerCase();
     state.conflictOnly = h.conflictOnly;
     state.overlapOnly = h.overlapOnly;
+    state.deferred = new Set(h.deferred || []);
     if (controls.searchInput) controls.searchInput.value = h.search;
     if (controls.sortSelect) controls.sortSelect.value = h.sortBy;
     if (controls.conflictBtn) controls.conflictBtn.setAttribute("aria-pressed", state.conflictOnly ? "true" : "false");
