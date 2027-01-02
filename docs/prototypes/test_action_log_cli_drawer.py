@@ -738,11 +738,11 @@ def _verify_cli_drawer_json_envelopes(
 
     undo_dry = parse_env("ord undo --dry-run --json", "undo", True)
     assert undo_dry["data"]["schema"] == "pqvcs/undo/v1" and undo_dry["data"]["dry_run"] is True
-    undo_applied = parse_env("ord undo --op op_91f4c2 --json", "undo", True)
+    for confirm_cmd in ("ord undo --op op_91f4c2 --json", "ord undo --op op_91f4c2 --selective --json", "ord undo --revision #4092 --json", "ord undo --run 8f2a --json"):
+        assert parse_env(confirm_cmd, "undo", False)["error"]["kind"] == "confirmation_required", confirm_cmd
+    undo_applied = parse_env("ord undo --op op_91f4c2 --yes --json", "undo", True)
     assert undo_applied["data"]["schema"] == "pqvcs/undo/v1" and undo_applied["data"]["dry_run"] is False
-    undo_refused = parse_env("ord undo --run 8f2a --json", "undo", False)
-    assert undo_refused["error"]["kind"], undo_refused
-    undo_missing = parse_env("ord undo --op nonexistent --json", "undo", False)
+    undo_missing = parse_env("ord undo --op nonexistent --yes --json", "undo", False)
     assert undo_missing["error"]["kind"] == "target_not_found", undo_missing
 
     log_env = parse_env("ord log --json", "log", True)

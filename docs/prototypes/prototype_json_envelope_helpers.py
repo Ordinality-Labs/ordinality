@@ -185,6 +185,311 @@ def parse_rust_unsupported_json_commands(metadata_rs: Path = RUST_CLI_METADATA_R
     return sorted(unsupported)
 
 
+_NODE_UNDO_CONTRACT_SCRIPT = r"""
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const protoDir = process.argv[1];
+const requiredFiles = [
+  'cli-envelope.js',
+  'ord-cli-builders.js',
+  'command-router-help.js',
+  'command-router.js',
+  'cli-drawer.js',
+];
+if (!requiredFiles.every((f) => fs.existsSync(path.join(protoDir, f)))) {
+  console.log(JSON.stringify({ passed: true, skipped: true, errors: [] }));
+  process.exit(0);
+}
+
+const errors = [];
+function assert(cond, msg) {
+  if (!cond) errors.push(msg);
+}
+
+const sandbox = {
+  window: null,
+  document: {
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  },
+  navigator: {},
+  console,
+  setTimeout,
+  clearTimeout,
+};
+sandbox.window = sandbox;
+const ctx = vm.createContext(sandbox);
+for (const file of requiredFiles) {
+  vm.runInContext(fs.readFileSync(path.join(protoDir, file), 'utf8'), ctx, { filename: file });
+}
+
+const help = sandbox.OrdCommandRouterHelp;
+const builders = sandbox.OrdCliBuilders;
+const router = sandbox.OrdCommandRouter;
+const drawerMod = sandbox.OrdCliDrawer;
+
+assert(help && typeof help.parseUndoArgs === 'function', 'missing OrdCommandRouterHelp.parseUndoArgs');
+assert(builders && typeof builders.evaluateUndoInvocation === 'function', 'missing OrdCliBuilders.evaluateUndoInvocation');
+assert(builders && typeof builders.evaluateUndoRunInvocation === 'function', 'missing OrdCliBuilders.evaluateUndoRunInvocation');
+assert(router && typeof router.dispatch === 'function', 'missing OrdCommandRouter.dispatch');
+assert(drawerMod && typeof drawerMod.create === 'function', 'missing OrdCliDrawer.create');
+
+// 1. parseUndoArgs parity checks
+for (const [label, args] of [
+  ['bare --yes', ['--yes']],
+  ['bare -y', ['-y']],
+  ['--op --yes', ['--op', 'op_91f4c2', '--yes']],
+  ['--op -y', ['--op', 'op_91f4c2', '-y']],
+  ['--op --selective --yes', ['--op', 'op_91f4c2', '--selective', '--yes']],
+  ['--run --yes', ['--run', '8f2a', '--yes']],
+  ['--revision --yes', ['--revision', '#4092', '--yes']],
+  ['--op --selective --exclude', ['--op', 'op_91f4c2', '--selective', '--exclude', 'src/a.rs']],
+  ['--op --selective <PATH>', ['--op', 'op_91f4c2', '--selective', 'src/a.rs']],
+  ['--run --exclude <PATH>', ['--run', '8f2a', '--exclude', 'src/a.rs', 'src/b.rs']],
+  ['--revision --exclude <PATH>', ['--revision', '#4092', '--exclude', 'src/a.rs', 'src/b.rs']],
+]) {
+  const parsed = help.parseUndoArgs(args);
+  assert(parsed && parsed.ok === true, `parseUndoArgs should accept ${label}, got ${JSON.stringify(parsed)}`);
+}
+
+for (const [label, args] of [
+  ['bare --exclude', ['--exclude', 'src/a.rs']],
+  ['bare path', ['src/a.rs']],
+  ['non-selective --op --exclude', ['--op', 'op_91f4c2', '--exclude', 'src/a.rs']],
+  ['non-selective --op path', ['--op', 'op_91f4c2', 'src/a.rs']],
+]) {
+  const parsed = help.parseUndoArgs(args);
+  assert(parsed && parsed.ok === false, `parseUndoArgs should reject ${label}, got ${JSON.stringify(parsed)}`);
+}
+
+// 2. evaluateUndoInvocation & evaluateUndoRunInvocation parity checks
+for (const cmd of [
+  'ord undo --op op_91f4c2 --json',
+  'ord undo --op op_91f4c2 --selective --json',
+  'ord undo --revision #4092 --json',
+  'ord undo --run 8f2a --json',
+]) {
+  const ev = builders.evaluateUndoInvocation(cmd);
+  assert(
+    ev.ok === false && ev.exitCode === 1 && ev.code === 'confirmation_required',
+    `evaluateUndoInvocation must refuse ${cmd}, got ${JSON.stringify(ev)}`
+  );
+  const human = builders.evaluateUndoInvocation(cmd.replace(' --json', ''));
+  assert(
+    human.ok === true && human.exitCode === 0 && human.requiresConfirmation === true,
+    `evaluateUndoInvocation must prompt for non-JSON ${cmd}, got ${JSON.stringify(human)}`
+  );
+  const confirmed = builders.evaluateUndoInvocation(cmd.replace(' --json', ' --yes --json'));
+  assert(
+    confirmed.ok === true && confirmed.status === 'execute' && confirmed.requiresConfirmation === false,
+    `evaluateUndoInvocation must allow --yes for ${cmd}, got ${JSON.stringify(confirmed)}`
+  );
+  const dry = builders.evaluateUndoInvocation(cmd.replace(' --json', ' --dry-run --json'));
+  assert(
+    dry.ok === true && dry.status === 'dry-run' && dry.requiresConfirmation === false,
+    `evaluateUndoInvocation must allow --dry-run for ${cmd}, got ${JSON.stringify(dry)}`
+  );
+}
+
+for (const bareCmd of ['ord undo', 'ord undo --json', 'ord undo --yes', 'ord undo --dry-run --json']) {
+  const ev = builders.evaluateUndoInvocation(bareCmd);
+  assert(
+    ev.ok === true && ev.exitCode === 0 && ev.requiresConfirmation === false,
+    `evaluateUndoInvocation must leave bare/dry-run unguarded (${bareCmd}), got ${JSON.stringify(ev)}`
+  );
+}
+
+const compatRun = builders.evaluateUndoRunInvocation('ord undo --run 8f2a --json');
+assert(
+  compatRun.ok === false && compatRun.exitCode === 1 && compatRun.code === 'confirmation_required' && compatRun.runId === '8f2a',
+  `evaluateUndoRunInvocation wrapper mismatch: ${JSON.stringify(compatRun)}`
+);
+
+// 3. Router dispatch checks for BOTH working-copy and cli-drawer adapters
+function makeWorkspace() {
+  return {
+    selectedRevIndex: 2,
+    selectedFile: 'src/a.rs',
+    fileOrder: ['src/a.rs'],
+    revisions: [
+      { id: '#4090', label: 'Base (#4090)', opId: 'op_91f000', changeId: 'ch0', parents: [], files: { 'src/a.rs': {} }, reverted: false },
+      { id: '#4091', label: 'Agent Run #8f2a (#4091)', opId: 'op_91f4c2', runId: '8f2a', changeId: 'ch1', parents: ['#4090'], files: { 'src/a.rs': {} }, reverted: false },
+      { id: '#4092', label: 'Human Edit (#4092)', opId: 'op_91f3a8', changeId: 'ch2', parents: ['#4091'], files: { 'src/a.rs': {} }, reverted: false },
+    ],
+  };
+}
+
+function makeActionLogState() {
+  return {
+    selectedOpId: 'op_91f4c2',
+    actionLogDryRunOpen: false,
+    actionLogUndoConfirmed: false,
+    data: {
+      repo: { name: 'app-repo', branch: 'main' },
+      actionLog: [
+        { id: '4092', opId: 'op_91f3a8', changeId: 'ch2', opType: 'save', paths: ['src/a.rs'], reverted: false },
+        { id: '4091', opId: 'op_91f4c2', runId: '8f2a', changeId: 'ch1', opType: 'agent', paths: ['src/a.rs'], reverted: false },
+      ],
+    },
+  };
+}
+
+let ws = makeWorkspace();
+let wcUndoCalls = 0;
+router.registerAdapter('working-copy', {
+  label: 'Working Copy',
+  view: 'working-copy',
+  verbs: ['undo'],
+  executeUndo: (parsed, undoParsed, undoEval) => {
+    wcUndoCalls += 1;
+    return router.executeWorkingCopyUndo(
+      {
+        setActiveVerbButton: () => {},
+        getActiveWorkspace: () => ws,
+        renderAll: () => {},
+        notifyChange: () => {},
+      },
+      parsed,
+      undoParsed,
+      undoEval
+    );
+  },
+});
+
+let drawerState = makeActionLogState();
+let drawerUndoCalls = 0;
+drawerMod.create({
+  getState: () => drawerState,
+  announceAlert: () => {},
+  announceStatus: () => {},
+  appendCliLog: () => {},
+  cliEnvelope: sandbox.OrdCliEnvelope.cliEnvelope,
+  escapeHtml: (s) => String(s),
+  evaluateProofBundle: () => ({}),
+  formatActionStreamAnnouncement: () => '',
+  getActionLogUndo: () => ({ targetRevId: '4091', runId: '8f2a' }),
+  getParkedCount: () => 0,
+  getSelectedActionLogEntry: () => drawerState.data.actionLog[1],
+  matchesActionLogFilters: () => true,
+  preserveFocus: (fn) => fn(),
+  renderActionLog: () => {},
+  renderConflictResolver: () => {},
+  renderOfflineProofs: () => {},
+  syncSharedRevisionContext: () => {},
+});
+const drawerAdapter = router.getAdapter('cli-drawer');
+const origDrawerUndo = drawerAdapter.executeUndo;
+drawerAdapter.executeUndo = (parsed, undoParsed, undoEval) => {
+  drawerUndoCalls += 1;
+  return origDrawerUndo(parsed, undoParsed, undoEval);
+};
+
+const contexts = [
+  {
+    name: 'working-copy',
+    opts: { activeView: 'working-copy', surface: 'palette', skipCliLog: true, silent: true },
+    reset: () => { ws = makeWorkspace(); wcUndoCalls = 0; },
+    isMutated: () => ws.revisions.some((r) => r.reverted),
+    getCalls: () => wcUndoCalls,
+  },
+  {
+    name: 'cli-drawer',
+    opts: { activeView: 'action-log', surface: 'cli-drawer', skipCliLog: true, silent: true },
+    reset: () => { drawerState = makeActionLogState(); drawerUndoCalls = 0; },
+    isMutated: () => drawerState.data.actionLog.some((o) => o.reverted),
+    getCalls: () => drawerUndoCalls,
+  },
+];
+
+const confirmableJsonCmds = [
+  'ord undo --op op_91f4c2 --json',
+  'ord undo --op op_91f4c2 --selective --json',
+  'ord undo --revision #4092 --json',
+  'ord undo --run 8f2a --json',
+  'ord undo --op nonexistent --json',
+];
+
+for (const c of contexts) {
+  for (const cmd of confirmableJsonCmds) {
+    c.reset();
+    const res = router.dispatch(cmd, c.opts);
+    assert(res.exitCode === 1, `[${c.name}] ${cmd} expected exit 1, got ${res.exitCode}`);
+    assert(c.getCalls() === 0, `[${c.name}] ${cmd} must refuse before adapter invocation (calls=${c.getCalls()})`);
+    assert(!c.isMutated(), `[${c.name}] ${cmd} must not mutate state`);
+    const parsedOut = JSON.parse(res.output);
+    assert(
+      parsedOut.schema === 'ordinality.cli.v1' && parsedOut.command === 'undo' && parsedOut.ok === false && parsedOut.error.kind === 'confirmation_required',
+      `[${c.name}] ${cmd} expected confirmation_required envelope, got ${res.output}`
+    );
+  }
+
+  for (const cmd of [
+    'ord undo --op op_91f4c2',
+    'ord undo --op op_91f4c2 --selective',
+    'ord undo --revision #4092',
+    'ord undo --run 8f2a',
+  ]) {
+    c.reset();
+    const res = router.dispatch(cmd, c.opts);
+    assert(res.exitCode === 0 && !res.isError, `[${c.name}] ${cmd} expected interactive exit 0, got ${JSON.stringify(res)}`);
+    assert(res.output.includes('--yes'), `[${c.name}] ${cmd} expected confirmation prompt mentioning --yes, got ${res.output}`);
+    assert(!c.isMutated(), `[${c.name}] ${cmd} must not mutate state before confirmation`);
+    if (c.name === 'cli-drawer' && (cmd.includes('op_91f4c2') || cmd.includes('8f2a'))) {
+      assert(drawerState.actionLogDryRunOpen === true, `[cli-drawer] ${cmd} must open action log preview before prompt`);
+    }
+  }
+
+  for (const cmd of [
+    'ord undo --op op_91f4c2 --yes --json',
+    'ord undo --op op_91f3a8 --selective --exclude src/a.rs --yes --json',
+    'ord undo --op op_91f3a8 --selective src/a.rs --yes --json',
+    'ord undo --revision #4092 --yes --json',
+    'ord undo --run 8f2a --yes --json',
+    'ord undo --json',
+    'ord undo --op op_91f4c2 --dry-run --json',
+  ]) {
+    c.reset();
+    const res = router.dispatch(cmd, c.opts);
+    assert(res.exitCode === 0, `[${c.name}] ${cmd} expected exit 0, got ${JSON.stringify(res)}`);
+    const parsedOut = JSON.parse(res.output);
+    assert(
+      parsedOut.schema === 'ordinality.cli.v1' && parsedOut.command === 'undo' && parsedOut.ok === true && parsedOut.data.schema === 'pqvcs/undo/v1',
+      `[${c.name}] ${cmd} expected valid undo envelope, got ${res.output}`
+    );
+  }
+}
+
+console.log(JSON.stringify({ passed: errors.length === 0, errors }));
+process.exit(errors.length === 0 ? 0 : 1);
+"""
+
+
+def run_undo_router_contract_checks(prototype_dir: Path, node_bin: str) -> list[dict[str, object]]:
+    """Verify undo flag parsing and confirmation guards via Node VM for working-copy and cli-drawer."""
+    import subprocess
+
+    proc = subprocess.run(
+        [node_bin, "-e", _NODE_UNDO_CONTRACT_SCRIPT, str(prototype_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0:
+        return []
+    detail = (proc.stdout or proc.stderr or "node undo contract check failed").strip()
+    try:
+        parsed = json.loads(proc.stdout)
+        return [
+            {"file": "command-router.js", "line": 1, "rule": "undo_runtime_contract", "error": str(err)}
+            for err in parsed.get("errors", [])
+        ] or [{"file": "command-router.js", "line": 1, "rule": "undo_runtime_contract", "error": detail[:300]}]
+    except Exception:
+        return [{"file": "command-router.js", "line": 1, "rule": "undo_runtime_contract", "error": detail[:300]}]
+
+
 NODE_PR_CONTRACT_SCRIPT = r"""
 const rehearsePr = parseEnv(
   env.buildRehearsePr({

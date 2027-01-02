@@ -94,21 +94,30 @@ def run_verification() -> None:
             assert "requires --run or --revision" in bare_pos_out
             assert "is-reverted" not in (page.locator(".dag-node[data-id='#4092']").get_attribute("class") or "")
 
-            # --yes without --run, --revision, or --selective is rejected
-            page.locator("#command-palette-input").fill("ord undo --yes")
+            # --yes is allowed on bare ord undo and --op, and --op without --yes prompts without mutating #4092
+            page.locator("#command-palette-input").fill("ord undo --yes --dry-run")
             page.locator("#command-run-btn").click()
-            assert page.locator("#cmd-status-code").text_content() == "exit 1"
-            assert "--yes requires --run, --revision, or --selective" in (
-                page.locator("#command-output-pre").text_content() or ""
-            )
+            assert page.locator("#cmd-status-code").text_content() == "exit 0"
 
-            # --op with --yes (without --selective) is rejected
-            page.locator("#command-palette-input").fill("ord undo --op op_91f3a8 --yes")
+            page.locator("#command-palette-input").fill("ord undo --op op_91f3a8")
             page.locator("#command-run-btn").click()
-            assert page.locator("#cmd-status-code").text_content() == "exit 1"
-            assert "--yes requires --run, --revision, or --selective" in (
-                page.locator("#command-output-pre").text_content() or ""
-            )
+            assert page.locator("#cmd-status-code").text_content() == "exit 0"
+            assert "--yes" in (page.locator("#command-output-pre").text_content() or "")
+            assert "is-reverted" not in (page.locator(".dag-node[data-id='#4092']").get_attribute("class") or "")
+
+            page.locator("#command-palette-input").fill("ord undo --op op_91f3a8 --yes --dry-run")
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 0"
+            assert "Dry-run ready for #4092" in (page.locator("#command-output-pre").text_content() or "")
+
+            # --selective accepts --exclude and positional path arguments
+            for selective_ok_cmd in (
+                "ord undo --op op_91f3a8 --selective --exclude src/auth/cookie.rs --dry-run",
+                "ord undo --op op_91f3a8 --selective src/auth/cookie.rs --dry-run",
+            ):
+                page.locator("#command-palette-input").fill(selective_ok_cmd)
+                page.locator("#command-run-btn").click()
+                assert page.locator("#cmd-status-code").text_content() == "exit 0", selective_ok_cmd
 
             # --selective without --op is rejected
             page.locator("#command-palette-input").fill("ord undo --selective")
@@ -444,11 +453,20 @@ def _verify_router_undo_json_envelopes(browser: object, port: int) -> None:
     dry_env = parse_undo_env("ord undo --dry-run --json", True)
     assert dry_env["data"]["schema"] == "pqvcs/undo/v1" and dry_env["data"]["dry_run"] is True
 
-    missing_env = parse_undo_env("ord undo --op nonexistent --json", False)
+    missing_refused = parse_undo_env("ord undo --op nonexistent --json", False)
+    assert missing_refused["error"]["kind"] == "confirmation_required", missing_refused
+
+    missing_env = parse_undo_env("ord undo --op nonexistent --yes --json", False)
     assert missing_env["error"]["kind"] == "target_not_found", missing_env
 
-    refused_env = parse_undo_env("ord undo --run 8f2a --json", False)
-    assert refused_env["error"]["kind"], refused_env
+    for confirm_cmd in (
+        "ord undo --op op_91f3a8 --json",
+        "ord undo --op op_91f3a8 --selective --json",
+        "ord undo --revision #4092 --json",
+        "ord undo --run 8f2a --json",
+    ):
+        refused_env = parse_undo_env(confirm_cmd, False)
+        assert refused_env["error"]["kind"] == "confirmation_required", (confirm_cmd, refused_env)
 
     arg_err_env = parse_undo_env("ord undo --bogus-flag --json", False)
     assert arg_err_env["error"]["kind"] == "invalid_argument", arg_err_env
