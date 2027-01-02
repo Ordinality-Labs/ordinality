@@ -386,16 +386,16 @@ def _assert_workbench_doctor_drawer_stacking(browser: Browser, workbench_url: st
     edge_page.wait_for_timeout(120)
     desktop_top = edge_page.evaluate(
         """() => {
-            const subbar = document.querySelector('.workbench-subbar.unified-header');
+            const masthead = document.querySelector('header.masthead');
             const drawer = document.getElementById('repo-doctor-drawer');
             return {
-                subbarBottom: Math.round(subbar.getBoundingClientRect().bottom),
+                mastheadBottom: Math.round(masthead.getBoundingClientRect().bottom),
                 drawerTop: Math.round(drawer.getBoundingClientRect().top),
             };
         }"""
     )
-    assert abs(desktop_top["drawerTop"] - desktop_top["subbarBottom"]) <= 1, (
-        f"worker-bundle resize 768->1024: drawer top did not sync to subbar bottom: {desktop_top}"
+    assert abs(desktop_top["drawerTop"] - desktop_top["mastheadBottom"]) <= 1, (
+        f"worker-bundle resize 768->1024: drawer top did not sync to masthead bottom: {desktop_top}"
     )
     edge_page.set_viewport_size({"width": 375, "height": 812})
     edge_page.wait_for_timeout(120)
@@ -413,6 +413,106 @@ def _assert_workbench_doctor_drawer_stacking(browser: Browser, workbench_url: st
         f"worker-bundle resize 1024->375: drawer top did not sync to masthead bottom: {mobile_top}"
     )
     edge_page.close()
+
+
+def _assert_workbench_desktop_height_budget(browser: Browser, workbench_url: str) -> None:
+    """Assert /workbench/ desktop views fit within window.innerHeight with zero outer vertical overflow."""
+    view_containers = {
+        "conflict-resolver": ".resolver-workbench",
+        "action-log": ".al-workbench-grid",
+        "offline-proofs": ".proofs-grid",
+    }
+    for width, height in ((1024, 768), (1280, 800), (1440, 900)):
+        page = browser.new_page(viewport={"width": width, "height": height})
+        for view, container_sel in view_containers.items():
+            page.goto(f"{workbench_url}#{view}", wait_until="networkidle")
+            _wait_for_view_ready(page, view)
+            metrics = page.evaluate(
+                """([viewId, sel]) => {
+                    const doc = document.documentElement;
+                    const container = document.querySelector(sel);
+                    const footer = document.querySelector('footer.shell-footer-disclosure');
+                    const cr = container ? container.getBoundingClientRect() : null;
+                    const fr = footer ? footer.getBoundingClientRect() : null;
+                    const extra = {};
+                    if (viewId === 'conflict-resolver') {
+                        for (const s of ['.rail-footer', '.resolver-right-footer']) {
+                            const el = document.querySelector(s);
+                            extra[s] = el ? Math.ceil(el.getBoundingClientRect().bottom) : null;
+                        }
+                    } else if (viewId === 'offline-proofs') {
+                        extra['.card-footer'] = Array.from(
+                            document.querySelectorAll('#view-offline-proofs .card-footer')
+                        ).map((el) => Math.ceil(el.getBoundingClientRect().bottom));
+                    }
+                    return {
+                        innerHeight: window.innerHeight,
+                        scrollHeight: doc.scrollHeight,
+                        containerBottom: cr ? Math.ceil(cr.bottom) : null,
+                        footerBottom: fr ? Math.ceil(fr.bottom) : null,
+                        footerHeight: fr ? Math.ceil(fr.height) : 0,
+                        extra,
+                    };
+                }""",
+                [view, container_sel],
+            )
+            assert metrics["scrollHeight"] <= metrics["innerHeight"], (
+                f"worker-bundle {width}x{height} #{view}: outer vertical overflow: {metrics}"
+            )
+            assert metrics["containerBottom"] is not None and metrics["containerBottom"] <= metrics["innerHeight"], (
+                f"worker-bundle {width}x{height} #{view}: {container_sel} extends below fold: {metrics}"
+            )
+            assert metrics["footerHeight"] > 0 and metrics["footerBottom"] <= metrics["innerHeight"], (
+                f"worker-bundle {width}x{height} #{view}: footer extends below fold: {metrics}"
+            )
+            if view == "conflict-resolver":
+                for sel in (".rail-footer", ".resolver-right-footer"):
+                    bottom = metrics["extra"].get(sel)
+                    assert bottom is not None and bottom <= metrics["innerHeight"], (
+                        f"worker-bundle {width}x{height} #{view}: {sel} extends below fold: {metrics}"
+                    )
+            elif view == "offline-proofs":
+                card_footers = metrics["extra"].get(".card-footer") or []
+                assert card_footers and all(b <= metrics["innerHeight"] for b in card_footers), (
+                    f"worker-bundle {width}x{height} #{view}: .card-footer extends below fold: {metrics}"
+                )
+
+        # Opening and closing Repo Doctor must preserve --desktop-view-h and 0px outer vertical overflow.
+        page.goto(f"{workbench_url}#conflict-resolver", wait_until="networkidle")
+        _wait_for_view_ready(page, "conflict-resolver")
+        page.locator("#toggle-doctor-btn").click()
+        page.wait_for_selector("#repo-doctor-drawer.is-open", state="visible", timeout=5000)
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        open_metrics = page.evaluate(
+            """() => ({
+                scrollHeight: document.documentElement.scrollHeight,
+                innerHeight: window.innerHeight,
+                inlineHeaderH: document.documentElement.style.getPropertyValue('--shell-header-h'),
+                doctorDrawerTop: window.getComputedStyle(document.documentElement).getPropertyValue('--doctor-drawer-top').trim(),
+            })"""
+        )
+        assert open_metrics["scrollHeight"] <= open_metrics["innerHeight"], (
+            f"worker-bundle {width}x{height} repo-doctor open overflow: {open_metrics}"
+        )
+        assert open_metrics["inlineHeaderH"] == "", (
+            f"worker-bundle {width}x{height} repo-doctor overwrote --shell-header-h: {open_metrics}"
+        )
+        assert open_metrics["doctorDrawerTop"] == "65px", (
+            f"worker-bundle {width}x{height} repo-doctor --doctor-drawer-top != 65px: {open_metrics}"
+        )
+        page.locator("#close-doctor-btn").click()
+        page.wait_for_selector("#repo-doctor-drawer.is-open", state="hidden", timeout=5000)
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        closed_metrics = page.evaluate(
+            """() => ({
+                scrollHeight: document.documentElement.scrollHeight,
+                innerHeight: window.innerHeight,
+            })"""
+        )
+        assert closed_metrics["scrollHeight"] <= closed_metrics["innerHeight"], (
+            f"worker-bundle {width}x{height} repo-doctor closed overflow: {closed_metrics}"
+        )
+        page.close()
 
 
 def run_suite() -> None:
@@ -685,6 +785,7 @@ def run_suite() -> None:
                 )
                 _assert_workbench_settings_popover_clearance(browser, worker_workbench_url)
                 _assert_workbench_doctor_drawer_stacking(browser, worker_workbench_url)
+                _assert_workbench_desktop_height_budget(browser, worker_workbench_url)
 
             browser.close()
 
