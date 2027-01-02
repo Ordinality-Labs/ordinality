@@ -641,15 +641,21 @@ class SiteAuditMetadataTests(unittest.TestCase):
         self.assertTrue(full_report["passed"], full_report["errors"])
         self.assertIn("cli_contract", full_report["checks"])
 
-    def test_cli_contract_custom_repo_root_uses_subprocess_without_mutating_sys_path(self) -> None:
+    def test_cli_contract_custom_repo_root_uses_trusted_verifier_without_mutating_sys_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             custom_root = Path(tmp) / "custom-repo"
-            custom_root.mkdir()
+            poisoned_scripts = custom_root / "scripts"
+            poisoned_scripts.mkdir(parents=True)
+            (poisoned_scripts / "cli_contract_audit.py").write_text(
+                'raise AssertionError("untrusted custom_root verifier executed")\n',
+                encoding="utf-8",
+            )
             custom_root_str = str(custom_root.resolve())
             before_sys_path = list(sys.path)
             errors = site_audit.audit_cli_contract(site_audit.SITE_DIR, custom_root)
             self.assertEqual(len(errors), 1)
-            self.assertIn("missing shared verifier", errors[0])
+            self.assertIn("CLI definition not found", errors[0])
+            self.assertIn("custom-repo", errors[0])
             self.assertNotIn(custom_root_str, sys.path)
             self.assertEqual(sys.path, before_sys_path)
 
