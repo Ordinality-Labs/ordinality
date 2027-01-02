@@ -29,6 +29,7 @@ use super::fault::{self, Point};
 use super::marker::{remove_marker, Marker};
 #[cfg(any(unix, test))]
 use super::marker::{write_marker, MarkerDirty};
+use super::no_replace::NoReplaceResult;
 #[cfg(unix)]
 use super::path_helpers::os_name;
 use super::path_helpers::{abs_path, ancestors, depth, dirs_of, is_busy, reason_of, split_last};
@@ -301,6 +302,36 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    pub(super) fn finish_committed_write(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        staged_guard: &mut StagedGuard,
+        #[cfg(windows)] captured_metadata: Option<WindowsRecordMetadata>,
+    ) {
+        #[cfg(any(unix, windows))]
+        self.prepass_files.remove(path);
+        self.note_dirty_parent(abs);
+        if let Some(staged) = staged_guard.0.take() {
+            let (st, present) = match staged {
+                Staged::Temp { state, .. } => (state, true),
+                Staged::Absent { state } => (state, false),
+            };
+            #[cfg(windows)]
+            let captured_metadata = if present { captured_metadata } else { None };
+            self.set_record_with_metadata(
+                path,
+                st,
+                #[cfg(unix)]
+                None,
+                #[cfg(windows)]
+                captured_metadata,
+            );
+            self.note_listing(path, present);
+            self.report.written.push(path.to_vec());
+        }
+    }
+
     /// Commits a previously staged (and already synced) write on the main thread
     /// in deterministic order.
     pub(super) fn commit_prepared_write(
@@ -347,9 +378,22 @@ impl<'a> Ctx<'a> {
 
         let mut staged_guard = StagedGuard(Some(staged));
         let mut waits = BACKOFF_MS.iter();
-        let mut retrying = false;
+        let (mut retrying, before_replace_fired) = match self.try_commit_no_replace(
+            path,
+            e,
+            &abs,
+            &mut staged_guard,
+            &mut waits,
+            #[cfg(windows)]
+            captured_metadata,
+        )? {
+            NoReplaceResult::Done => return Ok(()),
+            NoReplaceResult::Skipped => (false, false),
+            NoReplaceResult::Fallback { retrying } => (retrying, true),
+        };
         loop {
-            let Some(mut disk) = self.recheck_attempt(path, retrying)? else {
+            let Some(mut disk) = self.recheck_attempt(path, retrying || before_replace_fired)?
+            else {
                 staged_guard.cleanup();
                 self.leave(path);
                 return Ok(());
@@ -424,27 +468,13 @@ impl<'a> Ctx<'a> {
             };
             match op_res {
                 Ok(()) => {
-                    #[cfg(any(unix, windows))]
-                    self.prepass_files.remove(path);
-                    self.note_dirty_parent(&abs);
-                    if let Some(staged) = staged_guard.0.take() {
-                        let (st, present) = match staged {
-                            Staged::Temp { state, .. } => (state, true),
-                            Staged::Absent { state } => (state, false),
-                        };
+                    self.finish_committed_write(
+                        path,
+                        &abs,
+                        &mut staged_guard,
                         #[cfg(windows)]
-                        let captured_metadata = if present { captured_metadata } else { None };
-                        self.set_record_with_metadata(
-                            path,
-                            st,
-                            #[cfg(unix)]
-                            None,
-                            #[cfg(windows)]
-                            captured_metadata,
-                        );
-                        self.note_listing(path, present);
-                        self.report.written.push(path.to_vec());
-                    }
+                        captured_metadata,
+                    );
                     return Ok(());
                 }
                 Err(err) if is_busy(&err) => {
