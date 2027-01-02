@@ -247,66 +247,59 @@
   }
 
   function buildProofCreateData(input) {
-    var src = input || {};
-    var proofPath = src.proof_path || '.ord/proofs/pcc_local_01.ocp';
+    var src = input || {}, evSrc = src.evidence && typeof src.evidence === 'object' ? src.evidence : {};
+    var human = src.human !== undefined ? Boolean(src.human) : src.warrant_id === null;
+    var warrantId = human ? null : (src.warrant_id !== undefined ? src.warrant_id : 'acw_4092_8f2a');
+    var warrantPath = human ? null : (src.warrant_path !== undefined ? src.warrant_path : '.ord/proofs/warrants/' + warrantId + '.acw');
+    var ev = buildProofEvidence(evSrc, EVIDENCE_CATEGORIES.map(function () { return 'verified'; }));
+    var repoSrc = evSrc.repository && typeof evSrc.repository === 'object' ? evSrc.repository : {};
+    var polSrc = evSrc.policy && typeof evSrc.policy === 'object' ? evSrc.policy : {};
+    ev.repository = { status: ev.repository.status, repository_id: repoSrc.repository_id || src.repository_id || '9a40f1c8e2b74d3a1c92f8015a3b6e2d', authoritative_revision: repoSrc.authoritative_revision || src.authoritative_revision || 'sha384:4a91e0c8f2a1d3b0917e44c2d8105b3f', authoritative_tree: repoSrc.authoritative_tree || src.authoritative_tree || 'sha384:7a91c4e0b82d33e2801f55a91d2c7e04' };
+    ev.policy = { status: ev.policy.status, policy_id: polSrc.policy_id || src.policy_id || 'pol_default_01', policy_epoch: typeof polSrc.policy_epoch === 'number' ? polSrc.policy_epoch : (typeof src.policy_epoch === 'number' ? src.policy_epoch : 1), policy_digest: polSrc.policy_digest || src.policy_digest || 'sha384:2e6b90a1c4f87d3210b5e9a4c6d1f083' };
+    if (human) { ev.warrant = { status: ev.warrant.status, present: false, absence: 'explicit_human_device' }; }
     return {
-      accepted: src.accepted !== undefined ? Boolean(src.accepted) : true,
-      code: src.code || 'OK',
-      warrant_id: src.warrant_id !== undefined ? src.warrant_id : 'acw_4092_8f2a',
-      warrant_path: src.warrant_path !== undefined ? src.warrant_path : '.ord/proofs/warrants/acw_4092_8f2a.acw',
-      proof_path: proofPath,
+      accepted: src.accepted !== undefined ? Boolean(src.accepted) : true, code: src.code || 'OK',
+      warrant_id: warrantId, warrant_path: warrantPath, proof_path: src.proof_path || '.ord/proofs/pcc_local_01.ocp',
       proof_digest: src.proof_digest || 'sha384:7a91c4e0b82d33e2801f55a91d2c7e04',
       capsule_digest: src.capsule_digest || 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
       durable_receipt: src.durable_receipt || { operation_id: src.operation_id || 'op_91f4c2', position: typeof src.position === 'number' ? src.position : 14 },
-      git_mapping: src.git_mapping || { present: true, branch: src.branch || 'main' },
-      evidence: buildProofEvidence(src.evidence, EVIDENCE_CATEGORIES.map(function () { return 'verified'; }))
+      git_mapping: src.git_mapping || { present: true, branch: src.branch || 'main' }, evidence: ev
     };
   }
-
   function buildProofCreate(input, options) { return cliEnvelope('proof create', buildProofCreateData(input), options); }
 
+  function buildProofWarrantData(input) {
+    var src = input || {}, wid = String(src.warrant_id || 'acw_4092_8f2a');
+    return { warrant_id: wid, warrant_path: String(src.warrant_path || ('.ord/proofs/warrants/' + wid + '.acw')) };
+  }
+  function buildProofWarrant(input, options) { return cliEnvelope('proof warrant', buildProofWarrantData(input), options); }
+
+  function buildProofProtectData(input) {
+    var src = input || {};
+    return { output_path: String(src.output_path || '.ord/proofs/pcc_protected_v2.ocp'), bytes_written: typeof src.bytes_written === 'number' ? src.bytes_written : 4096, evaluation_time: typeof src.evaluation_time === 'number' ? src.evaluation_time : 1797868330000, strict_witness: src.strict_witness !== undefined ? Boolean(src.strict_witness) : true };
+  }
+  function buildProofProtect(input, options) { return cliEnvelope('proof protect', buildProofProtectData(input), options); }
+
   function computeRehearseTotals(candidates, pairs) {
-    var cleanDisjoint = 0;
-    var cleanOverlap = 0;
-    var conflict = 0;
-    var error = 0;
-    (pairs || []).forEach(function (pair) {
-      if (pair.class === 'clean-disjoint' || pair.class === 'clean_disjoint') cleanDisjoint += 1;
-      else if (pair.class === 'clean-overlap' || pair.class === 'clean_overlap') cleanOverlap += 1;
-      else if (pair.class === 'conflict') conflict += 1;
-      else if (pair.class === 'error') error += 1;
+    var cleanDisjoint = 0, cleanOverlap = 0, conflict = 0, error = 0;
+    (pairs || []).forEach(function (p) {
+      if (p.class === 'clean-disjoint' || p.class === 'clean_disjoint') cleanDisjoint += 1;
+      else if (p.class === 'clean-overlap' || p.class === 'clean_overlap') cleanOverlap += 1;
+      else if (p.class === 'conflict') conflict += 1;
+      else if (p.class === 'error') error += 1;
     });
-    return {
-      candidates: (candidates || []).length,
-      pairs: (pairs || []).length,
-      clean_disjoint: cleanDisjoint,
-      clean_overlap: cleanOverlap,
-      conflict: conflict,
-      error: error
-    };
+    return { candidates: (candidates || []).length, pairs: (pairs || []).length, clean_disjoint: cleanDisjoint, clean_overlap: cleanOverlap, conflict: conflict, error: error };
   }
 
   function buildRehearsePairsData(input) {
-    var src = input || {};
-    var baseSrc = src.base || {};
-    var candidates = Array.isArray(src.candidates) ? src.candidates : [];
-    var pairs = Array.isArray(src.pairs) ? src.pairs : [];
-    var capBytes = typeof src.overlay_cap_bytes === 'number'
-      ? src.overlay_cap_bytes
-      : Math.round((Number(src.overlay_cap_mib) || 64) * MIB_BYTES);
+    var src = input || {}, baseSrc = src.base || {}, candidates = Array.isArray(src.candidates) ? src.candidates : [], pairs = Array.isArray(src.pairs) ? src.pairs : [];
+    var capBytes = typeof src.overlay_cap_bytes === 'number' ? src.overlay_cap_bytes : Math.round((Number(src.overlay_cap_mib) || 64) * MIB_BYTES);
     return {
-      schema: 'pqvcs/rehearsal/v1',
-      stage: 'pairs',
-      base: {
-        head: String(baseSrc.head || 'sha384:0123456789abcdef'),
-        tree: String(baseSrc.tree || 'sha384:fedcba9876543210')
-      },
+      schema: 'pqvcs/rehearsal/v1', stage: 'pairs',
+      base: { head: String(baseSrc.head || 'sha384:0123456789abcdef'), tree: String(baseSrc.tree || 'sha384:fedcba9876543210') },
       complete: src.complete !== undefined ? Boolean(src.complete) : true,
       incomplete_reason: src.incomplete_reason !== undefined ? src.incomplete_reason : null,
-      overlay_cap_bytes: capBytes,
-      candidates: candidates,
-      pairs: pairs,
-      totals: src.totals || computeRehearseTotals(candidates, pairs)
+      overlay_cap_bytes: capBytes, candidates: candidates, pairs: pairs, totals: src.totals || computeRehearseTotals(candidates, pairs)
     };
   }
 
@@ -759,6 +752,8 @@
     buildProofShowData: buildProofShowData, buildProofShow: buildProofShow,
     buildProofVerifyData: buildProofVerifyData, buildProofVerify: buildProofVerify,
     buildProofCreateData: buildProofCreateData, buildProofCreate: buildProofCreate,
+    buildProofWarrantData: buildProofWarrantData, buildProofWarrant: buildProofWarrant,
+    buildProofProtectData: buildProofProtectData, buildProofProtect: buildProofProtect,
     buildRehearsePairsData: buildRehearsePairsData, buildRehearsePairs: buildRehearsePairs,
     buildRehearsePlanData: buildRehearsePlanData, buildRehearsePlan: buildRehearsePlan,
     buildRehearsePr: buildRehearsePr, buildPr: buildPr,

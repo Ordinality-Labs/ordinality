@@ -76,6 +76,8 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
 
             json_refused = page.locator("#proof-json-viewer").text_content()
             assert '"ERR_ACW_SCOPE"' in json_refused, "first_refusal missing ERR_ACW_SCOPE"
+            assert '"producer_result_record"' in json_refused, "first_refusal missing producer_result_record source"
+            assert '"warrant.paths"' in json_refused, "first_refusal missing snake_case warrant.paths field"
             assert '"producer_status_claim": "refused"' in json_refused, "producer_status_claim should be refused"
 
             cli_text = page.locator("#cli-log-entries").text_content()
@@ -105,7 +107,8 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             assert verdict_inc == "INCOMPLETE (EXIT 3)", f"Expected INCOMPLETE (EXIT 3), got {verdict_inc}"
             assert "INCOMPLETE (exit 3)" in (page.locator("#cli-log-entries").text_content() or "")
             json_inc = page.locator("#proof-json-viewer").text_content()
-            assert '"missing_dependencies"' in json_inc and '"obj_parent_4a91e0c"' in json_inc
+            assert '"missing_dependencies"' not in json_inc, "proof show must not inject missing_dependencies"
+            assert "obj_parent_4a91e0c" in (page.locator('.proof-check-row[data-check-key="parentChain"]').text_content() or "")
             assert '"producer_status_claim": "incomplete"' in json_inc
 
             page.click("#reset-faults-btn")
@@ -251,12 +254,21 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             drawer_show_out, drawer_show_code = run_drawer("ord proof show .ord/proofs/pcc_8f2a9c41.ocp --json")
             assert drawer_show_code == "0" and '"command":"proof show"' in drawer_show_out and '"diagnostic_only":true' in drawer_show_out, (drawer_show_code, drawer_show_out)
             for sub_cmd, needle in (
-                ("ord proof create", "proof create"),
-                ("ord proof warrant", "proof warrant"),
-                ("ord proof protect", "proof protect"),
+                ("ord proof create -o .ord/proofs/pcc_01.ocp", "proof create"),
+                ("ord proof warrant --run 8f2a -o .ord/proofs/warrants/acw.acw", "proof warrant"),
+                (
+                    "ord proof protect .ord/proofs/pcc_8f2a9c41.ocp --descriptor d.bin --reconciliation r.bin --evaluation-time 1797868330000 --trust-anchors .ord/signers -o .ord/proofs/pcc_v2.ocp",
+                    "proof protect",
+                ),
             ):
                 sub_out, sub_code = run_drawer(sub_cmd)
                 assert sub_code == "0" and needle in sub_out and "static preview" in sub_out, (sub_cmd, sub_code, sub_out)
+            for bad_proof_cmd in (
+                "ord proof warrant --scope src/auth/*",
+                "ord proof protect .ord/proofs/pcc_8f2a9c41.ocp",
+            ):
+                bad_p_out, bad_p_code = run_drawer(bad_proof_cmd)
+                assert bad_p_code == "2", (bad_proof_cmd, bad_p_code, bad_p_out)
             bad_out, bad_code = run_drawer("ord proof unknown")
             assert bad_code == "2" and "create|warrant|verify|protect|show" in bad_out, (bad_code, bad_out)
 
@@ -276,9 +288,12 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             wb_show_out, wb_show_code = run_wb("ord proof show .ord/proofs/pcc_8f2a9c41.ocp --json")
             assert wb_show_code == "exit 0" and '"command":"proof show"' in wb_show_out and '"diagnostic_only":true' in wb_show_out, (wb_show_code, wb_show_out)
             for sub_cmd, needle in (
-                ("ord proof create", "proof create"),
-                ("ord proof warrant", "proof warrant"),
-                ("ord proof protect", "proof protect"),
+                ("ord proof create -o .ord/proofs/pcc_01.ocp", "proof create"),
+                ("ord proof warrant --run 8f2a -o .ord/proofs/warrants/acw.acw", "proof warrant"),
+                (
+                    "ord proof protect .ord/proofs/pcc_8f2a9c41.ocp --descriptor d.bin --reconciliation r.bin --evaluation-time 1797868330000 --trust-anchors .ord/signers -o .ord/proofs/pcc_v2.ocp",
+                    "proof protect",
+                ),
             ):
                 sub_out, sub_code = run_wb(sub_cmd)
                 assert sub_code == "exit 0" and needle in sub_out and "static preview" in sub_out, (sub_cmd, sub_code, sub_out)

@@ -85,9 +85,9 @@
         refusal: envelopeOk
           ? null
           : {
-              source: 'offline_verifier',
+              source: 'producer_result_record',
               code: 'ERR_PCC_RESOURCE_LIMIT',
-              field: 'evidenceStatuses.envelope'
+              field: 'envelope.bytes'
             }
       });
 
@@ -104,7 +104,13 @@
             : faults.signer
               ? 'simulated untrusted signer key ' + bundle.signer
               : 'device key ' + bundle.signer + ' (trusted)',
-        refusal: sigFailed ? { source: 'offline_verifier', code: 'ERR_PCC_ACTION_SIGNATURE_INVALID', field: 'signerDevice', signer: bundle.signer } : null
+        refusal: sigFailed
+          ? {
+              source: 'producer_result_record',
+              code: 'ERR_PCC_ACTION_SIGNATURE_INVALID',
+              field: 'authorization.signature'
+            }
+          : null
       });
 
       var digestFailed = Boolean(faults.digest);
@@ -117,11 +123,9 @@
           : 'matches working-copy snapshot',
         refusal: digestFailed
           ? {
-              source: 'offline_verifier',
+              source: 'producer_result_record',
               code: 'ERR_PCC_DIGEST_MISMATCH',
-              field: 'treeHash',
-              expected: bundle.treeDigest,
-              actual: bundle.corruptedDigest || 'sha384:deadbeef'
+              field: 'publication.git_tree'
             }
           : null
       });
@@ -136,10 +140,9 @@
           : 'all touched paths within ' + bundle.warrantScope,
         refusal: scopeFailed
           ? {
-              source: 'offline_verifier',
+              source: 'producer_result_record',
               code: 'ERR_ACW_SCOPE',
-              field: 'warrantScope.paths',
-              touchedPath: offendingPath
+              field: 'warrant.paths'
             }
           : null
       });
