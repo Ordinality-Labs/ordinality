@@ -670,3 +670,6 @@ assert marker == b"ORD_ALLOWED_OK", f"expected ORD_ALLOWED_OK, got {{marker!r}}"
         "allowlist netns verification child exited with {status}"
     );
 }
+
+#[cfg(target_os = "linux")]
+mod linux_run;
