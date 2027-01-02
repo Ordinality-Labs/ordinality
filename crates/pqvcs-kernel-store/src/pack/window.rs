@@ -1,6 +1,8 @@
 //! Bounded delta candidate window with O(1) amortized FIFO global eviction.
 
 use std::collections::{HashMap, VecDeque};
+use std::ops::Deref;
+use std::sync::Arc;
 
 use super::delta::{DeltaIndex, PREFILTER_MIN_ANCHOR_HITS};
 use super::{
@@ -61,10 +63,59 @@ pub(super) fn delta_shard_for_key(key: &WindowKey, shard_count: usize) -> usize 
     usize::try_from(idx_u64).unwrap_or(0)
 }
 
+/// Payload buffer shared between staging, delta windows, and pack emission.
+#[derive(Debug, Clone)]
+pub(crate) enum PayloadBytes {
+    Owned(Vec<u8>),
+    Shared(Arc<[u8]>),
+}
+
+impl PayloadBytes {
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Owned(buf) => buf.as_slice(),
+            Self::Shared(buf) => buf.as_ref(),
+        }
+    }
+
+    pub(crate) fn into_shared(self) -> Arc<[u8]> {
+        match self {
+            Self::Owned(buf) => Arc::from(buf),
+            Self::Shared(buf) => buf,
+        }
+    }
+}
+
+impl Deref for PayloadBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for PayloadBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl From<Vec<u8>> for PayloadBytes {
+    fn from(buf: Vec<u8>) -> Self {
+        Self::Owned(buf)
+    }
+}
+
+impl From<Arc<[u8]>> for PayloadBytes {
+    fn from(buf: Arc<[u8]>) -> Self {
+        Self::Shared(buf)
+    }
+}
+
 struct WindowEntry {
     base_ref: u64,
     depth: usize,
-    raw: Vec<u8>,
+    raw: PayloadBytes,
     index: Option<DeltaIndex>,
     seq: u64,
 }
@@ -90,7 +141,7 @@ pub(super) struct SelectedDelta {
     pub(super) body: Vec<u8>,
 }
 
-pub(super) struct DeltaWindow {
+pub(crate) struct DeltaWindow {
     key_to_id: HashMap<WindowKey, usize>,
     buckets: Vec<Option<BucketSlot>>,
     free_ids: Vec<usize>,
@@ -313,7 +364,14 @@ impl DeltaWindow {
         }
     }
 
-    pub(super) fn insert(&mut self, key: WindowKey, base_ref: u64, depth: usize, raw: Vec<u8>) {
+    pub(super) fn insert(
+        &mut self,
+        key: WindowKey,
+        base_ref: u64,
+        depth: usize,
+        raw: impl Into<PayloadBytes>,
+    ) {
+        let raw = raw.into();
         let len = raw.len();
         if len > MAX_DELTA_OBJECT_LEN || len > self.max_total_bytes {
             return;
