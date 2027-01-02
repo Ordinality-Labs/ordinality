@@ -196,3 +196,73 @@ fn fast_files_state_skips_when_cached_config_uses_reftable() {
         FastFilesRead::Skipped
     ));
 }
+
+#[test]
+fn try_fast_import_returns_synced_with_annotated_tags_on_ref_state_cache_miss() {
+    let mut f = fixture();
+    let mut env = EnvGuard::new();
+    let home = f.repo.dir().join("test-home");
+    std::fs::create_dir(&home).unwrap();
+    isolate_git_env(&mut env, &home);
+    env.remove("ORD_GIT");
+    init(&mut f);
+
+    let root = f.repo.root().to_path_buf();
+    run_git(&root, &["init", "--template=", "-q", "-b", "main"]);
+    run_git(&root, &["config", "user.name", "Test User"]);
+    run_git(&root, &["config", "user.email", "test@example.com"]);
+    run_git(
+        &root,
+        &[
+            "-c",
+            "maintenance.auto=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "initial",
+        ],
+    );
+    run_git(&root, &["tag", "-a", "v1", "-m", "annotated v1"]);
+    run_git(&root, &["tag", "-a", "v2", "-m", "annotated v2"]);
+    colocate::colocate(&f.repo).unwrap();
+
+    crate::git::import::import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    // Remove ref-state-cache to force try_fast_import through fast_files_state_with_mapping.
+    let ref_cache = f.repo.dir().join("git").join("ref-state-cache");
+    let _ = std::fs::remove_file(&ref_cache);
+
+    let dirs = colocate::resolve_git_dirs(&root).unwrap();
+    let map = crate::git::mapping::load(&f.repo, &f.idx).unwrap();
+    let effective_sync = map.sync_point();
+
+    // Point ORD_GIT at a nonexistent binary so any fallback to `git` would fail.
+    env.set("ORD_GIT", "/nonexistent/git-binary-for-test");
+
+    let attempt = super::try_fast_import(
+        &f.repo,
+        &f.idx,
+        dirs,
+        ObjectFormat::Sha1,
+        false,
+        None,
+        Some(&map),
+        effective_sync,
+    );
+    match attempt {
+        super::FastImportAttempt::Synced(state) => {
+            assert_eq!(state.raw_tag_oids.len(), 2);
+            assert!(state.raw_tag_oids.contains_key(b"refs/tags/v1".as_slice()));
+            assert!(state.raw_tag_oids.contains_key(b"refs/tags/v2".as_slice()));
+        }
+        super::FastImportAttempt::Continue { .. } => {
+            panic!(
+                "try_fast_import must return Synced when annotated tags match view.tag_objects()"
+            )
+        }
+    }
+    assert!(
+        ref_cache.exists(),
+        "try_fast_import should refresh ref-state-cache after Synced"
+    );
+}
