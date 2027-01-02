@@ -195,6 +195,38 @@ class TestPrototypeCssAudit(unittest.TestCase):
         }
         self.assertEqual(audit_css_media_cascade(fixed_css), [])
 
+    def test_undefined_var_reference_fails_while_local_and_js_vars_pass(self) -> None:
+        tokens_text, _ = _load_style_sources()
+        bad_css = {
+            "sample.css": (
+                ".panel {\n"
+                "  background: var(--missing-token);\n"
+                "}\n"
+            )
+        }
+        errors = audit_css_token_hygiene(tokens_text, bad_css, extra_defined_tokens=())
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("sample.css:2:", errors[0])
+        self.assertIn("--missing-token", errors[0])
+
+        valid_css = {
+            "sample.css": (
+                ".panel {\n"
+                "  --local-fill: var(--surface);\n"
+                "  background: var(--local-fill);\n"
+                "  top: var(--dynamic-offset, 12px);\n"
+                "}\n"
+            )
+        }
+        self.assertEqual(
+            audit_css_token_hygiene(
+                tokens_text,
+                valid_css,
+                extra_defined_tokens=("--dynamic-offset",),
+            ),
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

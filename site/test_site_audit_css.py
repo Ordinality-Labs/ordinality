@@ -355,6 +355,49 @@ class SiteAuditCssTests(unittest.TestCase):
                 errors,
             )
 
+    def test_undefined_css_vars_passes_on_repo_and_rejects_missing_tokens(self) -> None:
+        self.assertEqual(site_audit.audit_undefined_css_vars(site_audit.SITE_DIR), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+
+            site_css = site_copy / "site.css"
+            orig_site_css = site_css.read_text(encoding="utf-8")
+            site_css.write_text(
+                orig_site_css + "\n.probe { background: var(--missing-token); }\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_undefined_css_vars(site_copy)
+            self.assertTrue(
+                any("site/site.css:" in e and "--missing-token" in e for e in errors),
+                errors,
+            )
+            site_css.write_text(orig_site_css, encoding="utf-8")
+
+            proto_css = site_copy.parent / "docs" / "prototypes" / "workbench-extensions.css"
+            orig_proto_css = proto_css.read_text(encoding="utf-8")
+            proto_css.write_text(
+                orig_proto_css + "\n.probe { background: var(--missing-token); }\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_undefined_css_vars(site_copy)
+            self.assertTrue(
+                any("docs/prototypes/workbench-extensions.css:" in e and "--missing-token" in e for e in errors),
+                errors,
+            )
+
+            proto_css.write_text(
+                orig_proto_css
+                + "\n.probe { --local-fill: var(--surface); background: var(--local-fill); top: var(--js-var); }\n",
+                encoding="utf-8",
+            )
+            (site_copy / "site.js").write_text(
+                (site_copy / "site.js").read_text(encoding="utf-8")
+                + "\ndocument.documentElement.style.setProperty('--js-var', '8px');\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(site_audit.audit_undefined_css_vars(site_copy), [])
+
 
 if __name__ == "__main__":
     unittest.main()

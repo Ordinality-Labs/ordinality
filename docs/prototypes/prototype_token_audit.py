@@ -46,6 +46,9 @@ REQUIRED_ROOT_TOKENS: tuple[str, ...] = (
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _ROOT_BLOCK_RE = re.compile(r":root\s*\{([^}]*)\}", re.DOTALL)
 _CUSTOM_PROP_RE = re.compile(r"(--[a-zA-Z0-9-]+)\s*:\s*([^;]+);")
+_CUSTOM_PROP_DECL_RE = re.compile(r"(?:^|[;{\s])(--[a-zA-Z0-9-]+)\s*:", re.MULTILINE)
+_VAR_NAME_RE = re.compile(r"var\(\s*(--[a-zA-Z0-9-]+)")
+_JS_SET_PROP_RE = re.compile(r"setProperty\(\s*['\"](--[a-zA-Z0-9-]+)['\"]")
 _RAW_COLOR_RE = re.compile(
     r"(#[0-9a-fA-F]{3,8}\b|\brgba?\s*\([^)]*\)|\bhsla?\s*\([^)]*\))",
     re.IGNORECASE,
@@ -178,6 +181,26 @@ def _parse_root_token_names(tokens_css_text: str) -> set[str]:
     return names
 
 
+def _collect_all_custom_prop_names(css_text: str) -> set[str]:
+    cleaned = _CSS_COMMENT_RE.sub("", css_text)
+    return set(_CUSTOM_PROP_DECL_RE.findall(cleaned))
+
+
+def _collect_js_set_prop_names(prototype_dir: Path, site_dir: Path | None) -> set[str]:
+    names: set[str] = set()
+    if prototype_dir.is_dir():
+        for pattern in ("*.js", "*.mjs", "*.html"):
+            for path in prototype_dir.rglob(pattern):
+                if path.is_file():
+                    names.update(_JS_SET_PROP_RE.findall(path.read_text(encoding="utf-8")))
+    if site_dir is not None and site_dir.is_dir():
+        for pattern in ("*.js", "*.mjs", "*.html"):
+            for path in site_dir.glob(pattern):
+                if path.is_file():
+                    names.update(_JS_SET_PROP_RE.findall(path.read_text(encoding="utf-8")))
+    return names
+
+
 def audit_design_tokens(
     prototype_dir: Path,
     site_css_path: Path | None = None,
@@ -186,18 +209,22 @@ def audit_design_tokens(
     """Audit design-token definitions, CSS token coverage, and zero inline styles in index.html."""
     errors: list[str] = []
     missing_tokens: list[str] = []
+    defined_custom_props: set[str] = set()
 
     tokens_path = prototype_dir / "tokens.css"
     if not tokens_path.is_file():
         errors.append(f"missing required tokens file: {tokens_path.name}")
     else:
-        defined = _parse_root_token_names(tokens_path.read_text(encoding="utf-8"))
+        tokens_text = tokens_path.read_text(encoding="utf-8")
+        defined = _parse_root_token_names(tokens_text)
+        defined_custom_props.update(_collect_all_custom_prop_names(tokens_text))
         for tok in REQUIRED_ROOT_TOKENS:
             if tok not in defined:
                 missing_tokens.append(tok)
                 errors.append(f"tokens.css: missing required design token {tok}")
 
     css_targets: list[tuple[str, Path]] = []
+    site_dir: Path | None = None
     if site_css_path is not None:
         site_dir = site_css_path if site_css_path.is_dir() else (
             site_css_path.parent if site_css_path.is_file() else None
@@ -210,6 +237,13 @@ def audit_design_tokens(
             continue
         css_targets.append((path.relative_to(prototype_dir).as_posix(), path))
 
+    target_texts: list[tuple[str, str]] = []
+    for rel_name, path in css_targets:
+        text = path.read_text(encoding="utf-8")
+        target_texts.append((rel_name, text))
+        defined_custom_props.update(_collect_all_custom_prop_names(text))
+    defined_custom_props.update(_collect_js_set_prop_names(prototype_dir, site_dir))
+
     counts = {
         "color": [0, 0],
         "radius": [0, 0],
@@ -220,10 +254,18 @@ def audit_design_tokens(
     raw_radius_count = 0
     raw_spacing_count = 0
     raw_font_size_count = 0
+    undefined_var_count = 0
 
-    for rel_name, path in css_targets:
-        text = path.read_text(encoding="utf-8")
+    for rel_name, text in target_texts:
         for line_no, prop, val in _iter_css_declarations(text):
+            referenced_vars = _VAR_NAME_RE.findall(val)
+            undefined_in_decl = [tok for tok in referenced_vars if tok not in defined_custom_props]
+            for tok in undefined_in_decl:
+                undefined_var_count += 1
+                errors.append(
+                    f"{rel_name}:{line_no}: undefined CSS custom property {tok} in '{prop}: {val}'"
+                )
+
             if prop.startswith("--"):
                 continue
             val_lower = val.lower()
@@ -237,8 +279,9 @@ def audit_design_tokens(
                     f"{rel_name}:{line_no}: raw color literal {', '.join(raw_colors)} in '{prop}: {val}'"
                 )
             elif prop in _COLOR_PROPS and _VAR_CALL_RE.search(val):
-                counts["color"][0] += 1
                 counts["color"][1] += 1
+                if not undefined_in_decl:
+                    counts["color"][0] += 1
 
             # 2. Border-radius declarations
             if prop in _RADIUS_PROPS:
@@ -324,6 +367,7 @@ def audit_design_tokens(
         "raw_radius_count": raw_radius_count,
         "raw_spacing_count": raw_spacing_count,
         "raw_font_size_count": raw_font_size_count,
+        "undefined_var_count": undefined_var_count,
         "inline_style_count": inline_style_count,
         "missing_tokens": missing_tokens,
         "error_count": len(errors),
