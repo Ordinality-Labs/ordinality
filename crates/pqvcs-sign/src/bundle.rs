@@ -193,6 +193,17 @@ pub(crate) fn parse_bundle_json(text: &str) -> Result<PqBundle, String> {
     let obj = root
         .as_object()
         .ok_or_else(|| "bundle root must be a JSON object".to_owned())?;
+    for key in obj.keys() {
+        match key.as_str() {
+            "schema"
+            | "media_type"
+            | "kind"
+            | "signature_b64"
+            | "dsse_envelope"
+            | "verification_material" => {}
+            _ => return Err(format!("unknown bundle field '{key}'")),
+        }
+    }
     let schema = obj
         .get("schema")
         .and_then(JsonValue::as_str)
@@ -254,54 +265,58 @@ pub(crate) fn parse_bundle_json(text: &str) -> Result<PqBundle, String> {
     };
 
     let mut vm = BundleVerificationMaterial::default();
-    if let Some(vm_val) = obj.get("verification_material") {
-        let vm_obj = vm_val
-            .as_object()
-            .ok_or_else(|| "verification_material must be a JSON object".to_owned())?;
-        if let Some(oidc) = vm_obj.get("oidc_attestation")
-            && !matches!(oidc, JsonValue::Null)
-        {
-            if oidc.as_object().is_none() {
-                return Err("verification_material.oidc_attestation must be an object".to_owned());
+    let vm_val = obj
+        .get("verification_material")
+        .ok_or_else(|| "bundle missing verification_material".to_owned())?;
+    let vm_obj = vm_val
+        .as_object()
+        .ok_or_else(|| "verification_material must be a JSON object".to_owned())?;
+    for key in vm_obj.keys() {
+        match key.as_str() {
+            "oidc_attestation" | "tlog_proof" | "rfc3161_timestamp_b64" | "revocation_manifest" => {
             }
-            vm.oidc_attestation = Some(oidc.clone());
+            _ => return Err(format!("unknown verification_material field '{key}'")),
         }
-        if let Some(tlog) = vm_obj.get("tlog_proof")
-            && !matches!(tlog, JsonValue::Null)
-        {
-            if tlog.as_object().is_none() {
-                return Err("verification_material.tlog_proof must be an object".to_owned());
-            }
-            vm.tlog_proof = Some(tlog.clone());
+    }
+    if let Some(oidc) = vm_obj.get("oidc_attestation")
+        && !matches!(oidc, JsonValue::Null)
+    {
+        if oidc.as_object().is_none() {
+            return Err("verification_material.oidc_attestation must be an object".to_owned());
         }
-        if let Some(ts) = vm_obj.get("rfc3161_timestamp_b64")
-            && !matches!(ts, JsonValue::Null)
-        {
-            let ts_str = ts.as_str().ok_or_else(|| {
-                "verification_material.rfc3161_timestamp_b64 must be a string".to_owned()
-            })?;
-            let decoded = decode_standard_whitespace(ts_str)
-                .map_err(|e| format!("invalid base64 in rfc3161_timestamp_b64: {e}"))?;
-            if decoded.is_empty() {
-                return Err(
-                    "verification_material.rfc3161_timestamp_b64 must not be empty".to_owned(),
-                );
-            }
-            if decoded.len() > MAX_TIMESTAMP_TOKEN_LEN {
-                return Err("embedded RFC 3161 timestamp token exceeds 64 KiB".to_owned());
-            }
-            vm.rfc3161_timestamp_b64 = Some(ts_str.to_owned());
+        vm.oidc_attestation = Some(oidc.clone());
+    }
+    if let Some(tlog) = vm_obj.get("tlog_proof")
+        && !matches!(tlog, JsonValue::Null)
+    {
+        if tlog.as_object().is_none() {
+            return Err("verification_material.tlog_proof must be an object".to_owned());
         }
-        if let Some(rev) = vm_obj.get("revocation_manifest")
-            && !matches!(rev, JsonValue::Null)
-        {
-            if rev.as_object().is_none() {
-                return Err(
-                    "verification_material.revocation_manifest must be an object".to_owned(),
-                );
-            }
-            vm.revocation_manifest = Some(rev.clone());
+        vm.tlog_proof = Some(tlog.clone());
+    }
+    if let Some(ts) = vm_obj.get("rfc3161_timestamp_b64")
+        && !matches!(ts, JsonValue::Null)
+    {
+        let ts_str = ts.as_str().ok_or_else(|| {
+            "verification_material.rfc3161_timestamp_b64 must be a string".to_owned()
+        })?;
+        let decoded = decode_standard_whitespace(ts_str)
+            .map_err(|e| format!("invalid base64 in rfc3161_timestamp_b64: {e}"))?;
+        if decoded.is_empty() {
+            return Err("verification_material.rfc3161_timestamp_b64 must not be empty".to_owned());
         }
+        if decoded.len() > MAX_TIMESTAMP_TOKEN_LEN {
+            return Err("embedded RFC 3161 timestamp token exceeds 64 KiB".to_owned());
+        }
+        vm.rfc3161_timestamp_b64 = Some(ts_str.to_owned());
+    }
+    if let Some(rev) = vm_obj.get("revocation_manifest")
+        && !matches!(rev, JsonValue::Null)
+    {
+        if rev.as_object().is_none() {
+            return Err("verification_material.revocation_manifest must be an object".to_owned());
+        }
+        vm.revocation_manifest = Some(rev.clone());
     }
 
     Ok(PqBundle {
@@ -521,3 +536,6 @@ pub(crate) fn verify_bundle_rfc3161_timestamp(
     }
     Ok(None)
 }
+
+#[cfg(test)]
+mod tests;
