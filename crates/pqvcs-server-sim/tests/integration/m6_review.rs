@@ -17,17 +17,14 @@ use pqvcs_server_proofs::change_proof::{
     ProofVerdict, RecordKind, RefusalCode,
 };
 use pqvcs_server_sim_test_support::m6_signed_proof::{
-    forge_zeroed_expired_proof, scope_from_proof, signed_agent_proof_for_scope, SignedM6Proof,
-    POSITIVE_PROOF as RAW_POSITIVE_PROOF,
+    forge_zeroed_expired_proof, signed_agent_proof_with_alpha_beta_scopes, SignedM6Proof,
 };
 use pqvcs_wire::hosted_enrollment::HostedScope;
 use serde_json::{json, Value};
 
 fn signed_fixture() -> &'static SignedM6Proof {
-    static FIXTURE: LazyLock<SignedM6Proof> = LazyLock::new(|| {
-        let scope = scope_from_proof([0x01; 16], RAW_POSITIVE_PROOF);
-        signed_agent_proof_for_scope(&scope, 100, 10_000)
-    });
+    static FIXTURE: LazyLock<SignedM6Proof> =
+        LazyLock::new(|| signed_agent_proof_with_alpha_beta_scopes(100, 10_000).signed);
     &FIXTURE
 }
 
@@ -53,47 +50,50 @@ fn hosted_scope() -> HostedScope {
     signed_fixture().scope.clone()
 }
 
+struct PositiveProofMetadata {
+    target: Vec<u8>,
+    run_id: Vec<u8>,
+    delegation_id: Vec<u8>,
+    policy: ReviewPolicyPin,
+}
+
+fn positive_proof_metadata() -> &'static PositiveProofMetadata {
+    static METADATA: LazyLock<PositiveProofMetadata> = LazyLock::new(|| {
+        let env = decode(positive_proof()).expect("positive fixture decodes");
+        let publication = env.record(RecordKind::Publication).expect("publication");
+        let proposal = env.record(RecordKind::Proposal).expect("proposal");
+        let policy = env.record(RecordKind::Policy).expect("policy");
+        PositiveProofMetadata {
+            target: publication.bytes(2).expect("publication field").to_vec(),
+            run_id: proposal.bytes(7).expect("run id").to_vec(),
+            delegation_id: proposal.bytes(8).expect("delegation id").to_vec(),
+            policy: ReviewPolicyPin::new(
+                arr48(policy.bytes(1).expect("policy id")),
+                policy.uint(2).expect("policy epoch"),
+                policy.uint(3).expect("policy version"),
+                arr48(policy.bytes(7).expect("policy digest")),
+            )
+            .expect("proof policy pin"),
+        }
+    });
+    &METADATA
+}
+
 fn proof_fact(field: u64) -> Vec<u8> {
-    let envelope = decode(positive_proof()).expect("positive fixture decodes");
-    let publication = envelope
-        .record(RecordKind::Publication)
-        .expect("publication");
-    publication
-        .bytes(field)
-        .expect("publication field")
-        .to_vec()
+    assert_eq!(field, 2, "unsupported cached publication field {field}");
+    positive_proof_metadata().target.clone()
 }
 
 fn run_id() -> Vec<u8> {
-    let envelope = decode(positive_proof()).expect("positive fixture decodes");
-    envelope
-        .record(RecordKind::Proposal)
-        .expect("proposal")
-        .bytes(7)
-        .expect("run id")
-        .to_vec()
+    positive_proof_metadata().run_id.clone()
 }
 
 fn delegation_id() -> Vec<u8> {
-    let envelope = decode(positive_proof()).expect("positive fixture decodes");
-    envelope
-        .record(RecordKind::Proposal)
-        .expect("proposal")
-        .bytes(8)
-        .expect("delegation id")
-        .to_vec()
+    positive_proof_metadata().delegation_id.clone()
 }
 
 fn proof_policy() -> ReviewPolicyPin {
-    let envelope = decode(positive_proof()).expect("positive fixture decodes");
-    let policy = envelope.record(RecordKind::Policy).expect("policy");
-    ReviewPolicyPin::new(
-        arr48(policy.bytes(1).expect("policy id")),
-        policy.uint(2).expect("policy epoch"),
-        policy.uint(3).expect("policy version"),
-        arr48(policy.bytes(7).expect("policy digest")),
-    )
-    .expect("proof policy pin")
+    positive_proof_metadata().policy.clone()
 }
 
 fn service() -> ServiceProjection {

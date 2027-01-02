@@ -458,6 +458,86 @@ class CheckStaticWorkersContractMixin:
                 f"docs/agent-context/conventions.md must document static guard unit test `{test_script}`",
             )
 
+    def test_worker_modes_have_static_guard_parity_and_pair_steps(self) -> None:
+        sh_text = read_check_sh_text(CHECK_SH)
+        sh_worker_block = _extract_block(
+            sh_text,
+            "if (( ${#worker_tests[@]} )); then",
+            'local_static_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"',
+        )
+        ps1_text = read_check_ps1_text(CHECK_PS1)
+        ps1_worker_block = _extract_block(
+            ps1_text,
+            "    if ($Worker) {\n",
+            '    $runFormat = Test-StepEnabled "Format"',
+        )
+
+        sh_worker_guards = set(
+            re.findall(
+                r'bg_pool_launch\s+"[^"]+"\s+"\$worker_tmp/[a-z0-9_]+"\s+"\$python"\s+(scripts/[a-zA-Z0-9_-]+\.py)\b',
+                sh_worker_block,
+            )
+        )
+        ps1_worker_guards = set(
+            re.findall(
+                r'Exe\s*=\s*\$pythonCommand;\s*Args\s*=\s*\(?@\(\s*"(scripts/[a-zA-Z0-9_-]+\.py)"',
+                ps1_worker_block,
+            )
+        )
+        self.assertTrue(sh_worker_guards, "expected Python static guard scripts in POSIX --worker")
+        self.assertEqual(
+            sh_worker_guards,
+            ps1_worker_guards,
+            "POSIX --worker and Windows -Worker must run the exact same Python static guard scripts",
+        )
+        self.assertIn("scripts/check-feature-parity.py", sh_worker_guards)
+
+        forwarding_launch_line = next(
+            (
+                line.strip()
+                for line in sh_worker_block.splitlines()
+                if "$worker_tmp/internal_feature_forwarding" in line and "bg_pool_launch" in line
+            ),
+            "",
+        )
+        self.assertTrue(
+            forwarding_launch_line,
+            "expected internal_feature_forwarding bg_pool_launch in POSIX --worker",
+        )
+        self.assertIn("scripts/check-feature-parity.py --internal-forwarding-only", forwarding_launch_line)
+        self.assertNotIn("worker_static_args", forwarding_launch_line)
+        self.assertIn('--metadata-path "$worker_metadata_json"', sh_worker_block)
+        self.assertIn(
+            '"scripts/check-feature-parity.py", "--internal-forwarding-only"',
+            ps1_worker_block,
+        )
+
+        launched = re.findall(
+            r'(?:run_bg_step(?:\s+--direct)?|bg_pool_launch\s+"[^"]+")\s+"\$worker_tmp/([a-z0-9_]+)"',
+            sh_worker_block,
+        )
+        flushed = re.findall(
+            r'flush_bg_step\s+"[^"]+"\s+"\$worker_tmp/([a-z0-9_]+)"',
+            sh_worker_block,
+        )
+        self.assertTrue(launched, "expected background steps in POSIX --worker")
+        self.assertEqual(
+            len(launched),
+            len(set(launched)),
+            f"duplicate launched step prefixes in POSIX --worker: {launched}",
+        )
+        self.assertEqual(
+            len(flushed),
+            len(set(flushed)),
+            f"duplicate flushed step prefixes in POSIX --worker: {flushed}",
+        )
+        self.assertEqual(
+            set(launched),
+            set(flushed),
+            "every launched $worker_tmp/ step in POSIX --worker must be paired with a flush_bg_step",
+        )
+        self.assertIn("internal_feature_forwarding", launched)
+
     @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
     def test_check_sh_ci_shard_1_runs_production_refusals_with_extracted_archive_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_name:
