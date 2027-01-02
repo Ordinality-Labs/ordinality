@@ -37,7 +37,7 @@ pub use self::render::{
     write_diff_files, write_diff_summary, write_diff_summary_counts, PatchLayout, PatchRenderMode,
     PatchRenderOptions, SideBySideOverflow, DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
-pub use self::syntax::{detect_language, Language};
+pub use self::syntax::{detect_language, tokenize_line, Language, TokenKind, TokenSpan};
 
 /// Maximum blob size considered for fuzzy rename/copy similarity scoring.
 pub(crate) const MAX_SIMILARITY_BLOB_BYTES: usize = 1024 * 1024;
