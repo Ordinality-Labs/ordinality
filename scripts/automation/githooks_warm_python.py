@@ -92,6 +92,31 @@ _SCRIPT_SPECS: dict[str, _ScriptSpec] = {
     **_wrapper_spec_pair("check_cli_mldsa_cfg"),
     **_wrapper_spec_pair("check_archive_bin_allowlist"),
     **_wrapper_spec_pair("check_test_target_hygiene"),
+    "doc_honesty_scanner.py": _ScriptSpec(
+        canonical_rel="scripts/doc_honesty_scanner.py",
+        impl_rel="scripts/doc_honesty_scanner.py",
+        companions=(
+            "doc_honesty_appliance.py",
+            "doc_honesty_appliance_cli.py",
+            "doc_honesty_appliance_flags.py",
+            "doc_honesty_billing.py",
+            "doc_honesty_homebrew.py",
+            "doc_honesty_onboarding.py",
+            "doc_honesty_spec_paths.py",
+        ),
+        module_key="doc_honesty_scanner",
+    ),
+    **_wrapper_spec_pair(
+        "check_cli_docs_coverage",
+        (
+            "cli_docs_drift.py",
+            "cli_docs_guide_checks.py",
+            "cli_docs_hosted_checks.py",
+            "cli_docs_parity.py",
+            "clap_manual_parser.py",
+        ),
+    ),
+    **_wrapper_spec_pair("check_feature_parity"),
 }
 
 CANONICAL_SCRIPT_BASENAMES: tuple[str, ...] = tuple(sorted(_SCRIPT_SPECS))
@@ -108,54 +133,32 @@ def _sha256_file(path: Path) -> str | None:
 def _preimport_canonical_modules() -> dict[str, Any]:
     try:
         from scripts import (
-            check_action_pins,
-            check_archive_bin_allowlist,
-            check_cli_mldsa_cfg,
-            check_file_size_ratchet,
-            check_fmt,
-            check_no_path_attrs,
-            check_python_imports,
-            check_test_target_hygiene,
-            check_wildcard_reexports,
-            naming_guard,
-            privacy_guard,
-            staged_rustfmt,
+            check_action_pins, check_archive_bin_allowlist, check_cli_docs_coverage, check_cli_mldsa_cfg,
+            check_feature_parity, check_file_size_ratchet, check_fmt, check_no_path_attrs,
+            check_python_imports, check_test_target_hygiene, check_wildcard_reexports,
+            doc_honesty_scanner, naming_guard, privacy_guard, staged_rustfmt,
         )
         from scripts.automation import review_check, run_tests
     except ModuleNotFoundError:
         site.addsitedir(str(_REPO_ROOT))
         from scripts import (
-            check_action_pins,
-            check_archive_bin_allowlist,
-            check_cli_mldsa_cfg,
-            check_file_size_ratchet,
-            check_fmt,
-            check_no_path_attrs,
-            check_python_imports,
-            check_test_target_hygiene,
-            check_wildcard_reexports,
-            naming_guard,
-            privacy_guard,
-            staged_rustfmt,
+            check_action_pins, check_archive_bin_allowlist, check_cli_docs_coverage, check_cli_mldsa_cfg,
+            check_feature_parity, check_file_size_ratchet, check_fmt, check_no_path_attrs,
+            check_python_imports, check_test_target_hygiene, check_wildcard_reexports,
+            doc_honesty_scanner, naming_guard, privacy_guard, staged_rustfmt,
         )
         from scripts.automation import review_check, run_tests
     return {
-        "naming_guard": naming_guard,
-        "privacy_guard": privacy_guard,
-        "run_tests": run_tests,
-        "review_check": review_check,
-        "staged_rustfmt": staged_rustfmt,
-        "check_python_imports": check_python_imports,
-        "check_action_pins": check_action_pins,
-        "check_fmt": check_fmt,
-        "check_no_path_attrs": check_no_path_attrs,
+        "naming_guard": naming_guard, "privacy_guard": privacy_guard, "run_tests": run_tests,
+        "review_check": review_check, "staged_rustfmt": staged_rustfmt,
+        "check_python_imports": check_python_imports, "check_action_pins": check_action_pins,
+        "check_fmt": check_fmt, "check_no_path_attrs": check_no_path_attrs,
         "check_file_size_ratchet": check_file_size_ratchet,
-        "check_wildcard_reexports": check_wildcard_reexports,
-        "check_cli_mldsa_cfg": check_cli_mldsa_cfg,
+        "check_wildcard_reexports": check_wildcard_reexports, "check_cli_mldsa_cfg": check_cli_mldsa_cfg,
         "check_archive_bin_allowlist": check_archive_bin_allowlist,
         "check_test_target_hygiene": check_test_target_hygiene,
-        "py_compile": py_compile,
-        "zipfile": zipfile,
+        "doc_honesty_scanner": doc_honesty_scanner, "check_cli_docs_coverage": check_cli_docs_coverage,
+        "check_feature_parity": check_feature_parity, "py_compile": py_compile, "zipfile": zipfile,
     }
 
 
@@ -243,6 +246,7 @@ def _patch_module_paths(module_key: str, mod: Any, target_path: Path) -> None:
         "check_cli_mldsa_cfg",
         "check_test_target_hygiene",
         "check_archive_bin_allowlist",
+        "check_feature_parity",
     ):
         mod.ROOT = repo_root
     elif module_key == "check_file_size_ratchet":
@@ -251,6 +255,51 @@ def _patch_module_paths(module_key: str, mod: Any, target_path: Path) -> None:
     elif module_key == "check_wildcard_reexports":
         mod.ROOT = repo_root
         mod.DEFAULT_BASELINE = repo_root / "scripts" / "wildcard-ratchet-baseline.json"
+    elif module_key == "doc_honesty_scanner":
+        mod.REPO = repo_root
+        mod.PUBLIC_HTML_FILES = (
+            *mod.PROTOTYPE_HTML_FILES,
+            *sorted(p.relative_to(repo_root) for p in (repo_root / mod.SITE_HTML_DIR).glob("*.html") if p.is_file()),
+        )
+        mod.RUST_CLI_DOC_DIRS = (
+            Path("crates/pqvcs-sign/src"),
+            Path("crates/pqvcs-sign-cli-schema/src"),
+            Path("crates/pqvcs-cli/src"),
+            *sorted(p.relative_to(repo_root) for p in (repo_root / "crates").glob("pqvcs-cli-*/src") if p.is_dir()),
+            Path("sidecars/ord-tui/src"),
+            Path("sidecars/ord-mcp/src"),
+        )
+        for submod in (mod._appliance, mod._appliance._appliance_cli, mod._appliance._appliance_flags, mod._onboarding):
+            submod.REPO_ROOT = repo_root
+    elif module_key == "check_cli_docs_coverage":
+        mod.ROOT = repo_root
+        mod.CLI_MAIN = repo_root / "crates" / "pqvcs-cli" / "src" / "cli.rs"
+        mod.CLI_COMMANDS_DIR = repo_root / "crates" / "pqvcs-cli" / "src" / "commands"
+        mod.PQVCS_SIGN_SRC_DIR = repo_root / "crates" / "pqvcs-sign-cli-schema" / "src"
+        mod.ONRAMP_README = repo_root / "docs" / "onramp" / "README.md"
+        mod.EXTRA_CLI_DOCS = tuple(
+            repo_root / p for p in (
+                "AGENTS.md", "deploy/appliance/README.md", "deploy/helm/ordinality-appliance/README.md",
+                "editors/vscode/README.md", "editors/neovim/README.md",
+            )
+        )
+        mod.README = repo_root / "README.md"
+        mod.CLI_COMMANDS_REF = repo_root / "docs" / "reference" / "cli-commands.md"
+        mod.USER_GUIDES = tuple(
+            repo_root / p for p in (
+                "docs/m2/README.md", "docs/m3/README.md", "docs/guides/agent-workflows.md",
+                "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
+            )
+        )
+        for fn in (
+            mod.discover_cli_command_dirs,
+            mod.extract_documented_commands,
+            mod.discover_action_readmes,
+            mod.check_onramp_and_actions_parity,
+        ):
+            fn.__defaults__ = (repo_root,)
+        for fn in (mod.check_coverage_details, mod.check_coverage):
+            fn.__defaults__ = (mod.CLI_MAIN, mod.USER_GUIDES, mod.README, repo_root, *fn.__defaults__[4:])
 
 
 def _run_in_child(
@@ -345,6 +394,30 @@ class _ActiveChild:
     pid: int
     client_sock: socket.socket
     done_r: int
+    out_path: str
+    err_path: str
+    in_path: str
+    env_path: str
+    client_disconnected: bool = False
+
+
+def _close_quiet(obj: Any) -> None:
+    try:
+        if isinstance(obj, int):
+            os.close(obj)
+        else:
+            obj.close()
+    except OSError:
+        pass
+
+
+def _unlink_quiet(*paths: str) -> None:
+    for path_str in paths:
+        if path_str:
+            try:
+                os.unlink(path_str)
+            except OSError:
+                pass
 
 
 def _parse_nul_request(buf: bytearray) -> tuple[str, str, str, str, str, str, list[str]] | None:
@@ -412,42 +485,26 @@ def _serve_prefork(auth_token: str) -> int:
     pending_clients: dict[int, _PendingClient] = {}
     active_by_pipe: dict[int, _ActiveChild] = {}
     active_by_client: dict[int, _ActiveChild] = {}
+    cleanup_waits: dict[int, tuple[socket.socket, tuple[str, ...]]] = {}
 
     def close_pending(sock: socket.socket) -> None:
-        fd = sock.fileno()
-        pending_clients.pop(fd, None)
+        pending_clients.pop(sock.fileno(), None)
         try:
             sel.unregister(sock)
         except (KeyError, ValueError):
             pass
-        try:
-            sock.close()
-        except OSError:
-            pass
+        _close_quiet(sock)
 
     def close_all_fds_for_child(keep_done_w: int) -> None:
-        try:
-            server.close()
-        except OSError:
-            pass
+        _close_quiet(server)
         for client in list(pending_clients.values()):
-            try:
-                client.sock.close()
-            except OSError:
-                pass
+            _close_quiet(client.sock)
         for active in list(active_by_pipe.values()):
-            try:
-                active.client_sock.close()
-            except OSError:
-                pass
-            try:
-                os.close(active.done_r)
-            except OSError:
-                pass
-        try:
-            sel.close()
-        except OSError:
-            pass
+            _close_quiet(active.client_sock)
+            _close_quiet(active.done_r)
+        for wait_sock, _paths in list(cleanup_waits.values()):
+            _close_quiet(wait_sock)
+        _close_quiet(sel)
         _ = keep_done_w
 
     sys.stdout.write(f"READY {host}:{port} {io_dir}\n")
@@ -512,6 +569,7 @@ def _serve_prefork(auth_token: str) -> int:
 
                     target = _resolve_dispatch_target(cwd, argv, digests)
                     if target is None:
+                        _unlink_quiet(env_path)
                         _send_and_close(conn, b"FALLBACK\n")
                         continue
 
@@ -542,7 +600,15 @@ def _serve_prefork(auth_token: str) -> int:
                         os._exit(rc & 0xFF)
 
                     os.close(done_w)
-                    active = _ActiveChild(pid=pid, client_sock=conn, done_r=done_r)
+                    active = _ActiveChild(
+                        pid=pid,
+                        client_sock=conn,
+                        done_r=done_r,
+                        out_path=out_path,
+                        err_path=err_path,
+                        in_path=in_path,
+                        env_path=env_path,
+                    )
                     active_by_pipe[done_r] = active
                     active_by_client[conn.fileno()] = active
                     sel.register(done_r, selectors.EVENT_READ, ("child_done", active))
@@ -556,6 +622,7 @@ def _serve_prefork(auth_token: str) -> int:
                     except OSError:
                         probe = b""
                     if not probe:
+                        active.client_disconnected = True
                         try:
                             os.kill(active.pid, signal.SIGTERM)
                         except OSError:
@@ -584,7 +651,39 @@ def _serve_prefork(auth_token: str) -> int:
                         rc = 128 + os.WTERMSIG(status)
                     else:
                         rc = 1
-                    _send_and_close(active.client_sock, f"OK {rc}\n".encode("ascii"))
+                    _unlink_quiet(active.env_path, active.in_path)
+                    if active.client_disconnected:
+                        _close_quiet(active.client_sock)
+                        _unlink_quiet(active.out_path, active.err_path)
+                    else:
+                        try:
+                            active.client_sock.sendall(f"OK {rc}\n".encode("ascii"))
+                        except OSError:
+                            _close_quiet(active.client_sock)
+                            _unlink_quiet(active.out_path, active.err_path)
+                        else:
+                            wait_fd = active.client_sock.fileno()
+                            cleanup_waits[wait_fd] = (active.client_sock, (active.out_path, active.err_path))
+                            sel.register(active.client_sock, selectors.EVENT_READ, ("cleanup_wait", wait_fd))
+                elif kind == "cleanup_wait":
+                    entry = cleanup_waits.get(data)
+                    if entry is None:
+                        continue
+                    wait_sock, paths = entry
+                    try:
+                        probe = wait_sock.recv(1024)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        probe = b""
+                    if not probe:
+                        cleanup_waits.pop(data, None)
+                        try:
+                            sel.unregister(wait_sock)
+                        except (KeyError, ValueError):
+                            pass
+                        _close_quiet(wait_sock)
+                        _unlink_quiet(*paths)
     finally:
         for active in list(active_by_pipe.values()):
             try:
@@ -595,27 +694,16 @@ def _serve_prefork(auth_token: str) -> int:
                 os.waitpid(active.pid, 0)
             except OSError:
                 pass
-            try:
-                os.close(active.done_r)
-            except OSError:
-                pass
-            try:
-                active.client_sock.close()
-            except OSError:
-                pass
+            _close_quiet(active.done_r)
+            _close_quiet(active.client_sock)
+            _unlink_quiet(active.out_path, active.err_path, active.in_path, active.env_path)
+        for wait_sock, paths in list(cleanup_waits.values()):
+            _close_quiet(wait_sock)
+            _unlink_quiet(*paths)
         for pending in list(pending_clients.values()):
-            try:
-                pending.sock.close()
-            except OSError:
-                pass
-        try:
-            sel.close()
-        except OSError:
-            pass
-        try:
-            server.close()
-        except OSError:
-            pass
+            _close_quiet(pending.sock)
+        _close_quiet(sel)
+        _close_quiet(server)
         try:
             io_tmp.cleanup()
         except OSError:

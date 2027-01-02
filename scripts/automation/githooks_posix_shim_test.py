@@ -9,11 +9,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
 
 try:
+    from scripts.automation.githooks_posix_shim import (
+        WARM_CLIENT_HELPER_NAME,
+        warm_python_client_script,
+        warm_python_dispatch_sh_snippet,
+    )
     from scripts.automation.githooks_test_support import (
         NOOP_STUB_MARKER,
         NOOP_UNITTEST_FAIL_STUB,
@@ -33,6 +39,11 @@ try:
     )
     from scripts.automation.githooks_warm_python import get_warm_python_dispatcher
 except ModuleNotFoundError:
+    from githooks_posix_shim import (
+        WARM_CLIENT_HELPER_NAME,
+        warm_python_client_script,
+        warm_python_dispatch_sh_snippet,
+    )
     from githooks_test_support import (
         NOOP_STUB_MARKER,
         NOOP_UNITTEST_FAIL_STUB,
@@ -65,6 +76,16 @@ class PosixShimLauncherMixin:
             shim = tmp_root / "python3"
             raw_shim = python3_noop_shim_script()
             self.assertTrue(raw_shim.startswith("#!/bin/sh\n"), raw_shim.splitlines()[0])
+            noop_pos = raw_shim.index(NOOP_STUB_MARKER)
+            for fn_name in (
+                "_is_noop_unittest_stub_file",
+                "_parse_posix_shim_stub",
+                "_exec_posix_shim_stub",
+                "_maybe_noop_discover",
+                "_is_warm_dispatch_eligible",
+            ):
+                if fn_name in raw_shim:
+                    self.assertLess(noop_pos, raw_shim.index(fn_name), f"NOOP fast path must precede {fn_name}")
             shim_content = raw_shim.replace(
                 shell_path(sys.executable),
                 shell_path(fake_python),
@@ -415,11 +436,14 @@ class PosixShimLauncherMixin:
                 ORD_WARM_PYTHON_TMPDIR=tmpdir,
             )
 
-            def run_warm(*args: str, cwd: Path = repo, env: dict[str, str] = warm_env) -> subprocess.CompletedProcess[str]:
+            def run_warm(
+                *args: str, cwd: Path = repo, env: dict[str, str] = warm_env, input_text: str | None = None
+            ) -> subprocess.CompletedProcess[str]:
                 return subprocess.run(
                     [sh_bin, str(shim), *args],
                     cwd=cwd,
                     env=env,
+                    input=input_text,
                     capture_output=True,
                     text=True,
                 )
@@ -540,6 +564,126 @@ class PosixShimLauncherMixin:
                     self.assertEqual(script_fb_extra.returncode, 99, script_fb_extra.stdout + script_fb_extra.stderr)
                     self.assertIn(f"FELL_THROUGH:{rel_script}", script_fb_extra.stdout)
                     write_text(script_dst, script_orig)
+
+            # 8. Newly registered doc_honesty_scanner (--paths-stdin), check-cli-docs-coverage, and check-feature-parity.
+            for rel_file in (
+                "scripts/doc_honesty_scanner.py",
+                "scripts/doc_honesty_appliance.py",
+                "scripts/doc_honesty_appliance_cli.py",
+                "scripts/doc_honesty_appliance_flags.py",
+                "scripts/doc_honesty_billing.py",
+                "scripts/doc_honesty_homebrew.py",
+                "scripts/doc_honesty_onboarding.py",
+                "scripts/doc_honesty_spec_paths.py",
+                "scripts/check-cli-docs-coverage.py",
+                "scripts/check_cli_docs_coverage.py",
+                "scripts/cli_docs_drift.py",
+                "scripts/cli_docs_guide_checks.py",
+                "scripts/cli_docs_hosted_checks.py",
+                "scripts/cli_docs_parity.py",
+                "scripts/clap_manual_parser.py",
+                "scripts/check-feature-parity.py",
+                "scripts/check_feature_parity.py",
+            ):
+                dst = repo / rel_file
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / rel_file, dst)
+
+            write_text(repo / "crates" / "pqvcs-cli" / "src" / "cli.rs", "pub enum Command {\n    Status,\n}\n")
+            write_text(repo / "editors" / "vscode" / "README.md", "# VS Code\n")
+            meta_json = repo / "minimal_meta.json"
+            write_text(
+                meta_json,
+                json.dumps(
+                    {
+                        "packages": [{"id": "pkg-a", "name": "pkg-a", "dependencies": [], "features": {}}],
+                        "workspace_members": ["pkg-a"],
+                    }
+                ),
+            )
+            for rel_script, rel_companion, extra_args, stdin_text, expected_out in (
+                (
+                    "scripts/doc_honesty_scanner.py",
+                    "scripts/doc_honesty_spec_paths.py",
+                    ("--paths-stdin",),
+                    "docs/clean.md\n",
+                    "Documentation honesty check OK (1 changed path(s)).",
+                ),
+                (
+                    "scripts/check-cli-docs-coverage.py",
+                    "scripts/cli_docs_drift.py",
+                    ("--changed-files", "editors/vscode/README.md"),
+                    None,
+                    "CLI documentation coverage OK",
+                ),
+                (
+                    "scripts/check-feature-parity.py",
+                    "scripts/check_feature_parity.py",
+                    ("--internal-forwarding-only", "--metadata-path", str(meta_json)),
+                    None,
+                    "Internal feature forwarding check passed",
+                ),
+            ):
+                with self.subTest(warm_script=rel_script):
+                    ok_new = run_warm(rel_script, *extra_args, input_text=stdin_text)
+                    self.assertEqual(ok_new.returncode, 0, ok_new.stdout + ok_new.stderr)
+                    self.assertNotIn("FELL_THROUGH", ok_new.stdout)
+                    self.assertIn(expected_out, ok_new.stdout)
+
+                    comp_dst = repo / rel_companion
+                    comp_orig = comp_dst.read_text(encoding="utf-8")
+                    write_text(comp_dst, comp_orig + "\n# modified companion\n")
+                    comp_fb_new = run_warm(rel_script, *extra_args, input_text=stdin_text)
+                    self.assertEqual(comp_fb_new.returncode, 99, comp_fb_new.stdout + comp_fb_new.stderr)
+                    self.assertIn(f"FELL_THROUGH:{rel_script}", comp_fb_new.stdout)
+                    write_text(comp_dst, comp_orig)
+
+                    script_dst = repo / rel_script
+                    script_orig = script_dst.read_text(encoding="utf-8")
+                    write_text(script_dst, script_orig + "\n# modified script\n")
+                    script_fb_new = run_warm(rel_script, *extra_args, input_text=stdin_text)
+                    self.assertEqual(script_fb_new.returncode, 99, script_fb_new.stdout + script_fb_new.stderr)
+                    self.assertIn(f"FELL_THROUGH:{rel_script}", script_fb_new.stdout)
+                    write_text(script_dst, script_orig)
+
+            # 9. Pre-written warm client helper works without cat/rm on the OK path and server cleans temp files.
+            snippet = warm_python_dispatch_sh_snippet(shell_path(fake_python))
+            ok_branch = snippet.split('"OK "*)', 1)[1].split(";;", 1)[0]
+            self.assertNotIn("cat", ok_branch)
+            self.assertNotIn("rm", ok_branch)
+
+            client_helper = tmp_root / WARM_CLIENT_HELPER_NAME
+            write_executable(client_helper, warm_python_client_script(shell_path(fake_python)))
+            helper_syntax = subprocess.run([bash_bin, "-n", str(client_helper)], capture_output=True, text=True)
+            self.assertEqual(helper_syntax.returncode, 0, helper_syntax.stderr)
+
+            shim_with_helper = tmp_root / "python3_helper"
+            helper_shim_src = python3_noop_shim_script(warm_client_path=client_helper)
+            self.assertNotIn(" -c ", helper_shim_src)
+            write_executable(shim_with_helper, helper_shim_src)
+            for shell_name in ("sh", "dash"):
+                shell_exe = shutil.which(shell_name)
+                if shell_exe:
+                    syn = subprocess.run([shell_exe, "-n", str(shim_with_helper)], capture_output=True, text=True)
+                    self.assertEqual(syn.returncode, 0, f"{shell_name} -n failed: {syn.stderr}")
+
+            helper_res = subprocess.run(
+                [sh_bin, str(shim_with_helper), "scripts/doc_honesty_scanner.py", "--paths-stdin"],
+                cwd=repo,
+                env=warm_env,
+                input="docs/clean.md\n",
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(helper_res.returncode, 0, helper_res.stdout + helper_res.stderr)
+            self.assertIn("Documentation honesty check OK (1 changed path(s)).", helper_res.stdout)
+            self.assertNotIn("FELL_THROUGH", helper_res.stdout)
+
+            # Give the warm dispatcher loop a moment to process EOF on client_sock and unlink temp files.
+            deadline = time.monotonic() + 2.0
+            while list(Path(tmpdir).iterdir()) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(list(Path(tmpdir).iterdir()), [])
 
     def test_hook_env_injects_ci_scope_helper_by_default_and_respects_override(self):
         try:
