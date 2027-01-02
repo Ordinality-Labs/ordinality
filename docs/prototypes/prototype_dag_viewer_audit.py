@@ -57,67 +57,37 @@ _SVG_INTERACTIVE_CHILD_RE = re.compile(
 )
 
 _REQUIRED_FOCUS_MARKERS = (
-    ".dag-node:focus-visible",
-    ".run-cluster-pill:focus-visible",
-    ".controls button:focus-visible",
-    ".conflict-chip:focus-visible",
-    ".legend-btn:focus-visible",
-    ".filter-pill:focus-visible",
-    ".range-clear-btn:focus-visible",
-    ".copy-btn:focus-visible",
-    ".parent-btn:focus-visible",
-    ".file-patch-toggle:focus-visible",
-    ".cli-copy-btn:focus-visible",
+    ".dag-node:focus-visible", ".run-cluster-pill:focus-visible", ".controls button:focus-visible",
+    ".conflict-chip:focus-visible", ".legend-btn:focus-visible", ".filter-pill:focus-visible",
+    ".range-clear-btn:focus-visible", ".copy-btn:focus-visible", ".parent-btn:focus-visible",
+    ".file-patch-toggle:focus-visible", ".cli-copy-btn:focus-visible",
 )
 
 _REQUIRED_CLI_ACTION_MARKERS = (
-    "'ord resolve --show '",
-    "'ord diff -r '",
-    "'ord diff --from '",
-    "'ord range-diff '",
-    "'ord evolog -r '",
-    "'ord rebase -s '",
-    "'ord proof show '",
-    "'ord undo --run '",
+    "'ord resolve --show '", "'ord diff -r '", "'ord diff --from '", "'ord range-diff '",
+    "'ord evolog -r '", "'ord rebase -s '", "'ord proof show '", "'ord undo --run '",
 )
 
 _WCAG_TEXT = 4.5
 _WCAG_NON_TEXT = 3.0
 
 DAG_VIEWER_CONTRAST_PAIRS: tuple[tuple[str, str, float], ...] = (
-    ("--text", "--bg", _WCAG_TEXT),
-    ("--text", "--surface", _WCAG_TEXT),
-    ("--text", "--surface-subtle", _WCAG_TEXT),
-    ("--text", "--card-bg", _WCAG_TEXT),
-    ("--text", "--card-selected-bg", _WCAG_TEXT),
-    ("--desc-text", "--card-bg", _WCAG_TEXT),
-    ("--desc-text", "--card-selected-bg", _WCAG_TEXT),
-    ("--desc-empty", "--card-bg", _WCAG_TEXT),
-    ("--desc-empty", "--card-selected-bg", _WCAG_TEXT),
-    ("--muted", "--surface", _WCAG_TEXT),
-    ("--muted", "--surface-subtle", _WCAG_TEXT),
-    ("--muted", "--card-bg", _WCAG_TEXT),
-    ("--muted", "--card-selected-bg", _WCAG_TEXT),
-    ("--accent", "--surface", _WCAG_TEXT),
-    ("--accent", "--card-selected-bg", _WCAG_TEXT),
-    ("--ref-conflict", "--card-bg", _WCAG_TEXT),
-    ("--ref-conflict", "--card-selected-bg", _WCAG_TEXT),
-    ("--ref-default", "--card-bg", _WCAG_TEXT),
-    ("--ref-default", "--card-selected-bg", _WCAG_TEXT),
-    ("--badge-wc-fg", "--badge-wc-bg", _WCAG_TEXT),
-    ("--badge-conflict-fg", "--badge-conflict-bg", _WCAG_TEXT),
-    ("--badge-agent-fg", "--badge-agent-bg", _WCAG_TEXT),
-    ("--badge-regular-fg", "--badge-regular-bg", _WCAG_TEXT),
-    ("--badge-branch-fg", "--badge-branch-bg", _WCAG_TEXT),
-    ("--badge-tag-fg", "--badge-tag-bg", _WCAG_TEXT),
-    ("--badge-remote-fg", "--badge-remote-bg", _WCAG_TEXT),
-    ("--copied-fg", "--copied-bg", _WCAG_TEXT),
-    ("--control-border", "--surface", _WCAG_NON_TEXT),
-    ("--control-border", "--bg", _WCAG_NON_TEXT),
-    ("--control-border", "--surface-subtle", _WCAG_NON_TEXT),
-    ("--card-border-regular", "--bg", _WCAG_NON_TEXT),
-    ("--card-border-regular", "--card-bg", _WCAG_NON_TEXT),
-    ("--card-border-wc", "--bg", _WCAG_NON_TEXT),
+    ("--text", "--bg", _WCAG_TEXT), ("--text", "--surface", _WCAG_TEXT), ("--text", "--surface-subtle", _WCAG_TEXT),
+    ("--text", "--card-bg", _WCAG_TEXT), ("--text", "--card-selected-bg", _WCAG_TEXT),
+    ("--desc-text", "--card-bg", _WCAG_TEXT), ("--desc-text", "--card-selected-bg", _WCAG_TEXT),
+    ("--desc-empty", "--card-bg", _WCAG_TEXT), ("--desc-empty", "--card-selected-bg", _WCAG_TEXT),
+    ("--muted", "--surface", _WCAG_TEXT), ("--muted", "--surface-subtle", _WCAG_TEXT),
+    ("--muted", "--card-bg", _WCAG_TEXT), ("--muted", "--card-selected-bg", _WCAG_TEXT),
+    ("--accent", "--surface", _WCAG_TEXT), ("--accent", "--card-selected-bg", _WCAG_TEXT),
+    ("--ref-conflict", "--card-bg", _WCAG_TEXT), ("--ref-conflict", "--card-selected-bg", _WCAG_TEXT),
+    ("--ref-default", "--card-bg", _WCAG_TEXT), ("--ref-default", "--card-selected-bg", _WCAG_TEXT),
+    ("--badge-wc-fg", "--badge-wc-bg", _WCAG_TEXT), ("--badge-conflict-fg", "--badge-conflict-bg", _WCAG_TEXT),
+    ("--badge-agent-fg", "--badge-agent-bg", _WCAG_TEXT), ("--badge-regular-fg", "--badge-regular-bg", _WCAG_TEXT),
+    ("--badge-branch-fg", "--badge-branch-bg", _WCAG_TEXT), ("--badge-tag-fg", "--badge-tag-bg", _WCAG_TEXT),
+    ("--badge-remote-fg", "--badge-remote-bg", _WCAG_TEXT), ("--copied-fg", "--copied-bg", _WCAG_TEXT),
+    ("--control-border", "--surface", _WCAG_NON_TEXT), ("--control-border", "--bg", _WCAG_NON_TEXT),
+    ("--control-border", "--surface-subtle", _WCAG_NON_TEXT), ("--card-border-regular", "--bg", _WCAG_NON_TEXT),
+    ("--card-border-regular", "--card-bg", _WCAG_NON_TEXT), ("--card-border-wc", "--bg", _WCAG_NON_TEXT),
     ("--card-border-conflict", "--bg", _WCAG_NON_TEXT),
     ("--card-border-agent", "--bg", _WCAG_NON_TEXT),
     ("--accent", "--bg", _WCAG_NON_TEXT),
@@ -719,13 +689,25 @@ OP_TIMELINE_CONTRAST_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--control-border", "--surface", _WCAG_NON_TEXT), ("--control-border", "--bg", _WCAG_NON_TEXT),
     ("--actor-agent-border", "--bg", _WCAG_NON_TEXT), ("--undone-border", "--bg", _WCAG_NON_TEXT),
     ("--rail-spine", "--bg", _WCAG_NON_TEXT), ("--rail-link", "--bg", _WCAG_NON_TEXT),
+    ("--text", "--compare-bg", _WCAG_TEXT), ("--compare-accent", "--compare-bg", _WCAG_TEXT),
+    ("--compare-accent", "--surface", _WCAG_NON_TEXT), ("--compare-accent", "--bg", _WCAG_NON_TEXT),
 )
 _OP_TIMELINE_FOCUS_MARKERS = (
     ".op-row:focus-visible", ".filter-pill:focus-visible", ".controls button:focus-visible",
     ".copy-btn:focus-visible", ".cli-copy-btn:focus-visible", ".link-btn:focus-visible",
-    ".run-chip:focus-visible", "#detail-heading:focus-visible",
+    ".run-chip:focus-visible", ".splitter:focus-visible", ".rail-node:focus-visible",
+    ".rail-link:focus-visible", ".range-swap-btn:focus-visible", ".range-clear-btn:focus-visible",
+    ".compare-pick-btn:focus-visible", "#detail-heading:focus-visible",
 )
 _OP_TIMELINE_CLI_MARKERS = ("'ord op show '", "'ord op diff --from '", "'ord op restore '", "'ord undo --run '")
+_OP_TIMELINE_HTML_CONTROLS = (
+    'id=\\"actor-filter\\"', 'id=\\"export-svg\\"', 'id=\\"copy-link\\"',
+    'id=\\"sidebar-splitter\\"', 'role=\\"separator\\"', 'aria-valuemin=\\"320\\"', 'aria-valuemax=\\"640\\"',
+)
+_OP_TIMELINE_JS_INTERACTIVE_MARKERS = (
+    "rail-node", "rail-link", "setAttribute('role', 'button')", "setAttribute('tabindex', '0')",
+    "range-banner", "compare-pick-btn", "range-swap-btn", "range-clear-btn",
+)
 
 
 def audit_html_op_timeline_viewer(
@@ -769,9 +751,16 @@ def audit_html_op_timeline_viewer(
             focus_errors.append(f"op_export_html/styles.rs: missing :focus-visible rule '{marker}'")
     if "--target-size-min: 24px" not in css_text:
         token_errors.append("op_export_html/styles.rs: missing '--target-size-min: 24px'")
+    if "@media (min-width: 1240px)" not in css_text or "flex-wrap: nowrap" not in css_text:
+        token_errors.append("op_export_html/styles.rs: missing @media (min-width: 1240px) single-row topbar rule")
+    if "--sidebar-width" not in css_text or ".splitter" not in css_text or ".range-banner" not in css_text:
+        token_errors.append("op_export_html/styles.rs: missing splitter or range-banner styles")
     for marker in _OP_TIMELINE_CLI_MARKERS:
         if marker not in js_text:
             token_errors.append(f"op_export_html/script.rs: missing CLI recovery command {marker}")
+    for marker in _OP_TIMELINE_JS_INTERACTIVE_MARKERS:
+        if marker not in js_text:
+            a11y_errors.append(f"op_export_html/script.rs: missing interactive rail/range marker '{marker}'")
 
     light_tokens = _parse_tokens(css_text, _LIGHT_ROOT_RE)
     dark_tokens = {**light_tokens, **_parse_tokens(css_text, _DARK_ROOT_RE)}
@@ -785,6 +774,9 @@ def audit_html_op_timeline_viewer(
         aria_errors.append('op_export_html.rs: #op-rail-svg must use role="group"')
     if _SVG_ROLE_IMG_RE.search(html_text):
         aria_errors.append('op_export_html.rs: #op-rail-svg must not use role="img"')
+    for marker in _OP_TIMELINE_HTML_CONTROLS:
+        if marker not in html_text:
+            a11y_errors.append(f"op_export_html.rs: missing required control/splitter markup '{marker}'")
     if '<h2 id=\\"detail-heading\\" tabindex=\\"-1\\">Operation Details</h2>' not in html_text:
         a11y_errors.append('op_export_html.rs: missing <h2 id="detail-heading" tabindex="-1">Operation Details</h2>')
     if 'id=\\"op-status\\" class=\\"sr-only\\" role=\\"status\\" aria-live=\\"polite\\" aria-atomic=\\"true\\"' not in html_text:
