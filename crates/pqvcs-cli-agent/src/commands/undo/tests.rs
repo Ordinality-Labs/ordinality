@@ -430,8 +430,12 @@ fn undo_and_redo_args_accept_stat_and_patch_across_modes() {
         assert_eq!(parsed.args.patch, *expect_patch, "argv={argv:?}");
     }
 
-    // Selective modes accept -i/--interactive, repeatable --hunks, and path/exclude filters.
+    // Bare `ord undo -i` and selective modes accept -i/--interactive, repeatable --hunks, and path/exclude filters.
     let valid_selective: &[&[&str]] = &[
+        &["undo", "-i"],
+        &["undo", "--interactive"],
+        &["undo", "-i", "--yes"],
+        &["undo", "-i", "--stat", "-p", "--force"],
         &["undo", "--revision", "@-", "-i"],
         &["undo", "--run", "deadbeef", "--interactive"],
         &["undo", "--op", "abcd", "--selective", "-i"],
@@ -482,7 +486,9 @@ fn undo_and_redo_args_accept_stat_and_patch_across_modes() {
 
     // Invalid flag combinations must be rejected by clap.
     let invalid: &[&[&str]] = &[
-        &["undo", "-i"],
+        &["undo", "-i", "--json"],
+        &["undo", "-i", "--dry-run"],
+        &["undo", "-i", "--hunks", "a.txt:1"],
         &["undo", "--op", "abcd", "-i"],
         &["undo", "--hunks", "a.txt:1"],
         &["undo", "--op", "abcd", "--hunks", "a.txt:1"],
