@@ -31,25 +31,20 @@ import shutil
 import subprocess
 
 try:
-    from docs.prototypes.prototype_json_envelope_helpers import (
-        NODE_PR_CONTRACT_SCRIPT,
-        PROTOTYPE_DIR,
-        REPO_ROOT,
-        RUST_CLI_METADATA_RS,
-        _extract_brace_block,
-        _validate_html_proof_verify_blocks,
-        parse_rust_unsupported_json_commands,
-    )
+    import docs.prototypes.prototype_json_envelope_helpers as _helpers
 except ModuleNotFoundError:
-    from prototype_json_envelope_helpers import (
-        NODE_PR_CONTRACT_SCRIPT,
-        PROTOTYPE_DIR,
-        REPO_ROOT,
-        RUST_CLI_METADATA_RS,
-        _extract_brace_block,
-        _validate_html_proof_verify_blocks,
-        parse_rust_unsupported_json_commands,
-    )
+    import prototype_json_envelope_helpers as _helpers
+
+CORE_BUILDER_FIXTURE_CONTRACT_JS = _helpers.CORE_BUILDER_FIXTURE_CONTRACT_JS
+NODE_PR_CONTRACT_SCRIPT = _helpers.NODE_PR_CONTRACT_SCRIPT
+PROTOTYPE_DIR = _helpers.PROTOTYPE_DIR
+REPO_ROOT = _helpers.REPO_ROOT
+RUST_CLI_METADATA_RS = _helpers.RUST_CLI_METADATA_RS
+RUST_TRY_FIXTURES_JSON = _helpers.RUST_TRY_FIXTURES_JSON
+_extract_brace_block = _helpers._extract_brace_block
+_validate_html_proof_verify_blocks = _helpers._validate_html_proof_verify_blocks
+load_rust_try_fixtures = _helpers.load_rust_try_fixtures
+parse_rust_unsupported_json_commands = _helpers.parse_rust_unsupported_json_commands
 
 _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
     (
@@ -674,11 +669,13 @@ def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
 def audit_json_envelopes(
     prototype_dir: Path = PROTOTYPE_DIR,
     metadata_rs: Path | None = None,
+    try_fixtures_json: Path | None = None,
 ) -> dict[str, object]:
     """Audit prototype JS/HTML files and `cli-envelope.js` against `ordinality.cli.v1`."""
     errors: list[dict[str, object]] = []
     checked_files = 0
     resolved_metadata_rs = metadata_rs if metadata_rs is not None else RUST_CLI_METADATA_RS
+    resolved_fixtures_json = try_fixtures_json if try_fixtures_json is not None else RUST_TRY_FIXTURES_JSON
 
     expected_unsupported: list[str] | None = None
     try:
@@ -689,6 +686,17 @@ def audit_json_envelopes(
             "line": 1,
             "rule": "rust_metadata_parse",
             "error": f"failed to parse Rust supports_json metadata: {exc}",
+        })
+
+    rust_fixtures: dict[str, dict[str, object]] | None = None
+    try:
+        rust_fixtures = load_rust_try_fixtures(resolved_fixtures_json)
+    except (OSError, ValueError) as exc:
+        errors.append({
+            "file": str(resolved_fixtures_json),
+            "line": 1,
+            "rule": "rust_fixtures_parse",
+            "error": f"failed to load Rust try-fixtures JSON: {exc}",
         })
 
     envelope_js = prototype_dir / "cli-envelope.js"
@@ -739,11 +747,14 @@ def audit_json_envelopes(
             errors.extend(_validate_html_proof_verify_blocks(rel, text))
 
     node_checked = False
-    if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
+    if envelope_js.exists() and expected_unsupported is not None and rust_fixtures is not None and shutil.which("node"):
         node_checked = True
-        node_script = _NODE_CONTRACT_SCRIPT.replace("__PR_CONTRACT_CHECKS__", NODE_PR_CONTRACT_SCRIPT)
+        node_script = _NODE_CONTRACT_SCRIPT.replace("__PR_CONTRACT_CHECKS__", NODE_PR_CONTRACT_SCRIPT).replace(
+            "console.log(JSON.stringify({ passed: errors.length === 0, errors }));",
+            CORE_BUILDER_FIXTURE_CONTRACT_JS + "\nconsole.log(JSON.stringify({ passed: errors.length === 0, errors }));",
+        )
         proc = subprocess.run(
-            ["node", "-e", node_script, str(envelope_js), json.dumps(expected_unsupported)],
+            ["node", "-e", node_script, str(envelope_js), json.dumps(expected_unsupported), json.dumps(rust_fixtures)],
             capture_output=True,
             text=True,
             check=False,

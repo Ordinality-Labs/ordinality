@@ -9,6 +9,7 @@ import re
 PROTOTYPE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PROTOTYPE_DIR.parent.parent
 RUST_CLI_METADATA_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "cli" / "metadata.rs"
+RUST_TRY_FIXTURES_JSON = REPO_ROOT / "site" / "try-fixtures.generated.json"
 
 _PROOF_VERIFY_CONTRACT = "pqvcs/read-only-verifier-contract/v1"
 _PROOF_VERIFY_FABRICATED_KEYS = ("bundle", "signature_profile", "run_id", "scope_match", "verified_offline")
@@ -183,6 +184,116 @@ def parse_rust_unsupported_json_commands(metadata_rs: Path = RUST_CLI_METADATA_R
         else:
             raise ValueError(f"Unsupported supports_json arm expression {rhs!r} for pattern {lhs!r}")
     return sorted(unsupported)
+
+
+def load_rust_try_fixtures(fixtures_json: Path = RUST_TRY_FIXTURES_JSON) -> dict[str, dict[str, object]]:
+    """Load authoritative Rust `ord --json` data payloads for core builders from `site/try-fixtures.generated.json`."""
+    if not fixtures_json.exists():
+        raise FileNotFoundError(f"Rust try-fixtures file not found: {fixtures_json}")
+    raw = json.loads(fixtures_json.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected JSON object in {fixtures_json}")
+    required = ("init", "verify", "who", "proof-show", "proof-create")
+    extracted: dict[str, dict[str, object]] = {}
+    for key in required:
+        entry = raw.get(key)
+        env_obj = entry.get("json") if isinstance(entry, dict) else None
+        data_obj = env_obj.get("data") if isinstance(env_obj, dict) else None
+        if not isinstance(data_obj, dict):
+            raise ValueError(f"Missing json.data object for '{key}' in {fixtures_json}")
+        extracted[key] = data_obj
+    return extracted
+
+
+CORE_BUILDER_FIXTURE_CONTRACT_JS = r"""
+// Core builder default parity against site/try-fixtures.generated.json
+const rustFixtures = JSON.parse(process.argv[3]);
+function assertSameKeys(actual, expected, label) {
+  assert(actual && typeof actual === 'object' && !Array.isArray(actual), `${label}: expected object`);
+  if (!actual || typeof actual !== 'object' || Array.isArray(actual)) return;
+  const actKeys = Object.keys(actual).sort();
+  const expKeys = Object.keys(expected).sort();
+  const missing = expKeys.filter((k) => !actKeys.includes(k));
+  const extra = actKeys.filter((k) => !expKeys.includes(k));
+  assert(missing.length === 0, `${label}: missing keys compared to Rust fixture: ${missing.join(', ')}`);
+  assert(extra.length === 0, `${label}: unexpected keys compared to Rust fixture: ${extra.join(', ')}`);
+}
+
+const initDef = parseEnv(env.buildInit({}), 'init');
+if (initDef) {
+  const fx = rustFixtures.init;
+  assertSameKeys(initDef.data, fx, 'buildInit({})');
+  assert(initDef.data.schema === fx.schema, `buildInit({}) schema must be ${fx.schema}, got ${initDef.data.schema}`);
+  assert(initDef.data.signing_profile === fx.signing_profile, `buildInit({}) signing_profile must default to ${fx.signing_profile}, got ${initDef.data.signing_profile}`);
+  assert(initDef.data.git_colocation === fx.git_colocation, `buildInit({}) git_colocation must default to ${fx.git_colocation}, got ${initDef.data.git_colocation}`);
+  assert(initDef.data.hash === fx.hash, `buildInit({}) hash must default to ${fx.hash}, got ${initDef.data.hash}`);
+}
+const initStrict = parseEnv(env.buildInit({ signing_profile: 'strict' }), 'init');
+if (initStrict) {
+  assert(initStrict.data.signing_profile === 'strict', `buildInit({ signing_profile: 'strict' }) must preserve 'strict', got ${initStrict.data.signing_profile}`);
+}
+
+const verifyDef = parseEnv(env.buildVerify({}), 'verify');
+if (verifyDef) {
+  const fx = rustFixtures.verify;
+  assertSameKeys(verifyDef.data, fx, 'buildVerify({})');
+  assert(typeof verifyDef.data.operations === 'number', 'buildVerify({}) operations must be number');
+  assert(Array.isArray(verifyDef.data.signers), 'buildVerify({}) signers must be array');
+  assert(typeof verifyDef.data.objects === 'number', 'buildVerify({}) objects must be number');
+  assert(typeof verifyDef.data.unknown_kind_objects === 'number', 'buildVerify({}) unknown_kind_objects must be number');
+  assert(Array.isArray(verifyDef.data.warnings), 'buildVerify({}) warnings must be array');
+  assertSameKeys(verifyDef.data.operation_log, fx.operation_log, 'buildVerify({}).operation_log');
+  if (verifyDef.data.operation_log) {
+    assert(typeof verifyDef.data.operation_log.unrecovered_tail_bytes === 'number', 'buildVerify({}) operation_log.unrecovered_tail_bytes must be number');
+    assert(typeof verifyDef.data.operation_log.unrecovered_tail_offset === 'number', 'buildVerify({}) operation_log.unrecovered_tail_offset must be number');
+  }
+}
+
+const whoDef = parseEnv(env.buildWho({}), 'who');
+if (whoDef) {
+  const fx = rustFixtures.who;
+  assert(whoDef.data.schema === fx.schema, `buildWho({}) schema must be ${fx.schema}, got ${whoDef.data.schema}`);
+  assert(whoDef.data.mode === 'key', `buildWho({}) mode must be 'key', got ${whoDef.data.mode}`);
+  assertSameKeys(
+    whoDef.data,
+    { schema: '', mode: '', key_id: '', label: '', profile: '', algorithm: '', key_store: '', agent_run_id: null },
+    'buildWho({})'
+  );
+  assert(whoDef.data.profile === 'default', `buildWho({}) profile must be 'default', got ${whoDef.data.profile}`);
+  assert(whoDef.data.algorithm === 'id-MLDSA87-ECDSA-P384-SHA512', `buildWho({}) algorithm mismatch (${whoDef.data.algorithm})`);
+  assert(
+    typeof whoDef.data.key_store === 'string' && whoDef.data.key_store !== 'local-keyring' && (whoDef.data.key_store.includes('/') || whoDef.data.key_store.includes('\\')),
+    `buildWho({}) key_store must be a canonical key store path, got '${whoDef.data.key_store}'`
+  );
+}
+
+const psDef = parseEnv(env.buildProofShow({}), 'proof show');
+if (psDef) {
+  const fx = rustFixtures['proof-show'];
+  assertSameKeys(psDef.data, fx, 'buildProofShow({})');
+  assertSameKeys(psDef.data.ids, fx.ids, 'buildProofShow({}).ids');
+  assertSameKeys(psDef.data.evidence_statuses, fx.evidence_statuses, 'buildProofShow({}).evidence_statuses');
+  assertSameKeys(psDef.data.warrant_scope, fx.warrant_scope, 'buildProofShow({}).warrant_scope');
+  assertSameKeys(psDef.data.publication, fx.publication, 'buildProofShow({}).publication');
+  assert(psDef.data.schema === fx.schema, `buildProofShow({}) schema must be ${fx.schema}, got ${psDef.data.schema}`);
+  assert(psDef.data.producer_status_claim === fx.producer_status_claim, `buildProofShow({}) producer_status_claim must default to ${fx.producer_status_claim}, got ${psDef.data.producer_status_claim}`);
+  assert(psDef.data.publication.kind === fx.publication.kind, `buildProofShow({}) publication.kind must default to ${fx.publication.kind}, got ${psDef.data.publication.kind}`);
+  assert(psDef.data.publication.target_ref === fx.publication.target_ref, `buildProofShow({}) publication.target_ref must default to ${fx.publication.target_ref}, got ${psDef.data.publication.target_ref}`);
+  assert(psDef.data.publication.producer_status === fx.publication.producer_status, `buildProofShow({}) publication.producer_status must default to ${fx.publication.producer_status}, got ${psDef.data.publication.producer_status}`);
+}
+
+const pcDef = parseEnv(env.buildProofCreate({}), 'proof create');
+if (pcDef) {
+  const fx = rustFixtures['proof-create'];
+  assertSameKeys(pcDef.data, fx, 'buildProofCreate({})');
+  assertSameKeys(pcDef.data.durable_receipt, fx.durable_receipt, 'buildProofCreate({}).durable_receipt');
+  assertSameKeys(pcDef.data.git_mapping, fx.git_mapping, 'buildProofCreate({}).git_mapping');
+  assertSameKeys(pcDef.data.evidence, fx.evidence, 'buildProofCreate({}).evidence');
+  assert(pcDef.data.accepted === fx.accepted, `buildProofCreate({}) accepted must default to ${fx.accepted}`);
+  assert(pcDef.data.code === fx.code, `buildProofCreate({}) code must default to ${fx.code}, got ${pcDef.data.code}`);
+  assert(pcDef.data.git_mapping.branch === fx.git_mapping.branch, `buildProofCreate({}) git_mapping.branch must default to ${fx.git_mapping.branch}, got ${pcDef.data.git_mapping.branch}`);
+}
+"""
 
 
 NODE_PR_CONTRACT_SCRIPT = r"""

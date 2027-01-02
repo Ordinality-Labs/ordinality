@@ -73,9 +73,9 @@
     return {
       diagnostic_only: true, schema: 'pqvcs/change-proof/v1',
       ids: { bundle_id: idsSrc.bundle_id || src.bundle_id || null, proof_digest: idsSrc.proof_digest || src.proof_digest || 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90', repository_id: idsSrc.repository_id || src.repository_id || '9a40f1c8e2b74d3a1c92f8015a3b6e2d', change_id: idsSrc.change_id || src.change_id || null, proposal_digest: idsSrc.proposal_digest || src.proposal_digest || null, warrant_id: idsSrc.warrant_id !== undefined ? idsSrc.warrant_id : (src.warrant_id || null) },
-      evidence_statuses: evStatuses, producer_status_claim: src.producer_status_claim || 'accepted',
+      evidence_statuses: evStatuses, producer_status_claim: src.producer_status_claim || 'local-ordinal-status',
       warrant_scope: { present: src.warrant_present !== undefined ? Boolean(src.warrant_present) : true, paths: paths },
-      publication: { kind: pubSrc.kind || 'git_colocated', target_ref: pubSrc.target_ref || 'refs/heads/main', before_git_head: pubSrc.before_git_head || null, after_git_commit: pubSrc.after_git_commit || null, git_tree: pubSrc.git_tree || null, ordinal_head: pubSrc.ordinal_head || null, mapping_record: pubSrc.mapping_record || null, receipt: pubSrc.receipt || null, reread: pubSrc.reread !== undefined ? Boolean(pubSrc.reread) : true, producer_status: pubSrc.producer_status || 'published' },
+      publication: { kind: pubSrc.kind || 'git-colocation', target_ref: pubSrc.target_ref || 'refs/heads/main', before_git_head: pubSrc.before_git_head || null, after_git_commit: pubSrc.after_git_commit || null, git_tree: pubSrc.git_tree || null, ordinal_head: pubSrc.ordinal_head || null, mapping_record: pubSrc.mapping_record || null, receipt: pubSrc.receipt || null, reread: pubSrc.reread !== undefined ? Boolean(pubSrc.reread) : true, producer_status: pubSrc.producer_status || 'published' },
       first_refusal: src.first_refusal || null
     };
   }
@@ -159,7 +159,7 @@
       proof_digest: src.proof_digest || 'sha384:7a91c4e0b82d33e2801f55a91d2c7e04',
       capsule_digest: src.capsule_digest || 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
       durable_receipt: src.durable_receipt || { operation_id: src.operation_id || 'op_91f4c2', position: typeof src.position === 'number' ? src.position : 14 },
-      git_mapping: src.git_mapping || { present: true, branch: src.branch || 'main' },
+      git_mapping: src.git_mapping || { present: true, branch: src.branch || 'refs/heads/main' },
       evidence: buildProofEvidence(src.evidence, EVIDENCE_CATEGORIES.map(function () { return 'verified'; }))
     };
   }
@@ -312,8 +312,8 @@
   function buildDoctor(input, options) { return cliEnvelope('doctor', buildDoctorData(input), options); }
 
   function buildVerifyData(input) {
-    var src = input || {};
-    return { operations: Number(src.operations) || 0, signers: Array.isArray(src.signers) ? src.signers : [] };
+    var src = input || {}, opLog = src.operation_log && typeof src.operation_log === 'object' ? src.operation_log : {};
+    return { operations: Number(src.operations) || 0, signers: arrVal(src.signers), objects: Number(src.objects) || 0, unknown_kind_objects: Number(src.unknown_kind_objects) || 0, warnings: strArr(src.warnings), operation_log: { unrecovered_tail_bytes: Number(opLog.unrecovered_tail_bytes) || 0, unrecovered_tail_offset: Number(opLog.unrecovered_tail_offset) || 0 } };
   }
   function buildVerify(input, options) { return cliEnvelope('verify', buildVerifyData(input), options); }
 
@@ -324,7 +324,7 @@
       key_id: src.key_id !== undefined ? src.key_id : '7f05f2e8812c4a91d0e8f3b2',
       label: src.label !== undefined ? src.label : 'dan@local-workstation',
       profile: src.profile || 'default', algorithm: src.algorithm || 'id-MLDSA87-ECDSA-P384-SHA512',
-      key_store: src.key_store || 'local-keyring',
+      key_store: src.key_store || '~/.local/share/pqvcs',
       agent_run_id: src.agent_run_id !== undefined ? src.agent_run_id : null
     };
   }
@@ -341,7 +341,7 @@
     return {
       schema: 'pqvcs/init/v1', root: src.root || '.', op_id: src.op_id || 'op_0001_init',
       colocated: src.colocated !== undefined ? Boolean(src.colocated) : true,
-      git_colocation: src.git_colocation || 'active', signing_profile: src.signing_profile || 'strict',
+      git_colocation: src.git_colocation || 'active', signing_profile: src.signing_profile || 'default',
       hash: src.hash || 'sha384', device_key_id: src.device_key_id || '7f05f2e8812c4a91d0e8f3b2',
       tracked_files: Number(src.tracked_files) || 0
     };

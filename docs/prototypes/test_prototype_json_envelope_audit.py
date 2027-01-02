@@ -475,6 +475,87 @@ console.log(JSON.stringify({ results, textTrust, textUntrust }));
             messages = [str(err.get("error", "")) for err in report["errors"]]
             self.assertTrue(any("key revoke must not emit label" in m for m in messages), messages)
 
+    def test_core_builders_default_outputs_and_explicit_overrides(self) -> None:
+        if not shutil.which("node"):
+            self.skipTest("node is required to execute cli-envelope.js")
+        script = r"""
+const env = require(process.argv[1]);
+console.log(JSON.stringify({
+  initDefault: JSON.parse(env.buildInit({})).data,
+  initStrict: JSON.parse(env.buildInit({ signing_profile: 'strict' })).data,
+  verifyDefault: JSON.parse(env.buildVerify({})).data,
+  whoDefault: JSON.parse(env.buildWho({})).data,
+  proofShowDefault: JSON.parse(env.buildProofShow({})).data,
+  proofCreateDefault: JSON.parse(env.buildProofCreate({})).data,
+}));
+"""
+        proc = subprocess.run(
+            ["node", "-e", script, str(PROTOTYPE_DIR / "cli-envelope.js")],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        out = json.loads(proc.stdout)
+        self.assertEqual(out["initDefault"]["signing_profile"], "default")
+        self.assertEqual(out["initStrict"]["signing_profile"], "strict")
+        self.assertEqual(
+            set(out["verifyDefault"].keys()),
+            {"operations", "signers", "objects", "unknown_kind_objects", "warnings", "operation_log"},
+        )
+        self.assertEqual(
+            set(out["verifyDefault"]["operation_log"].keys()),
+            {"unrecovered_tail_bytes", "unrecovered_tail_offset"},
+        )
+        self.assertNotEqual(out["whoDefault"]["key_store"], "local-keyring")
+        self.assertIn("/", out["whoDefault"]["key_store"])
+        self.assertEqual(out["proofShowDefault"]["producer_status_claim"], "local-ordinal-status")
+        self.assertEqual(out["proofShowDefault"]["publication"]["kind"], "git-colocation")
+        self.assertEqual(out["proofCreateDefault"]["git_mapping"]["branch"], "refs/heads/main")
+
+    def test_flags_core_builder_drift_against_rust_fixtures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            env_text = (PROTOTYPE_DIR / "cli-envelope.js").read_text(encoding="utf-8")
+            drifted_env = (
+                env_text.replace(
+                    "signing_profile: src.signing_profile || 'default',",
+                    "signing_profile: src.signing_profile || 'strict',",
+                )
+                .replace(
+                    "key_store: src.key_store || '~/.local/share/pqvcs',",
+                    "key_store: src.key_store || 'local-keyring',",
+                )
+                .replace(
+                    "producer_status_claim: src.producer_status_claim || 'local-ordinal-status',",
+                    "producer_status_claim: src.producer_status_claim || 'accepted',",
+                )
+                .replace(
+                    "kind: pubSrc.kind || 'git-colocation',",
+                    "kind: pubSrc.kind || 'git_colocated',",
+                )
+                .replace(
+                    "branch: src.branch || 'refs/heads/main'",
+                    "branch: src.branch || 'main'",
+                )
+                .replace(
+                    "unknown_kind_objects: Number(src.unknown_kind_objects) || 0, ",
+                    "",
+                )
+            )
+            (tmp_dir / "cli-envelope.js").write_text(drifted_env, encoding="utf-8")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            self.assertTrue(report["node_contract_checked"])
+            messages = [str(err.get("error", "")) for err in report["errors"]]
+            self.assertTrue(any("buildInit({}) signing_profile" in m for m in messages), messages)
+            self.assertTrue(any("buildVerify({})" in m and "unknown_kind_objects" in m for m in messages), messages)
+            self.assertTrue(any("buildWho({}) key_store" in m for m in messages), messages)
+            self.assertTrue(any("buildProofShow({}) producer_status_claim" in m for m in messages), messages)
+            self.assertTrue(any("buildProofShow({}) publication.kind" in m for m in messages), messages)
+            self.assertTrue(any("buildProofCreate({}) git_mapping.branch" in m for m in messages), messages)
+
     def test_pr_workbench_cli_handlers_emit_canonical_pr_and_rehearse_pr_envelopes(self) -> None:
         if not shutil.which("node"):
             self.skipTest("node is required to execute prototype JS handlers")
