@@ -174,15 +174,22 @@ pub fn catalog(policy: CapabilityPolicy) -> Vec<PromptDefinition> {
     }
 
     if prompt_available("check_pr_readiness", policy) {
-        let can_create = tool_allowed(policy, "ord_pr_create");
-        let can_forge_read =
-            tool_allowed(policy, "ord_pr_status") || tool_allowed(policy, "ord_pr_checks");
-        let pr_desc = match (can_create, can_forge_read, policy.read_only) {
-            (true, true, _) => "Guided workflow to verify signatures, provenance, merge rehearsal, CI checks, and PR readiness before opening or updating a pull request.",
-            (true, false, _) => "Guided workflow to verify local status, signatures, provenance, and merge-rehearsal readiness before opening a pull request.",
-            (false, true, _) => "Guided read-only workflow to verify signatures, provenance, merge rehearsal, CI checks, and PR readiness and summarize recommended actions.",
-            (false, false, false) => "Guided offline workflow to verify local status, signatures, provenance, and merge-rehearsal readiness without contacting remote forges.",
-            (false, false, true) => "Guided read-only offline workflow to verify local status, signatures, provenance, and merge-rehearsal readiness without contacting remote forges or modifying repository state.",
+        let can_pr_mutate = tool_allowed(policy, "ord_pr_create")
+            || tool_allowed(policy, "ord_pr_review")
+            || tool_allowed(policy, "ord_pr_sync")
+            || tool_allowed(policy, "ord_pr_merge");
+        let can_forge_read = tool_allowed(policy, "ord_pr_status")
+            || tool_allowed(policy, "ord_pr_checks")
+            || tool_allowed(policy, "ord_pr_diff");
+        let can_proof_verify = tool_allowed(policy, "ord_proof_verify");
+        let pr_desc = match (can_pr_mutate, can_forge_read, can_proof_verify, policy.read_only) {
+            (true, true, true, _) => "Guided workflow to verify signatures, provenance, offline proofs, merge rehearsal, CI checks, and PR readiness before opening, reviewing, syncing, or merging a pull request.",
+            (true, true, false, _) => "Guided workflow to verify signatures, provenance, merge rehearsal, CI checks, and PR readiness before opening, reviewing, syncing, or merging a pull request.",
+            (true, false, _, _) => "Guided workflow to verify local status, signatures, provenance, and merge-rehearsal readiness before opening or updating a pull request.",
+            (false, true, true, _) => "Guided read-only workflow to verify signatures, provenance, offline proofs, merge rehearsal, CI checks, and PR diffs and summarize recommended actions.",
+            (false, true, false, _) => "Guided read-only workflow to verify signatures, provenance, merge rehearsal, CI checks, and PR readiness and summarize recommended actions.",
+            (false, false, _, false) => "Guided offline workflow to verify local status, signatures, provenance, and merge-rehearsal readiness without contacting remote forges.",
+            (false, false, _, true) => "Guided read-only offline workflow to verify local status, signatures, provenance, and merge-rehearsal readiness without contacting remote forges or modifying repository state.",
         };
         prompts.push(PromptDefinition {
             name: "check_pr_readiness".to_owned(),
@@ -420,67 +427,126 @@ fn render_check_pr_readiness(
 
     let can_status = tool_allowed(policy, "ord_pr_status");
     let can_checks = tool_allowed(policy, "ord_pr_checks");
+    let can_diff = tool_allowed(policy, "ord_pr_diff");
     let can_create = tool_allowed(policy, "ord_pr_create");
-    let can_forge_read = can_status || can_checks;
+    let can_review = tool_allowed(policy, "ord_pr_review");
+    let can_reply = tool_allowed(policy, "ord_pr_reply");
+    let can_resolve_thread = tool_allowed(policy, "ord_pr_resolve_thread");
+    let can_sync = tool_allowed(policy, "ord_pr_sync");
+    let can_ready = tool_allowed(policy, "ord_pr_ready");
+    let can_merge = tool_allowed(policy, "ord_pr_merge");
+    let can_proof_create = tool_allowed(policy, "ord_proof_create");
+    let can_proof_verify = tool_allowed(policy, "ord_proof_verify");
+    let can_forge_read = can_status || can_checks || can_diff;
+    let can_pr_mutate = can_create || can_review || can_sync || can_merge;
 
-    let description = match (can_create, can_forge_read, policy.read_only) {
+    let description = match (can_pr_mutate, can_forge_read, policy.read_only) {
         (true, true, _) | (true, false, _) => "Pull request readiness verification checklist",
         (false, true, _) => "Read-only pull request readiness verification checklist",
         (false, false, false) => "Offline pull request readiness verification checklist",
         (false, false, true) => "Read-only offline pull request readiness verification checklist",
     };
 
-    let tail_steps = match (can_status, can_checks, can_create) {
-        (true, true, true) => {
-            "3. Call `ord_pr_status` and `ord_pr_checks` if a pull request already exists on the forge.\n\
-             4. If ready to open a new pull request, preview with `ord_pr_create` (`dry_run: true`) before creating it."
-        }
-        (true, true, false) if policy.read_only => {
-            "3. Call `ord_pr_status` and `ord_pr_checks` if a pull request already exists on the forge.\n\
-             4. Because the server is running in `--read-only` mode, summarize readiness findings and recommended next steps instead of creating a pull request."
-        }
-        (true, true, false) => {
-            "3. Call `ord_pr_status` and `ord_pr_checks` if a pull request already exists on the forge.\n\
-             4. Because pull request creation tools are unavailable under the active server policy, summarize readiness findings and recommended next steps."
-        }
-        (true, false, true) => {
-            "3. Call `ord_pr_status` if a pull request already exists on the forge.\n\
-             4. If ready to open a new pull request, preview with `ord_pr_create` (`dry_run: true`) before creating it."
-        }
-        (true, false, false) => {
-            "3. Call `ord_pr_status` if a pull request already exists on the forge.\n\
-             4. Summarize readiness findings and recommended next steps instead of creating a pull request."
-        }
-        (false, true, true) => {
-            "3. Call `ord_pr_checks` if a pull request already exists on the forge.\n\
-             4. If ready to open a new pull request, preview with `ord_pr_create` (`dry_run: true`) before creating it."
-        }
-        (false, true, false) => {
-            "3. Call `ord_pr_checks` if a pull request already exists on the forge.\n\
-             4. Summarize readiness findings and recommended next steps instead of creating a pull request."
-        }
-        (false, false, true) => {
-            "3. Skip remote forge status and CI check steps because those tools are unavailable under the active server policy.\n\
-             4. If ready to open a new pull request, preview with `ord_pr_create` (`dry_run: true`) before creating it."
-        }
-        (false, false, false) if policy.read_only && policy.local_only => {
-            "3. Because the server is running in `--read-only --local-only` mode, skip remote forge and mutation steps and summarize offline readiness findings and recommended actions."
-        }
-        (false, false, false) if policy.local_only => {
-            "3. Because the server is running in `--local-only` mode, skip remote forge status, CI check, and pull request creation steps and summarize offline readiness findings."
-        }
-        (false, false, false) => {
-            "3. Because remote forge and pull request creation tools are unavailable under the active server policy, summarize offline readiness findings and recommended actions."
-        }
-    };
+    let mut steps = vec![
+        "1. Read `ord://status` and `ord://conflicts` to ensure there are no unexpected edits or unresolved conflicts.".to_owned(),
+        "2. Call `ord_pr_check` (passing `base` / `head` if specified) to run offline signature, provenance, and merge-rehearsal readiness checks.".to_owned(),
+    ];
+
+    match (can_proof_create, can_proof_verify) {
+        (true, true) => steps.push(
+            "3. Export an offline `.ocp` proof bundle with `ord_proof_create` if needed, and verify proof bundles offline with `ord_proof_verify`.".to_owned(),
+        ),
+        (false, true) => steps.push(
+            "3. If an `.ocp` proof bundle is present, verify it offline with `ord_proof_verify`.".to_owned(),
+        ),
+        (true, false) => steps.push(
+            "3. Export an offline `.ocp` proof bundle with `ord_proof_create` if attaching proof receipts.".to_owned(),
+        ),
+        (false, false) => {}
+    }
+
+    let mut forge_read_tools = Vec::new();
+    if can_status {
+        forge_read_tools.push("`ord_pr_status`");
+    }
+    if can_checks {
+        forge_read_tools.push("`ord_pr_checks`");
+    }
+    if can_diff {
+        forge_read_tools.push("`ord_pr_diff`");
+    }
+
+    if !forge_read_tools.is_empty() {
+        let joined = forge_read_tools.join(", ");
+        let n = steps.len() + 1;
+        steps.push(format!(
+            "{n}. Call {joined} if a pull request already exists on the forge."
+        ));
+    } else if can_pr_mutate {
+        let n = steps.len() + 1;
+        steps.push(format!(
+            "{n}. Skip remote forge status, CI check, and diff steps because those tools are unavailable under the active server policy."
+        ));
+    }
+
+    let mut followup_actions = Vec::new();
+    if can_create {
+        followup_actions.push("open or update the PR (`ord_pr_create`)");
+    }
+    if can_sync {
+        followup_actions.push("sync a stacked PR branch (`ord_pr_sync`)");
+    }
+    if can_reply && can_resolve_thread {
+        followup_actions.push("address review threads (`ord_pr_reply` / `ord_pr_resolve_thread`)");
+    } else if can_reply {
+        followup_actions.push("reply to review threads (`ord_pr_reply`)");
+    } else if can_resolve_thread {
+        followup_actions.push("resolve addressed review threads (`ord_pr_resolve_thread`)");
+    }
+    if can_review {
+        followup_actions.push("submit a review (`ord_pr_review`)");
+    }
+    if can_ready {
+        followup_actions.push("mark a draft ready (`ord_pr_ready`)");
+    }
+    if can_merge {
+        followup_actions.push("merge when checks and reviews pass (`ord_pr_merge`)");
+    }
+
+    let n = steps.len() + 1;
+    if !followup_actions.is_empty() {
+        steps.push(format!(
+            "{n}. Preview mutations with `dry_run: true` before applying: {}.",
+            followup_actions.join(", ")
+        ));
+    } else if !forge_read_tools.is_empty() && policy.read_only {
+        steps.push(format!(
+            "{n}. Because the server is running in `--read-only` mode, summarize readiness findings and recommended next steps instead of creating or mutating a pull request."
+        ));
+    } else if !forge_read_tools.is_empty() {
+        steps.push(format!(
+            "{n}. Because pull request mutation tools are unavailable under the active server policy, summarize readiness findings and recommended next steps."
+        ));
+    } else if policy.read_only && policy.local_only {
+        steps.push(format!(
+            "{n}. Because the server is running in `--read-only --local-only` mode, skip remote forge and mutation steps and summarize offline readiness findings and recommended actions."
+        ));
+    } else if policy.local_only {
+        steps.push(format!(
+            "{n}. Because the server is running in `--local-only` mode, skip remote forge status, CI check, and pull request mutation steps and summarize offline readiness findings."
+        ));
+    } else {
+        steps.push(format!(
+            "{n}. Because remote forge and pull request mutation tools are unavailable under the active server policy, summarize offline readiness findings and recommended actions."
+        ));
+    }
 
     let text = format!(
         "You are checking pull request readiness in an Ordinality repository.\n\
          {scope}\n\n\
          Follow these steps using `ord-mcp` tools and resources:\n\
-         1. Read `ord://status` and `ord://conflicts` to ensure there are no unexpected edits or unresolved conflicts.\n\
-         2. Call `ord_pr_check` (passing `base` / `head` if specified) to run offline signature, provenance, and merge-rehearsal readiness checks.\n\
-         {tail_steps}"
+         {}",
+        steps.join("\n")
     );
     Ok(GetPromptResult {
         description: description.to_owned(),
