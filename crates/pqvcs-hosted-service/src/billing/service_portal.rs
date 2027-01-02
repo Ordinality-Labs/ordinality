@@ -12,10 +12,10 @@ use super::service::BillingService;
 use super::store_atomic::AtomicPilotIssuanceParams;
 use super::stripe::StripeClient;
 use super::{
-    parse_tenant_id_hex, validate_email, BillingError, CustomerSubscriptionRecord,
-    IssuedLicenseRecord, PilotTrialRequest, PortalAuthRequest, PortalAuthResult,
-    PortalChallengeRecord, PortalSessionResult, PILOT_CHALLENGE_ACCEPTED_MSG, PILOT_MAX_REPOS,
-    PILOT_MAX_SEATS, PORTAL_AUTH_FAILED_MSG, PORTAL_CHALLENGE_ACCEPTED_MSG,
+    parse_tenant_id_hex, validate_email, validate_public_redirect_url, BillingError,
+    CustomerSubscriptionRecord, IssuedLicenseRecord, PilotTrialRequest, PortalAuthRequest,
+    PortalAuthResult, PortalChallengeRecord, PortalSessionResult, PILOT_CHALLENGE_ACCEPTED_MSG,
+    PILOT_MAX_REPOS, PILOT_MAX_SEATS, PORTAL_AUTH_FAILED_MSG, PORTAL_CHALLENGE_ACCEPTED_MSG,
 };
 
 impl<S: StripeClient> BillingService<S> {
@@ -370,10 +370,13 @@ impl<S: StripeClient> BillingService<S> {
             "{}/portal/",
             self.config.public_site_origin.trim_end_matches('/')
         );
-        let portal_url = self.stripe.create_billing_portal_session(
-            &stripe_customer_id,
+        let validated_return_url = validate_public_redirect_url(
             return_url.unwrap_or(&default_return),
+            &self.config.public_site_origin,
         )?;
+        let portal_url = self
+            .stripe
+            .create_billing_portal_session(&stripe_customer_id, &validated_return_url)?;
         Ok(PortalSessionResult { portal_url })
     }
 

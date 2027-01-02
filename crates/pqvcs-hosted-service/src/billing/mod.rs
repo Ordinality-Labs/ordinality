@@ -23,6 +23,7 @@ mod store_codec;
 mod stripe;
 
 use std::fmt;
+use std::net::Ipv6Addr;
 use std::path::PathBuf;
 
 pub use email::{HttpPortalEmailSender, PortalEmailSender, UnconfiguredPortalEmailSender};
@@ -557,6 +558,161 @@ pub(crate) fn validate_email(raw: &str, require_work_domain: bool) -> Result<Str
         ));
     }
     Ok(normalized)
+}
+
+/// Maximum allowed length in bytes for a billing redirect URL.
+const MAX_REDIRECT_URL_LEN: usize = 2048;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedHttpOrigin {
+    scheme: &'static str,
+    host: String,
+    port: u16,
+}
+
+impl ParsedHttpOrigin {
+    fn default_port(&self) -> u16 {
+        if self.scheme == "https" {
+            443
+        } else {
+            80
+        }
+    }
+
+    fn canonical(&self) -> String {
+        if self.port == self.default_port() {
+            format!("{}://{}", self.scheme, self.host)
+        } else {
+            format!("{}://{}:{}", self.scheme, self.host, self.port)
+        }
+    }
+}
+
+fn parse_http_scheme(raw: &str) -> Option<(&'static str, u16)> {
+    if raw.eq_ignore_ascii_case("https") {
+        Some(("https", 443))
+    } else if raw.eq_ignore_ascii_case("http") {
+        Some(("http", 80))
+    } else {
+        None
+    }
+}
+
+fn parse_port(raw: &str) -> Option<u16> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port = raw.parse::<u16>().ok()?;
+    (port != 0).then_some(port)
+}
+
+fn parse_authority(authority: &str, default_port: u16) -> Option<(String, u16)> {
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (addr_str, after_bracket) = rest.split_once(']')?;
+        let addr = addr_str.parse::<Ipv6Addr>().ok()?;
+        let port = if after_bracket.is_empty() {
+            default_port
+        } else {
+            let port_str = after_bracket.strip_prefix(':')?;
+            parse_port(port_str)?
+        };
+        return Some((format!("[{addr}]"), port));
+    }
+    if authority.contains('[') || authority.contains(']') {
+        return None;
+    }
+    let (host_raw, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, parse_port(p)?),
+        None => (authority, default_port),
+    };
+    let host = host_raw.to_ascii_lowercase();
+    if host.is_empty()
+        || host.len() > MAX_EMAIL_DOMAIN_LEN
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host.split('.').all(is_valid_dns_label)
+    {
+        return None;
+    }
+    Some((host, port))
+}
+
+fn parse_allowed_origin(raw: &str) -> Result<ParsedHttpOrigin, BillingError> {
+    let invalid = || {
+        BillingError::InvalidRequest(
+            "configured public_site_origin is not a valid HTTP(S) origin".to_owned(),
+        )
+    };
+    if raw.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.contains('\\') || trimmed.chars().any(char::is_whitespace) {
+        return Err(invalid());
+    }
+    let (scheme_raw, authority) = trimmed.split_once("://").ok_or_else(invalid)?;
+    if authority.contains(['/', '?', '#']) {
+        return Err(invalid());
+    }
+    let (scheme, default_port) = parse_http_scheme(scheme_raw).ok_or_else(invalid)?;
+    let (host, port) = parse_authority(authority, default_port).ok_or_else(invalid)?;
+    Ok(ParsedHttpOrigin { scheme, host, port })
+}
+
+/// Validates a client-supplied billing redirect URL against the configured
+/// `allowed_origin` (`public_site_origin`).
+///
+/// Rejects control characters, backslashes, embedded whitespace, userinfo (`@`),
+/// non-HTTP(S) schemes, protocol-relative `//...` URLs, and any scheme, host,
+/// or effective port mismatch. Accepts either absolute HTTP(S) URLs matching
+/// `allowed_origin` with a `/`-prefixed path, or relative `/...` paths (which
+/// are resolved against `allowed_origin`).
+pub(crate) fn validate_public_redirect_url(
+    raw: &str,
+    allowed_origin: &str,
+) -> Result<String, BillingError> {
+    let expected = parse_allowed_origin(allowed_origin)?;
+    let invalid = || {
+        BillingError::InvalidRequest(
+            "redirect URL must be a valid same-origin HTTP(S) URL matching the public site origin"
+                .to_owned(),
+        )
+    };
+    if raw.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_REDIRECT_URL_LEN
+        || trimmed.contains('\\')
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return Err(invalid());
+    }
+    if trimmed.starts_with('/') {
+        if trimmed.starts_with("//") {
+            return Err(invalid());
+        }
+        return Ok(format!("{}{trimmed}", expected.canonical()));
+    }
+
+    let (scheme_raw, rest) = trimmed.split_once("://").ok_or_else(invalid)?;
+    let (scheme, default_port) = parse_http_scheme(scheme_raw).ok_or_else(invalid)?;
+    let split_idx = rest.find(['/', '?', '#']).ok_or_else(invalid)?;
+    let (authority, suffix) = rest.split_at(split_idx);
+    if !suffix.starts_with('/') {
+        return Err(invalid());
+    }
+    let (host, port) = parse_authority(authority, default_port).ok_or_else(invalid)?;
+    let parsed = ParsedHttpOrigin { scheme, host, port };
+    if parsed != expected {
+        return Err(invalid());
+    }
+    Ok(format!("{}{suffix}", expected.canonical()))
 }
 
 #[cfg(test)]

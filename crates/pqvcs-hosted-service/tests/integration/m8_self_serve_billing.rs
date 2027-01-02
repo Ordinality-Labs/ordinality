@@ -442,6 +442,7 @@ fn automated_pilot_work_email_validation_and_rate_limiting() {
 }
 
 mod pilot_conflict;
+mod redirect_validation;
 
 #[test]
 fn put_admin_license_validates_atomically_swaps_and_rejects_bad_candidates() {
