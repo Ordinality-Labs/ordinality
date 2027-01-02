@@ -32,6 +32,7 @@ import subprocess
 
 try:
     from docs.prototypes.prototype_json_envelope_helpers import (
+        NODE_PR_CONTRACT_SCRIPT,
         PROTOTYPE_DIR,
         REPO_ROOT,
         RUST_CLI_METADATA_RS,
@@ -41,6 +42,7 @@ try:
     )
 except ModuleNotFoundError:
     from prototype_json_envelope_helpers import (
+        NODE_PR_CONTRACT_SCRIPT,
         PROTOTYPE_DIR,
         REPO_ROOT,
         RUST_CLI_METADATA_RS,
@@ -135,6 +137,11 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
     (
         "drifted_key_rotate_active_key",
         re.compile(r"\bactive_key\b"),
+        frozenset(),
+    ),
+    (
+        "fabricated_pr_payload_keys",
+        re.compile(r"\b(?:merge_dry_run|target_base|clean_merge|colocated_sync)\b"),
         frozenset(),
     ),
 )
@@ -362,17 +369,31 @@ if (pc) {
   assert(pc.data.accepted === true && pc.data.proof_path === '.ord/proofs/p.ocp' && pc.data.durable_receipt, 'proof create missing canonical fields');
 }
 
-const rp = parseEnv(env.buildRehearsePairs({ overlay_cap_mib: 64, candidates: [{ index: 0 }], pairs: [{ class: 'clean-disjoint' }] }), 'rehearse pairs');
+const rp = parseEnv(env.buildRehearsePairs({ overlay_cap_mib: 64, candidates: [{ index: 0 }, { index: 1 }], pairs: [{ a: 0, b: 1, pair_ids: ['#1', '#2'], class: 'clean_disjoint' }, { a: 0, b: 1, class: 'clean_overlap', shared_paths: ['src/a.rs'] }] }), 'rehearse pairs');
 if (rp) {
   assert(rp.data.schema === 'pqvcs/rehearsal/v1' && rp.data.stage === 'pairs', 'rehearse pairs schema/stage mismatch');
   assert(rp.data.overlay_cap_bytes === 64 * 1024 * 1024, 'rehearse pairs overlay_cap_bytes must be bytes');
   assert(!('overlay_cap_mib' in rp.data), 'rehearse pairs must not emit overlay_cap_mib');
-  assert(rp.data.totals && rp.data.totals.clean_disjoint === 1 && rp.data.totals.pairs === 1, 'rehearse pairs missing totals');
+  assert(rp.data.pairs.length === 2 && rp.data.pairs[0].class === 'clean-disjoint' && rp.data.pairs[1].class === 'clean-overlap', 'rehearse pairs must normalize class to kebab-case');
+  assert(rp.data.pairs.every((p) => !('pair_ids' in p) && Object.keys(p).sort().join(',') === 'a,b,class,conflicts,error,shared_paths'), 'rehearse pairs must emit only the 6 Rust pair fields without pair_ids');
+  assert(rp.data.totals && rp.data.totals.clean_disjoint === 1 && rp.data.totals.clean_overlap === 1 && rp.data.totals.pairs === 2, 'rehearse pairs missing totals');
 }
 
 const rpl = parseEnv(env.buildRehearsePlan({ overlay_cap_bytes: 67108864, candidates: [], pairs: [] }), 'rehearse plan');
 if (rpl) {
   assert(rpl.data.schema === 'pqvcs/rehearsal/v1' && rpl.data.stage === 'plan', 'rehearse plan schema/stage mismatch');
+  assert(!('waves' in rpl.data), 'rehearse plan must omit waves when absent');
+}
+const rplWaves = parseEnv(env.buildRehearsePlan({
+  overlay_cap_bytes: 67108864, candidates: [{ index: 0 }, { index: 1 }], pairs: [],
+  waves: { rule: 'deterministic-greedy', note: 'The greedy wave rule is deterministic, not globally optimal.', real_conflict_waves: 1, file_overlap_waves: 1, waves: [{ wave: 1, members: [{ index: 0, explanation: 'wave 1: no real conflicts' }], verified: true, tree: 'sha384:abc' }], splits: [], excluded: [{ index: 1, state: 'unavailable', reason: 'missing head' }] }
+}), 'rehearse plan');
+if (rplWaves) {
+  const wp = rplWaves.data.waves;
+  assert(wp && typeof wp === 'object' && !Array.isArray(wp) && wp.rule === 'deterministic-greedy' && typeof wp.note === 'string', 'rehearse plan waves must be a Rust WavePlan object');
+  assert(wp.real_conflict_waves === 1 && wp.file_overlap_waves === 1 && Array.isArray(wp.waves) && Array.isArray(wp.splits) && Array.isArray(wp.excluded), 'rehearse plan WavePlan missing required fields');
+  assert(wp.waves[0].wave === 1 && wp.waves[0].members[0].index === 0 && typeof wp.waves[0].members[0].explanation === 'string' && wp.waves[0].verified === true && wp.waves[0].tree === 'sha384:abc', 'rehearse plan WaveRow schema mismatch');
+  assert(wp.excluded[0].index === 1 && wp.excluded[0].state === 'unavailable' && wp.excluded[0].reason === 'missing head', 'rehearse plan excluded schema mismatch');
 }
 
 const doc = parseEnv(env.buildDoctor({ healthy: true, checks: [] }), 'doctor');
@@ -502,8 +523,7 @@ if (klb) {
   assert(klb.data.key_id === '9c3f11d05a62' && klb.data.label === 'ci-v2' && klb.data.scope === 'local', 'key label missing canonical fields');
 }
 
-const pr = parseEnv(env.buildPr('list', { prs: [] }), 'pr list');
-if (pr) assert(Array.isArray(pr.data.prs), 'pr list data mismatch');
+__PR_CONTRACT_CHECKS__
 
 const hp = parseEnv(env.buildHosted('preview', { target: 'refs/heads/main' }), 'hosted preview');
 if (hp) assert(hp.data.schema === 'ordinality.hosted-enrollment-preview.v1', 'hosted preview inner schema mismatch');
@@ -735,8 +755,9 @@ def audit_json_envelopes(
     node_checked = False
     if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
         node_checked = True
+        node_script = _NODE_CONTRACT_SCRIPT.replace("__PR_CONTRACT_CHECKS__", NODE_PR_CONTRACT_SCRIPT)
         proc = subprocess.run(
-            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js), json.dumps(expected_unsupported)],
+            ["node", "-e", node_script, str(envelope_js), json.dumps(expected_unsupported)],
             capture_output=True,
             text=True,
             check=False,

@@ -95,8 +95,8 @@ pub(crate) struct IndexData {
     pub(crate) git_syncs: Vec<ObjectId>,
     /// `(operation_type, Git_Sync_Record Object_ID)` pairs, in log order.
     pub(crate) git_sync_entries: Vec<(u64, ObjectId)>,
-    /// `(position, Git_Sync_Record Object_ID)` pairs whose `GitSyncRecord`
-    /// has not been decoded yet.
+    /// `(position, Git_Sync_Record Object_ID)` pairs for deferred `GIT_IMPORT`
+    /// operations whose `GitSyncRecord` has not been decoded yet.
     pub(crate) unhydrated_git_syncs: Vec<(usize, ObjectId)>,
     /// Position of each Op_ID.
     pub(crate) positions: HashMap<ObjectId, usize>,
@@ -147,8 +147,10 @@ impl IndexData {
             GitSyncApply::Deferred(sync_id) => {
                 self.git_sync_entries
                     .push((op.operation_type, sync_id.clone()));
-                self.git_syncs.push(sync_id.clone());
-                self.unhydrated_git_syncs.push((position, sync_id));
+                if op.operation_type == op_type::GIT_IMPORT {
+                    self.unhydrated_git_syncs.push((position, sync_id.clone()));
+                }
+                self.git_syncs.push(sync_id);
                 Vec::new()
             }
             GitSyncApply::None if op.operation_type == op_type::CHECKPOINT => Vec::new(),
@@ -314,17 +316,13 @@ impl OpIndex {
     }
 
     /// Created Revisions for the Operation at `position`, hydrating uncached
-    /// `GitSyncRecord` objects on demand only when `position` is a Git sync
-    /// operation with deferred revisions.
-    /// Non-Git-sync operations return their stored `created` slice directly.
+    /// `GitSyncRecord` objects on demand only for deferred `GIT_IMPORT` ops.
     pub fn created_revisions(&self, position: usize) -> &[ObjectId] {
         let index = self.index_data();
         let Some(op) = index.ops.get(position) else {
             return &[];
         };
-        if index.unhydrated_git_syncs.is_empty()
-            || !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT)
-        {
+        if op.op_type != op_type::GIT_IMPORT || !index.is_unhydrated_git_import(position) {
             return op.created.as_slice();
         }
         self.get_or_hydrate()

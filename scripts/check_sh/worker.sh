@@ -192,7 +192,21 @@ if (( ${#worker_tests[@]} )); then
         exit "$worker_bg_rc"
     fi
 
-    step_tests "worker: targeted nextest" "${nextest[@]}" "${worker_tests[@]}"
+    if [[ -z "${ORD_TEST_NO_FSYNC+x}" ]]; then
+        export ORD_TEST_NO_FSYNC=1
+    fi
+    worker_has_fault_injection=0
+    for _worker_arg in "${worker_tests[@]}"; do
+        if [[ "$_worker_arg" == *fault-injection* ]]; then
+            worker_has_fault_injection=1
+            break
+        fi
+    done
+    if [[ "$worker_has_fault_injection" -eq 1 ]]; then
+        step_tests "worker: targeted nextest" env -u ORD_TEST_NO_FSYNC "${nextest[@]}" "${worker_tests[@]}"
+    else
+        step_tests "worker: targeted nextest" "${nextest[@]}" "${worker_tests[@]}"
+    fi
     # Separate selection so a misspelled worker filter still fails on its own.
     review=$("$python" scripts/automation/review_check.py)
     if [[ -n "$review" ]]; then

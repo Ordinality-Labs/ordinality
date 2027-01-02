@@ -69,9 +69,9 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             0,
             f"expected repo tree to pass:\nstdout={result.stdout}\nstderr={result.stderr}",
         )
-        self.assertIn("11 allowlisted binaries", result.stdout)
+        self.assertIn("12 allowlisted binaries", result.stdout)
 
-    def test_allowlist_contains_expected_eleven_binaries_and_omits_unreferenced(self) -> None:
+    def test_allowlist_contains_expected_twelve_binaries_and_omits_unreferenced(self) -> None:
         entries = [
             line.split("#", 1)[0].strip()
             for line in ALLOWLIST_FILE.read_text(encoding="utf-8").splitlines()
@@ -81,6 +81,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             entries,
             [
                 "ord",
+                "pqvcs-appliance",
                 "pqvcs-bench",
                 "pqvcs-build-firewall",
                 "pqvcs-evidence-gate-adapter",
@@ -96,7 +97,6 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         for omitted in (
             "pqvcs-m8-production-service",
             "pqvcs-m8-production-adapter",
-            "pqvcs-appliance",
             "pqvcs-bench-compare",
             "ord-fault",
         ):
@@ -246,7 +246,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         )
         self.assertIn("scripts/check-archive-bin-allowlist.py --print-provider-packages @activePrCorePackages", check_ps1)
 
-        workflow = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow = (CHECK_WORKFLOW.parent / "macos-checks.yml").read_text(encoding="utf-8")
         self.assertIn("macos_target_args=(--tests)", workflow)
         self.assertNotIn("--print-bins", workflow)
         self.assertIn(
@@ -377,7 +377,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             self.assertEqual(deps.get("transitive-dev"), ["transitive-dev-bin"])
 
     def test_macos_tested_packages_required_bins_are_all_built_by_macos_print_bins(self) -> None:
-        workflow = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow = (CHECK_WORKFLOW.parent / "macos-checks.yml").read_text(encoding="utf-8")
         lines = workflow.splitlines()
         pkg_args: list[str] = []
         in_block = False

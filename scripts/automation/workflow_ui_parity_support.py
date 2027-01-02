@@ -2,13 +2,14 @@ import re
 import unittest
 
 from ci_scope_test_support import CHECK_WORKFLOW
+from harness_helpers import read_check_workflow_suite_text
 
 
 def assert_windows_and_macos_ui_cache_and_sccache_parity(
     test_case: unittest.TestCase,
 ) -> None:
     """Verify Windows/macOS builders publish ord-replay-* and all 4 UI jobs match Linux parity."""
-    workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+    workflow_text = read_check_workflow_suite_text(CHECK_WORKFLOW.parents[2])
     main_guard = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
     closure_cmd = "scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"
     cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
@@ -87,6 +88,42 @@ def assert_windows_and_macos_ui_cache_and_sccache_parity(
             )
             test_case.assertIn("cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml", body)
 
+    assert_windows_pr_core_no_fsync_contract(test_case)
+
+
+def assert_windows_pr_core_no_fsync_contract(test_case: unittest.TestCase) -> None:
+    """Verify Windows/macOS PR core shards enable ORD_TEST_NO_FSYNC=1 while Linux stays on real fsync."""
+    workflow_text = read_check_workflow_suite_text(CHECK_WORKFLOW.parents[2])
+    win_pr_core_body = test_case._extract_check_workflow_job_body(workflow_text, "windows_pr_core_shard")
+    mac_pr_core_body = test_case._extract_check_workflow_job_body(workflow_text, "macos_pr_core_shard")
+    linux_shard_body = test_case._extract_check_workflow_job_body(workflow_text, "linux_shard")
+
+    test_case.assertIn("ORD_TEST_NO_FSYNC: 1", win_pr_core_body)
+    test_case.assertIn("ORD_TEST_NO_FSYNC: 1", mac_pr_core_body)
+    test_case.assertNotIn("ORD_TEST_NO_FSYNC", linux_shard_body)
+
+    ci_modes_text = (CHECK_WORKFLOW.parents[2] / "scripts" / "check_ps1" / "ci_modes.ps1").read_text(
+        encoding="utf-8"
+    )
+    for label, start_marker, end_marker in (
+        ("CiPrCore", "} elseif ($CiPrCore) {", '} elseif ($CiLane -ne "") {'),
+        ("E5", 'if (Test-StepEnabled "E5") {', '} elseif (Test-StepEnabled "ConformanceBinary")'),
+        ("NoDefaultTests", 'if (Test-StepEnabled "NoDefaultTests") {', 'if (Test-StepEnabled "FaultTests") {'),
+    ):
+        with test_case.subTest(windows_runner_branch=label):
+            start = ci_modes_text.index(start_marker)
+            end = ci_modes_text.index(end_marker, start)
+            test_case.assertIn(
+                'if (-not $hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = "1" }',
+                ci_modes_text[start:end],
+            )
+
+    fault_start = ci_modes_text.index('if (Test-StepEnabled "FaultTests") {')
+    fault_end = ci_modes_text.index("} elseif ($CiShard -ne 0) {", fault_start)
+    fault_block = ci_modes_text[fault_start:fault_end]
+    test_case.assertIn("Remove-Item Env:ORD_TEST_NO_FSYNC", fault_block)
+    test_case.assertNotIn('$env:ORD_TEST_NO_FSYNC = "1"', fault_block)
+
 
 def assert_ord_upload_guards_and_adapter_dedupe(test_case: unittest.TestCase) -> None:
     """Verify ord binary upload guards, compressionLevel 0, adapter dedupe, and check.yml 512 KiB budget."""
@@ -96,7 +133,7 @@ def assert_ord_upload_guards_and_adapter_dedupe(test_case: unittest.TestCase) ->
         512 * 1024,
         f".github/workflows/check.yml exceeds 512 KiB GitHub Actions limit ({len(workflow_bytes)} bytes)",
     )
-    workflow_text = workflow_bytes.decode("utf-8")
+    workflow_text = read_check_workflow_suite_text(CHECK_WORKFLOW.parents[2])
 
     windows_build = test_case._extract_check_workflow_job_body(workflow_text, "windows_build")
     win_ord_match = re.search(
@@ -108,7 +145,7 @@ def assert_ord_upload_guards_and_adapter_dedupe(test_case: unittest.TestCase) ->
     assert win_ord_match is not None
     win_ord_block = win_ord_match.group(0)
     test_case.assertIn(
-        "\"enabled\": ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' || needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true' }}",
+        "\"enabled\": ${{ inputs.e5 == 'true' || inputs.binary_replay == 'true' || inputs.ord_tui == 'true' || inputs.vscode_extension == 'true' }}",
         win_ord_block,
     )
     test_case.assertIn('"compressionLevel": 0', win_ord_block)
@@ -123,14 +160,14 @@ def assert_ord_upload_guards_and_adapter_dedupe(test_case: unittest.TestCase) ->
     assert mac_ord_match is not None
     mac_ord_block = mac_ord_match.group(0)
     test_case.assertIn(
-        "\"enabled\": ${{ needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true' }}",
+        "\"enabled\": ${{ inputs.ord_tui == 'true' || inputs.vscode_extension == 'true' }}",
         mac_ord_block,
     )
     test_case.assertIn('"compressionLevel": 0', mac_ord_block)
 
     macos_pr_core = test_case._extract_check_workflow_job_body(workflow_text, "macos_pr_core_build")
     test_case.assertIn(
-        "INCLUDE_ORD_BINARY: ${{ (needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true') && 'true' || 'false' }}",
+        "INCLUDE_ORD_BINARY: ${{ (inputs.ord_tui == 'true' || inputs.vscode_extension == 'true') && 'true' || 'false' }}",
         macos_pr_core,
     )
     test_case.assertIn("run: bash scripts/macos-pr-core-build.sh", macos_pr_core)
