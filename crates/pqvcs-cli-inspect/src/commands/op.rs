@@ -179,15 +179,12 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if ctx.is_json() {
-        let matched = listing.matching_op_positions(&query);
+        let matched = listing.matching_ops(&query);
         let capacity = 128usize.saturating_add(matched.len().saturating_mul(512));
         let body = json::try_success_stream("op log", capacity, |w| {
             w.object(|root| -> Result<(), CliError> {
                 root.field_array("operations", |arr| -> Result<(), CliError> {
-                    for pos in matched {
-                        let Some(op) = idx.ops().get(pos) else {
-                            continue;
-                        };
+                    for op in &matched {
                         arr.object(|obj| write_op_metadata_fields(obj, &mut listing, op))?;
                     }
                     Ok(())
@@ -236,7 +233,7 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
 
-    let target_created = listing.idx.created_revisions(target.position);
+    let target_created = idx.created_revisions_for_op(&target);
     if ctx.is_json() {
         let stat_bytes = diffs.as_ref().map_or(0, |files| {
             files.iter().fold(0usize, |acc, f| {
@@ -254,7 +251,7 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             w.object(|obj| -> Result<(), CliError> {
                 write_op_metadata_fields(obj, &mut listing, &target)?;
                 obj.field_array("created_revisions", |arr| -> Result<(), CliError> {
-                    for rev_id in listing.idx.created_revisions(target.position) {
+                    for rev_id in target_created {
                         let change = listing.change(rev_id)?;
                         let change_id = change.id.render();
                         let rev_str = rev_id.render();
@@ -604,11 +601,7 @@ pub(super) fn write_op_metadata_fields<S: json::JsonSink>(
         .as_deref()
         .and_then(|run| listing.workload(op, run))
         .map(|w| escape(&w));
-    let created: &[ObjectId] = if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
-        listing.idx.created_revisions(op.position)
-    } else {
-        op.created.as_slice()
-    };
+    let created = listing.idx.created_revisions_for_op(op);
     let git_sync = listing.git_operation_info(op)?;
 
     let op_id = op.op_id.render();

@@ -31,6 +31,8 @@ pub use commands::message;
 #[cfg(test)]
 mod non_interactive_guards_tests;
 pub mod op_resolve;
+#[cfg(test)]
+mod op_resolve_tests;
 pub mod remote_gate;
 pub mod run_context;
 #[cfg(test)]

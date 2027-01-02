@@ -371,3 +371,228 @@ fn read_only_commands_and_git_mapping_and_revset_stay_lazy_in_non_git_and_coloca
         explicit_remote
     );
 }
+
+#[test]
+fn lazy_recent_ops_window_and_created_revisions_for_op_stay_lazy_for_non_git_ops() {
+    let mut f = fixture();
+    init(&mut f);
+    let change = ChangeId([66; 16]);
+    let (_, snap_rev) = snapshot(&mut f, change, b"before-import");
+    let imported_rev = revision(&f.repo, ChangeId([67; 16]), None, b"imported-rev");
+    let import_view = view(&snap_rev, Some(&imported_rev));
+    let sync_id = sync_record(&f, vec![imported_rev.clone()]);
+    record(
+        &f.repo,
+        &mut f.idx,
+        f.device,
+        op_type::GIT_IMPORT,
+        &import_view,
+        std::slice::from_ref(&sync_id),
+        None,
+    )
+    .unwrap();
+    let mut last_snap_op = None;
+    for i in 0..35u8 {
+        let (op_id, _) = snapshot(&mut f, change, &[b'w', i]);
+        last_snap_op = Some(op_id);
+    }
+
+    let (uncached, _) = OpIndex::open_read_only_uncached(&f.repo).unwrap();
+    let total_ops = uncached.ops().len();
+    assert!(total_ops > 32, "fixture must exceed 32-op tail window");
+    assert_eq!(uncached.lazy_recent_ops_window(), None);
+
+    let (ro, _) = OpIndex::open_read_only(&f.repo).unwrap();
+    assert!(!ro.is_full_index_loaded());
+    assert_eq!(ro.lazy_recent_ops_window(), Some((32, total_ops)));
+
+    let latest = ro.recent_ops(1).into_iter().next().unwrap();
+    assert_eq!(Some(latest.op_id.clone()), last_snap_op);
+    assert!(
+        !ro.is_full_index_loaded(),
+        "recent_ops(1) must stay on the lazy tail fast path"
+    );
+
+    assert_eq!(
+        ro.created_revisions_for_op(&latest),
+        uncached.created_revisions(latest.position)
+    );
+    assert!(
+        !ro.is_full_index_loaded(),
+        "created_revisions_for_op on non-Git-sync op must not hydrate full index"
+    );
+
+    // Git sync operation must hydrate on demand and return the imported revision.
+    let git_import_op = uncached
+        .ops()
+        .iter()
+        .find(|op| op.op_type == op_type::GIT_IMPORT)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        ro.created_revisions_for_op(&git_import_op),
+        std::slice::from_ref(&imported_rev)
+    );
+    assert!(ro.is_full_index_loaded());
+    assert_eq!(ro.lazy_recent_ops_window(), None);
+
+    // Trailing UNDO in an uncheckpointed tail disables the lazy tail window.
+    let ckpt_path = f.repo.dir().join("opindex.cache");
+    let stale_ckpt = std::fs::read(&ckpt_path).unwrap();
+    let _ = undo(&mut f, &last_snap_op.unwrap());
+    std::fs::write(&ckpt_path, &stale_ckpt).unwrap();
+    let (ro_undo, _) = OpIndex::open_read_only(&f.repo).unwrap();
+    assert_eq!(ro_undo.lazy_recent_ops_window(), None);
+}
+
+#[test]
+fn bounded_op_inspect_commands_stay_lazy_and_fall_back_with_exact_parity() {
+    use pqvcs_cli_test_support::{assert_ok, OrdHarness};
+
+    let h = OrdHarness::shared("lazy-op-inspect");
+    assert_ok(&h.run_in_process(["init", "--no-git"]), "init --no-git");
+    for i in 1..=20 {
+        std::fs::write(h.work().join("f.txt"), format!("line {i}\n")).unwrap();
+        assert_ok(
+            &h.run_in_process(["save", "-m", &format!("save {i}")]),
+            "save",
+        );
+    }
+
+    let ckpt_path = h.work().join(".ord").join("opindex.cache");
+    let saved_ckpt = std::fs::read(&ckpt_path).unwrap();
+
+    let lazy_commands: &[&[&str]] = &[
+        &["op", "log", "-n", "1"],
+        &["op", "log", "-n", "1", "--json"],
+        &["op", "log", "-n", "10", "--reverse", "--json"],
+        &["log", "--ops", "-n", "5"],
+        &["log", "--ops", "-n", "5", "--json"],
+        &["op", "log", "-n", "3", "--format", "dot"],
+        &["op", "show", "@"],
+        &["op", "show", "@", "--json"],
+        &["op", "log", "-n", "2", "--op-type", "save", "--json"],
+    ];
+
+    let mut lazy_outputs = Vec::with_capacity(lazy_commands.len());
+    for args in lazy_commands {
+        let before = OpIndex::thread_full_index_load_count();
+        let out = h.run_in_process(*args);
+        assert_ok(&out, &format!("lazy ord {}", args.join(" ")));
+        assert_eq!(
+            OpIndex::thread_full_index_load_count(),
+            before,
+            "`ord {}` must not hydrate full OpIndex on the lazy tail fast path",
+            args.join(" ")
+        );
+        lazy_outputs.push(out.stdout);
+    }
+
+    // Fallback cases with checkpoint present: N > 32 and filter missing the 32-op tail window.
+    let fallback_commands: &[&[&str]] = &[
+        &["op", "log", "-n", "35", "--json"],
+        &["op", "log", "-n", "1", "--op-type", "init", "--json"],
+    ];
+    let mut fallback_outputs = Vec::with_capacity(fallback_commands.len());
+    for args in fallback_commands {
+        let before = OpIndex::thread_full_index_load_count();
+        let out = h.run_in_process(*args);
+        assert_ok(&out, &format!("fallback ord {}", args.join(" ")));
+        assert!(
+            OpIndex::thread_full_index_load_count() > before,
+            "`ord {}` must fall back to full OpIndex hydration",
+            args.join(" ")
+        );
+        fallback_outputs.push(out.stdout);
+    }
+
+    // Remove opindex.cache to force eager byte-0 replay and verify byte-for-byte parity.
+    std::fs::remove_file(&ckpt_path).unwrap();
+    for (args, lazy_stdout) in lazy_commands.iter().zip(&lazy_outputs) {
+        let eager = h.run_in_process(*args);
+        assert_ok(&eager, &format!("eager ord {}", args.join(" ")));
+        assert_eq!(
+            lazy_stdout,
+            &eager.stdout,
+            "lazy output must match eager output for `ord {}`",
+            args.join(" ")
+        );
+    }
+    for (args, fallback_stdout) in fallback_commands.iter().zip(&fallback_outputs) {
+        let eager = h.run_in_process(*args);
+        assert_ok(&eager, &format!("eager fallback ord {}", args.join(" ")));
+        assert_eq!(
+            fallback_stdout,
+            &eager.stdout,
+            "fallback output must match eager output for `ord {}`",
+            args.join(" ")
+        );
+    }
+
+    // Trailing UNDO in uncheckpointed tail must hydrate and preserve exact undone flags.
+    assert_ok(&h.run_in_process(["undo"]), "undo");
+    std::fs::write(&ckpt_path, &saved_ckpt).unwrap();
+    let before_undo = OpIndex::thread_full_index_load_count();
+    let undo_lazy = h.run_in_process(["op", "log", "-n", "5", "--json"]);
+    assert_ok(&undo_lazy, "op log with trailing undo");
+    assert!(
+        OpIndex::thread_full_index_load_count() > before_undo,
+        "trailing UNDO in uncheckpointed tail must fall back to full hydration"
+    );
+    std::fs::remove_file(&ckpt_path).unwrap();
+    let undo_eager = h.run_in_process(["op", "log", "-n", "5", "--json"]);
+    assert_ok(&undo_eager, "eager op log with trailing undo");
+    assert_eq!(undo_lazy.stdout, undo_eager.stdout);
+}
+
+#[test]
+fn op_show_at_hydrates_created_revisions_for_git_import() {
+    use pqvcs_cli_test_support::{assert_ok, OrdHarness};
+
+    let h = OrdHarness::shared("lazy-op-show-git-import");
+    let work = h.work();
+    let git_in = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&work)
+            .env("GIT_AUTHOR_NAME", "Test User")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test User")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git_in(&["init", "-b", "main"]);
+    std::fs::write(work.join("a.txt"), b"from git\n").unwrap();
+    git_in(&["add", "a.txt"]);
+    git_in(&["commit", "-m", "initial git commit"]);
+
+    // `ord init` in an existing Git repo records INIT followed by GIT_IMPORT as `@`.
+    assert_ok(&h.run_in_process(["init"]), "colocated init");
+
+    let ckpt_path = work.join(".ord").join("opindex.cache");
+    assert!(ckpt_path.exists());
+    let lazy_show = h.run_in_process(["op", "show", "@", "--json"]);
+    assert_ok(&lazy_show, "lazy op show @ on git import");
+    let lazy_stdout = String::from_utf8_lossy(&lazy_show.stdout);
+    assert!(
+        lazy_stdout.contains("\"op_type\":\"git import\"")
+            || lazy_stdout.contains("\"op_type\": \"git import\""),
+        "expected git import as @, got: {lazy_stdout}"
+    );
+    assert!(
+        lazy_stdout.contains("initial git commit"),
+        "expected hydrated created_revisions for git import, got: {lazy_stdout}"
+    );
+
+    std::fs::remove_file(&ckpt_path).unwrap();
+    let eager_show = h.run_in_process(["op", "show", "@", "--json"]);
+    assert_ok(&eager_show, "eager op show @ on git import");
+    assert_eq!(lazy_show.stdout, eager_show.stdout);
+}

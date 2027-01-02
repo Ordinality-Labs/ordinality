@@ -48,6 +48,7 @@ mod ops_checkpoint_tail;
 #[cfg(test)]
 mod ops_checkpoint_tests;
 mod ops_lazy;
+mod ops_lazy_upgrade;
 mod ops_rebase;
 mod ops_recovery;
 pub mod prefs;

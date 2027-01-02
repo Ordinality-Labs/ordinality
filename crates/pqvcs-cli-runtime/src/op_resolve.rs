@@ -57,9 +57,9 @@ pub fn resolve_op(idx: &OpIndex, prefix: &str) -> Result<IndexedOp, CliError> {
 pub fn resolve_op_or_latest(idx: &OpIndex, spec: &str) -> Result<IndexedOp, CliError> {
     if spec == "@" {
         return idx
-            .ops()
-            .last()
-            .cloned()
+            .recent_ops(1)
+            .into_iter()
+            .next()
             .ok_or_else(|| CliError::UnknownOperation(spec.to_owned()));
     }
     resolve_op(idx, spec)

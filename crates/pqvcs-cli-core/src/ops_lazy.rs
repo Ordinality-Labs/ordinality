@@ -571,6 +571,38 @@ impl OpIndex {
         }
     }
 
+    /// Returns `(tail_window_capacity, total_op_count)` when this index is
+    /// lazily backed, has not yet hydrated the full checkpoint body, and has
+    /// no trailing `UNDO` operations.
+    ///
+    /// Callers can use this to decide whether a bounded query can be answered
+    /// via [`Self::recent_ops`] without hydrating the full index.
+    pub fn lazy_recent_ops_window(&self) -> Option<(usize, usize)> {
+        match &self.state {
+            OpIndexState::Lazy(lazy) if lazy.full.get().is_none() && !lazy.has_tail_undo => {
+                let cap = lazy
+                    .tail_ops
+                    .len()
+                    .saturating_add(lazy.header.recent_window_count)
+                    .min(lazy.total_op_count);
+                Some((cap, lazy.total_op_count))
+            }
+            _ => None,
+        }
+    }
+
+    /// Created Revisions for `op`, returning `op.created` directly for
+    /// non-Git-sync operations without hydrating the full checkpoint body, and
+    /// delegating `GIT_IMPORT` / `GIT_EXPORT` operations to
+    /// [`Self::created_revisions`].
+    pub fn created_revisions_for_op<'a>(&'a self, op: &'a IndexedOp) -> &'a [ObjectId] {
+        if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
+            self.created_revisions(op.position)
+        } else {
+            op.created.as_slice()
+        }
+    }
+
     /// Returns up to `limit` most recent operations in newest-first order.
     ///
     /// On a lazy read-only index with no trailing `UNDO` operations, this
@@ -655,139 +687,5 @@ impl OpIndex {
     #[doc(hidden)]
     pub fn thread_read_only_open_count() -> u64 {
         THREAD_READ_ONLY_OPENS.with(std::cell::Cell::get)
-    }
-
-    /// Attempts to upgrade a read-only [`OpIndex`] to a writable [`OpIndex`]
-    /// in place under [`crate::repo::LockMode::Write`] without re-reading
-    /// `.ord/opindex.cache` from disk or re-parsing `.ord/oplog` from byte 0.
-    ///
-    /// Returns `Ok(Some((idx, report)))` when the index came from a matching
-    /// checkpoint with no unrecovered tail bytes and no uncheckpointed tail
-    /// operations, and `.ord/oplog`'s file identity and length are unchanged
-    /// after acquiring the write lock. Returns `Ok(None)` whenever `.ord/oplog`
-    /// changed concurrently or the index cannot be upgraded in place, signaling
-    /// the caller to fall back to [`Self::open`].
-    pub fn try_upgrade_to_write(
-        self,
-        repo: &crate::repo::Repo,
-    ) -> Result<Option<(Self, pqvcs_kernel::log::OpenReport)>, CliError> {
-        use crate::ops_checkpoint_guard::{
-            current_time_ns, is_settled, stat_matches, stat_matches_and_settled,
-            verify_unsettled_tail_from_file, ChainDigestState,
-        };
-        use crate::repo::LockMode;
-
-        if repo.lock_mode() != LockMode::Write {
-            return Err(KernelError::InvalidParams(
-                "upgrading the operation log for writing requires LockMode::Write",
-            )
-            .into());
-        }
-        let OpIndexState::Lazy(lazy) = self.state else {
-            return Ok(None);
-        };
-        let LazyReadOnlyIndex {
-            header,
-            ckpt_file,
-            oplog_path,
-            oplog_end,
-            oplog_stat,
-            alg,
-            tail_frames,
-            tail_ops,
-            full,
-            ..
-        } = *lazy;
-        if !tail_ops.is_empty()
-            || !tail_frames.is_empty()
-            || header.oplog_offset == 0
-            || oplog_end != header.oplog_offset
-            || self.log_file_len != header.oplog_offset
-        {
-            return Ok(None);
-        }
-        let Some(pre_stat) = oplog_stat else {
-            return Ok(None);
-        };
-
-        let _oplog_lock = repo.lock_oplog(LockMode::Write)?;
-        let Ok((file, metadata)) =
-            pqvcs_kernel::regular_file::open_with_metadata(&oplog_path, true)
-        else {
-            return Ok(None);
-        };
-        if repo
-            .verify_opened_oplog_owner(&oplog_path, &file, &metadata)
-            .is_err()
-        {
-            return Ok(None);
-        }
-        if metadata.len() != header.oplog_offset || !stat_matches(pre_stat, &file, &metadata) {
-            return Ok(None);
-        }
-
-        let (frames, index) = match full.into_inner() {
-            Some(Ok(loaded)) => (loaded.log.frames().to_vec(), loaded.index),
-            Some(Err(_)) => return Ok(None),
-            None => {
-                let Some(decoded) = decode_checkpoint_body(alg, &header, &ckpt_file) else {
-                    return Ok(None);
-                };
-                decoded
-            }
-        };
-
-        let (settled_prefix_offset, settled_prefix_digest, needs_settle) =
-            if stat_matches_and_settled(header.stat, header.written_ns, &file, &metadata) {
-                (header.oplog_offset, header.chain_digest.clone(), false)
-            } else if stat_matches(header.stat, &file, &metadata) {
-                if !verify_unsettled_tail_from_file(
-                    &file,
-                    alg,
-                    header.oplog_offset,
-                    header.settled_prefix_offset,
-                    &header.settled_prefix_digest,
-                    &header.chain_digest,
-                    &frames,
-                ) {
-                    return Ok(None);
-                }
-                if is_settled(header.stat, current_time_ns()) {
-                    (header.oplog_offset, header.chain_digest.clone(), true)
-                } else {
-                    (
-                        header.settled_prefix_offset,
-                        header.settled_prefix_digest,
-                        true,
-                    )
-                }
-            } else {
-                return Ok(None);
-            };
-
-        let log = OpLogFile::from_writable_parts(oplog_path, file, frames, header.oplog_offset);
-        let chain_state = Some(ChainDigestState {
-            oplog_offset: header.oplog_offset,
-            digest: header.chain_digest,
-            settled_prefix_offset,
-            settled_prefix_digest,
-            needs_settle,
-        });
-        let report = pqvcs_kernel::log::OpenReport {
-            discarded_tail_bytes: 0,
-            discarded_tail_offset: header.oplog_offset,
-            sidecar: None,
-        };
-        Ok(Some((
-            Self {
-                state: OpIndexState::Eager(Box::new(FullIndex { log, index })),
-                store: self.store,
-                hydrated: OnceLock::new(),
-                log_file_len: header.oplog_offset,
-                chain_state,
-                git_recovery_interference: self.git_recovery_interference,
-            },
-            report,
-        )))
     }
 }
