@@ -301,7 +301,7 @@ fn load_branch_upstreams(
 
     let (git, config) = match (bridge.take_git(), bridge.take_config()) {
         (Some(git), Some(config)) => (git, config),
-        (Some(git), None) => match crate::git::config::read_uncached(&git) {
+        (Some(git), None) => match crate::git::config::read_read_only(&git, repo) {
             Ok(config) => (git, config),
             Err(_) => {
                 bridge.set_git(git);
