@@ -254,17 +254,6 @@ pub struct CheckoutSessionResult {
     pub annual_total_usd: u64,
 }
 
-/// Request payload to initiate work-email verification for a 30-day Pilot trial.
-#[derive(Debug, Clone)]
-pub struct PilotChallengeRequest {
-    /// Non-consumer work email address to verify.
-    pub work_email: String,
-    /// 32-char lowercase hex tenant ID (`team_id_hex`).
-    pub tenant_id_hex: String,
-    /// Organization name for audit records.
-    pub organization: String,
-}
-
 /// Request payload for automated 30-day Pilot trial license issuance.
 #[derive(Debug, Clone)]
 pub struct PilotTrialRequest {

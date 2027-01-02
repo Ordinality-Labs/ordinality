@@ -26,7 +26,7 @@ const ALWAYS_HIDDEN_STRINGS = [
 
 const PREVIEW_HIDDEN_BILLING_STRINGS = [
   'Continue to Stripe Checkout',
-  'Issue 30-day Pilot license',
+  'Send verification code',
   'Open Stripe Customer Portal'
 ];
 

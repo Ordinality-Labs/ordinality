@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 use crate::license::current_time_ms;
 
 use super::{
-    BillingError, BillingService, CheckoutRequest, IssuedLicenseRecord, PilotChallengeRequest,
-    PilotTrialRequest, PortalAuthRequest, StripeClient, WebhookOutcome,
+    BillingError, BillingService, CheckoutRequest, IssuedLicenseRecord, PilotTrialRequest,
+    PortalAuthRequest, StripeClient, WebhookOutcome,
 };
 
 const MAX_BILLING_REQUEST_BYTES: usize = 256 * 1024;
@@ -329,8 +329,14 @@ fn handle_connection<S: StripeClient>(
             }
         }
         ("POST", "/v1/billing/pilot/challenge") => {
-            match parse_pilot_challenge_req(body).and_then(|req| {
-                service.request_pilot_challenge_from_ip(req, client_ip.as_deref(), now_secs)
+            match parse_pilot_challenge_req(body).and_then(|(email, tenant, org)| {
+                service.request_pilot_challenge_from_ip(
+                    &email,
+                    &tenant,
+                    &org,
+                    client_ip.as_deref(),
+                    now_secs,
+                )
             }) {
                 Ok((message, expires_in_secs)) => write_json(
                     stream,
@@ -598,27 +604,24 @@ fn parse_checkout_req(body: &[u8]) -> Result<CheckoutRequest, BillingError> {
     })
 }
 
-fn parse_pilot_challenge_req(body: &[u8]) -> Result<PilotChallengeRequest, BillingError> {
+fn parse_pilot_challenge_req(body: &[u8]) -> Result<(String, String, String), BillingError> {
     let val: Value = serde_json::from_slice(body)
         .map_err(|err| BillingError::InvalidRequest(format!("invalid JSON: {err}")))?;
-    Ok(PilotChallengeRequest {
-        work_email: val
-            .get("work_email")
+    Ok((
+        val.get("work_email")
             .or_else(|| val.get("email"))
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
-        tenant_id_hex: val
-            .get("tenant_id_hex")
+        val.get("tenant_id_hex")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
-        organization: val
-            .get("organization")
+        val.get("organization")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
-    })
+    ))
 }
 
 fn parse_pilot_req(body: &[u8]) -> Result<PilotTrialRequest, BillingError> {

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use pqvcs_hosted_service::billing::{
     compute_stripe_signature, BillingConfig, BillingError, BillingHttpServer, BillingService,
-    PilotChallengeRequest, PilotTrialRequest, PortalAuthRequest, PortalEmailSender, WebhookOutcome,
+    PilotTrialRequest, PortalAuthRequest, PortalEmailSender, WebhookOutcome,
 };
 use pqvcs_hosted_service::license::current_time_ms;
 use serde_json::{json, Value};
@@ -248,15 +248,8 @@ fn pilot_issuance_rejects_existing_pilot_tenant_after_cooldown_expiry() {
     let now_secs = now_ms / 1000;
 
     // First-time Pilot issuance for TENANT_A succeeds after email verification.
-    svc.request_pilot_challenge(
-        PilotChallengeRequest {
-            work_email: "owner@corp.example".to_owned(),
-            tenant_id_hex: TENANT_A_HEX.to_owned(),
-            organization: "Corp".to_owned(),
-        },
-        now_secs,
-    )
-    .expect("initial pilot challenge");
+    svc.request_pilot_challenge("owner@corp.example", TENANT_A_HEX, "Corp", now_secs)
+        .expect("initial pilot challenge");
     let initial_code = emails.last_code();
     let initial = svc
         .issue_pilot_license(
@@ -333,11 +326,9 @@ fn pilot_issuance_rejects_existing_pilot_tenant_after_cooldown_expiry() {
     // First-time Pilot issuance for a different unregistered tenant still succeeds.
     let other_tenant_hex = hex::encode(TENANT_B);
     svc.request_pilot_challenge(
-        PilotChallengeRequest {
-            work_email: "other@othercorp.example".to_owned(),
-            tenant_id_hex: other_tenant_hex.clone(),
-            organization: "OtherCorp".to_owned(),
-        },
+        "other@othercorp.example",
+        &other_tenant_hex,
+        "OtherCorp",
         after_cooldown_ms / 1000,
     )
     .expect("fresh tenant pilot challenge");

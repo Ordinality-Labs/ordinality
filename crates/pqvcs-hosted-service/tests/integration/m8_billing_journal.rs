@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_service::billing::{
-    compute_stripe_signature, BillingConfig, BillingError, BillingService, PilotChallengeRequest,
-    PilotTrialRequest, PortalAuthRequest, PortalAuthResult, PortalEmailSender,
-    StripeCheckoutParams, StripeClient, WebhookOutcome,
+    compute_stripe_signature, BillingConfig, BillingError, BillingService, PilotTrialRequest,
+    PortalAuthRequest, PortalAuthResult, PortalEmailSender, StripeCheckoutParams, StripeClient,
+    WebhookOutcome,
 };
 use pqvcs_hosted_service::license::current_time_ms;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -290,15 +290,8 @@ fn failed_disk_write_does_not_mutate_in_memory_state() {
     let now_ms = current_time_ms();
     let now_secs = now_ms / 1000;
 
-    svc.request_pilot_challenge(
-        PilotChallengeRequest {
-            work_email: "ops@acme.example".to_owned(),
-            tenant_id_hex: TENANT_1.to_owned(),
-            organization: "Acme".to_owned(),
-        },
-        now_secs,
-    )
-    .expect("pilot challenge");
+    svc.request_pilot_challenge("ops@acme.example", TENANT_1, "Acme", now_secs)
+        .expect("pilot challenge");
     let code1 = emails.take_last_code();
     let pilot_err = svc.issue_pilot_license(
         PilotTrialRequest {
@@ -349,15 +342,8 @@ fn failed_disk_write_does_not_mutate_in_memory_state() {
     ));
 
     fs::remove_dir(&jpath).expect("remove blocking dir");
-    svc.request_pilot_challenge(
-        PilotChallengeRequest {
-            work_email: "ops@acme.example".to_owned(),
-            tenant_id_hex: TENANT_1.to_owned(),
-            organization: "Acme".to_owned(),
-        },
-        (now_ms + 1000) / 1000,
-    )
-    .expect("pilot challenge retry");
+    svc.request_pilot_challenge("ops@acme.example", TENANT_1, "Acme", (now_ms + 1000) / 1000)
+        .expect("pilot challenge retry");
     let code2 = emails.take_last_code();
     svc.issue_pilot_license(
         PilotTrialRequest {
@@ -469,15 +455,8 @@ fn restart_recovery_from_snapshot_only_journal_only_and_truncated_tail() {
     )
     .expect("open");
 
-    svc.request_pilot_challenge(
-        PilotChallengeRequest {
-            work_email: "pilot@acme.example".to_owned(),
-            tenant_id_hex: TENANT_1.to_owned(),
-            organization: "Acme".to_owned(),
-        },
-        now_secs,
-    )
-    .expect("pilot challenge");
+    svc.request_pilot_challenge("pilot@acme.example", TENANT_1, "Acme", now_secs)
+        .expect("pilot challenge");
     let pilot_code = emails_init.take_last_code();
     let pilot = svc
         .issue_pilot_license(

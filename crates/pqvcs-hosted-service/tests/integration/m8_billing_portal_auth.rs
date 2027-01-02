@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_service::billing::{
-    BillingConfig, BillingError, BillingHttpServer, BillingService, PilotChallengeRequest,
-    PilotTrialRequest, PortalAuthRequest, PortalEmailSender, StripeCheckoutParams, StripeClient,
+    BillingConfig, BillingError, BillingHttpServer, BillingService, PilotTrialRequest,
+    PortalAuthRequest, PortalEmailSender, StripeCheckoutParams, StripeClient,
 };
 use pqvcs_hosted_service::license::{current_time_ms, SignedApplianceLicense};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -141,15 +141,8 @@ fn seed_pilot_tenant(
     tenant: &str,
     now_ms: u64,
 ) {
-    svc.request_pilot_challenge(
-        PilotChallengeRequest {
-            work_email: email.to_owned(),
-            tenant_id_hex: tenant.to_owned(),
-            organization: "Acme".to_owned(),
-        },
-        now_ms / 1000,
-    )
-    .expect("seed pilot challenge");
+    svc.request_pilot_challenge(email, tenant, "Acme", now_ms / 1000)
+        .expect("seed pilot challenge");
     let code = emails
         .take_messages()
         .pop()

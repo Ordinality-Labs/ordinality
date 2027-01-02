@@ -16,9 +16,9 @@ use pqvcs_hosted_service::appliance::{
 };
 use pqvcs_hosted_service::billing::{
     compute_stripe_signature, BillingConfig, BillingError, BillingService, CheckoutRequest,
-    CheckoutSessionResult, IssuedLicenseRecord, PilotChallengeRequest, PilotTrialRequest,
-    PortalAuthRequest, PortalAuthResult, PortalEmailSender, PortalSessionResult,
-    StripeCheckoutParams, StripeClient, WebhookOutcome, TEAM_PRICE_PER_SEAT_MONTHLY_USD,
+    CheckoutSessionResult, IssuedLicenseRecord, PilotTrialRequest, PortalAuthRequest,
+    PortalAuthResult, PortalEmailSender, PortalSessionResult, StripeCheckoutParams, StripeClient,
+    WebhookOutcome, TEAM_PRICE_PER_SEAT_MONTHLY_USD,
 };
 use pqvcs_hosted_service::license::{
     current_time_ms, ApplianceLicensePayload, EnterpriseEntitlement, LicenseError, LicenseTier,
@@ -381,14 +381,8 @@ fn automated_pilot_work_email_validation_and_rate_limiting() {
     let now_secs = now_ms / 1000;
 
     // Consumer email domains rejected for automated Pilot challenge and issuance.
-    let rejected_challenge = svc.request_pilot_challenge(
-        PilotChallengeRequest {
-            work_email: "dev@mailinator.com".to_owned(),
-            tenant_id_hex: TENANT_A_HEX.to_owned(),
-            organization: "Acme".to_owned(),
-        },
-        now_secs,
-    );
+    let rejected_challenge =
+        svc.request_pilot_challenge("dev@mailinator.com", TENANT_A_HEX, "Acme", now_secs);
     assert!(matches!(
         rejected_challenge,
         Err(BillingError::InvalidRequest(_))
@@ -407,15 +401,8 @@ fn automated_pilot_work_email_validation_and_rate_limiting() {
     assert!(matches!(rejected, Err(BillingError::InvalidRequest(_))));
 
     // Valid work email completes verification challenge and receives a 30-day ML-DSA-87 Pilot license.
-    svc.request_pilot_challenge(
-        PilotChallengeRequest {
-            work_email: "ops@acme.example".to_owned(),
-            tenant_id_hex: TENANT_A_HEX.to_owned(),
-            organization: "Acme Corp".to_owned(),
-        },
-        now_secs,
-    )
-    .expect("request pilot challenge");
+    svc.request_pilot_challenge("ops@acme.example", TENANT_A_HEX, "Acme Corp", now_secs)
+        .expect("request pilot challenge");
     let code = emails.last_code();
     let pilot = svc
         .issue_pilot_license(

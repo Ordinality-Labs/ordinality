@@ -12,32 +12,42 @@ use super::service::BillingService;
 use super::stripe::StripeClient;
 use super::{
     parse_tenant_id_hex, validate_email, BillingError, CustomerSubscriptionRecord,
-    IssuedLicenseRecord, PilotChallengeRequest, PilotTrialRequest, PortalAuthRequest,
-    PortalAuthResult, PortalChallengeRecord, PortalSessionResult, PILOT_CHALLENGE_ACCEPTED_MSG,
-    PILOT_MAX_REPOS, PILOT_MAX_SEATS, PORTAL_AUTH_FAILED_MSG, PORTAL_CHALLENGE_ACCEPTED_MSG,
+    IssuedLicenseRecord, PilotTrialRequest, PortalAuthRequest, PortalAuthResult,
+    PortalChallengeRecord, PortalSessionResult, PILOT_CHALLENGE_ACCEPTED_MSG, PILOT_MAX_REPOS,
+    PILOT_MAX_SEATS, PORTAL_AUTH_FAILED_MSG, PORTAL_CHALLENGE_ACCEPTED_MSG,
 };
 
 impl<S: StripeClient> BillingService<S> {
     /// Initiates out-of-band work-email verification for an automated 30-day Pilot license.
     pub fn request_pilot_challenge(
         &self,
-        req: PilotChallengeRequest,
+        work_email: &str,
+        tenant_id_hex: &str,
+        organization: &str,
         now_secs: u64,
     ) -> Result<(String, u64), BillingError> {
-        self.request_pilot_challenge_from_ip(req, None, now_secs)
+        self.request_pilot_challenge_from_ip(
+            work_email,
+            tenant_id_hex,
+            organization,
+            None,
+            now_secs,
+        )
     }
 
     /// Initiates out-of-band work-email verification for an automated 30-day Pilot license
     /// with optional per-IP rate limiting.
     pub fn request_pilot_challenge_from_ip(
         &self,
-        req: PilotChallengeRequest,
+        work_email: &str,
+        tenant_id_hex: &str,
+        organization: &str,
         client_ip: Option<&str>,
         now_secs: u64,
     ) -> Result<(String, u64), BillingError> {
-        let email = validate_email(&req.work_email, true)?;
-        let (_, tenant_id_hex) = parse_tenant_id_hex(&req.tenant_id_hex)?;
-        if req.organization.trim().is_empty() {
+        let email = validate_email(work_email, true)?;
+        let (_, tenant_id_hex) = parse_tenant_id_hex(tenant_id_hex)?;
+        if organization.trim().is_empty() {
             return Err(BillingError::InvalidRequest(
                 "organization name is required for Pilot trial issuance".to_owned(),
             ));

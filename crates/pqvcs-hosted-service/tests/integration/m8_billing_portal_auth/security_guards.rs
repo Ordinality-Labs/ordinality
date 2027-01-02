@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use pqvcs_hosted_service::billing::{
     compute_stripe_signature, BillingConfig, BillingError, BillingHttpServer, BillingService,
-    PilotChallengeRequest, PilotTrialRequest, PortalAuthRequest, PortalEmailSender, WebhookOutcome,
+    PilotTrialRequest, PortalAuthRequest, PortalEmailSender, WebhookOutcome,
 };
 use pqvcs_hosted_service::license::current_time_ms;
 use serde_json::{json, Value};
@@ -54,14 +54,7 @@ fn pilot_email_verification_rejects_missing_wrong_expired_and_max_attempt_codes(
 
     // 2. Request a valid Pilot verification challenge.
     let (msg, ttl) = svc
-        .request_pilot_challenge(
-            PilotChallengeRequest {
-                work_email: "sec@acme.example".to_owned(),
-                tenant_id_hex: TENANT_KNOWN.to_owned(),
-                organization: "Acme".to_owned(),
-            },
-            now_secs,
-        )
+        .request_pilot_challenge("sec@acme.example", TENANT_KNOWN, "Acme", now_secs)
         .expect("request pilot challenge");
     assert!(!msg.is_empty());
     assert_eq!(ttl, 600);
@@ -101,15 +94,8 @@ fn pilot_email_verification_rejects_missing_wrong_expired_and_max_attempt_codes(
 
     // 5. 5 failed attempts invalidate the challenge so even the valid code is rejected afterwards.
     let t2 = now_secs + 2000;
-    svc.request_pilot_challenge(
-        PilotChallengeRequest {
-            work_email: "sec@acme.example".to_owned(),
-            tenant_id_hex: TENANT_KNOWN.to_owned(),
-            organization: "Acme".to_owned(),
-        },
-        t2,
-    )
-    .expect("request second pilot challenge");
+    svc.request_pilot_challenge("sec@acme.example", TENANT_KNOWN, "Acme", t2)
+        .expect("request second pilot challenge");
     let valid_code = emails.take_messages()[0].1.clone();
     for i in 0..5 {
         let err = svc
@@ -142,15 +128,8 @@ fn pilot_email_verification_rejects_missing_wrong_expired_and_max_attempt_codes(
 
     // 6. Fresh challenge succeeds once, and plaintext code is never persisted to disk.
     let t3 = t2 + 1000;
-    svc.request_pilot_challenge(
-        PilotChallengeRequest {
-            work_email: "sec@acme.example".to_owned(),
-            tenant_id_hex: TENANT_KNOWN.to_owned(),
-            organization: "Acme".to_owned(),
-        },
-        t3,
-    )
-    .expect("request third pilot challenge");
+    svc.request_pilot_challenge("sec@acme.example", TENANT_KNOWN, "Acme", t3)
+        .expect("request third pilot challenge");
     let good_code = emails.take_messages()[0].1.clone();
     let issued = svc
         .issue_pilot_license(
