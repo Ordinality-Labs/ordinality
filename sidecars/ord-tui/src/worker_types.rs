@@ -8,8 +8,8 @@ use crate::model::{
     AbandonData, AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData,
     BranchListData, DescribeData, DiffData, EvologData, FileListData, LogData, OpLogData,
     OpRestoreData, OpShowData, ProofShowData, RebaseData, RedoOpData, RehearsePlanData,
-    ResolveApplyData, ResolveListData, ResolveShowData, RestoreData, SaveData, SquashData,
-    StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData, WorkspaceListData,
+    ResolveApplyData, ResolveListData, ResolveShowData, RestoreData, SaveData, ShowStatData,
+    SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData, WorkspaceListData,
 };
 use crate::model_diff::DiffTarget;
 use crate::model_ext::{
@@ -37,6 +37,7 @@ pub enum CancelSlot {
     Status,
     StatusPreview,
     Log,
+    LogShow,
     Diff,
     Files,
     Blame,
@@ -85,6 +86,9 @@ pub enum RequestKind {
     Log {
         revset: Option<String>,
         limit: usize,
+    },
+    LogShow {
+        revision: String,
     },
     Diff {
         target: DiffTarget,
@@ -397,6 +401,7 @@ impl RequestKind {
             Self::Status => CancelSlot::Status,
             Self::StatusPreview { .. } => CancelSlot::StatusPreview,
             Self::Log { .. } => CancelSlot::Log,
+            Self::LogShow { .. } => CancelSlot::LogShow,
             Self::Diff { .. } => CancelSlot::Diff,
             Self::Files => CancelSlot::Files,
             Self::Blame { .. } => CancelSlot::Blame,
@@ -522,6 +527,10 @@ pub enum WorkerPayload {
         result: Result<DiffData, ClientError>,
     },
     Log(Result<LogData, ClientError>),
+    LogShow {
+        revision: String,
+        result: Result<ShowStatData, ClientError>,
+    },
     Diff {
         label: String,
         result: Result<DiffData, ClientError>,
