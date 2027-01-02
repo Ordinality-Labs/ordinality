@@ -562,7 +562,12 @@ fn tlog_bundle_staging_parallel_matches_serial_order_and_contents() {
                     root_hash_hex: format!("{i:064x}"),
                     log_key_id: KeyId::from_slice(&[u8::try_from(i).unwrap(); 48]).unwrap(),
                 };
-                Ok((proof_json, verified))
+                let proof_value = parse_json(&proof_json).unwrap();
+                Ok(crate::tlog::SubmittedTlogProof::new(
+                    proof_json,
+                    proof_value,
+                    verified,
+                ))
             })
             .collect();
         (items, outcomes)
@@ -671,12 +676,19 @@ fn tlog_bundle_staging_errors_preserve_order_and_clean_prestaged_temps() {
             digest: "d4".to_owned(),
         })),
     ];
+    let raw_outcome = |json: &str, i: usize| {
+        Ok(crate::tlog::SubmittedTlogProof {
+            proof_json: json.to_owned(),
+            proof_value: crate::json::parse_json(json).ok(),
+            verified: dummy_verified(i),
+        })
+    };
     let outcomes = vec![
-        Ok((r#"{"log_index":0}"#.to_owned(), dummy_verified(0))),
-        Ok(("{invalid-json".to_owned(), dummy_verified(1))),
-        Ok((r#"{"log_index":2}"#.to_owned(), dummy_verified(2))),
+        raw_outcome(r#"{"log_index":0}"#, 0),
+        raw_outcome("{invalid-json", 1),
+        raw_outcome(r#"{"log_index":2}"#, 2),
         Err(ToolError::TlogVerification("mock tlog failure".to_owned())),
-        Ok((r#"{"log_index":4}"#.to_owned(), dummy_verified(4))),
+        raw_outcome(r#"{"log_index":4}"#, 4),
     ];
 
     let results = stage_tlog_bundles_with_workers(
