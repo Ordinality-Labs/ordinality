@@ -14,10 +14,52 @@ use super::super::{
     invalid_data, PackVersion, COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_ZSTD, COMP_RAW, ENTRY_HEADER_LEN,
     OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN,
 };
-use super::{BudgetPermit, EncodedEntry, EncodedPayload, PreparedEntry};
+use super::BudgetPermit;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::MAX_OBJECT_LEN;
+
+pub(crate) struct PreparedEntry {
+    pub(super) id: ObjectId,
+    pub(super) raw: PayloadBytes,
+    pub(super) uncompressed_len: u32,
+    pub(super) compressed: Option<Vec<u8>>,
+    pub(super) window_key: Option<WindowKey>,
+    pub(super) _permit: Option<BudgetPermit>,
+}
+
+impl PreparedEntry {
+    pub(crate) fn id(&self) -> &ObjectId {
+        &self.id
+    }
+
+    pub(crate) fn into_raw(self) -> PayloadBytes {
+        self.raw
+    }
+}
+
+pub(super) enum EncodedPayload {
+    Base {
+        comp: u8,
+        payload: PayloadBytes,
+        entry_crc: Option<u32>,
+    },
+    Delta {
+        base_seq: usize,
+        comp: u8,
+        raw_delta_len: usize,
+        body: Vec<u8>,
+        body_crc: Option<u32>,
+    },
+}
+
+pub(crate) struct EncodedEntry {
+    pub(super) seq: usize,
+    pub(super) id: ObjectId,
+    pub(super) uncompressed_len: u32,
+    pub(super) payload: EncodedPayload,
+    pub(super) _permit: Option<BudgetPermit>,
+}
 
 pub(super) fn compute_base_entry_crc(
     comp: u8,
@@ -88,15 +130,21 @@ pub(super) fn build_window_key(raw: &[u8], format: PackVersion) -> Option<Window
 
 pub(super) fn encode_base_only(
     seq: usize,
-    id: ObjectId,
-    raw: PayloadBytes,
-    uncompressed_len: u32,
-    compressed: Option<Vec<u8>>,
-    permit: Option<BudgetPermit>,
+    entry: PreparedEntry,
     format: PackVersion,
+    reclaim: Option<&mut Vec<Vec<u8>>>,
 ) -> EncodedEntry {
+    let PreparedEntry {
+        id,
+        raw,
+        uncompressed_len,
+        compressed,
+        _permit: permit,
+        ..
+    } = entry;
     let payload = match compressed {
         Some(c) if c.len() < raw.len() => {
+            raw.reclaim_if_requested(reclaim);
             let comp = format.base_codec();
             let entry_crc = compute_base_entry_crc(comp, uncompressed_len, &c);
             EncodedPayload::Base {
@@ -128,6 +176,7 @@ pub(super) fn encode_with_window(
     entry: PreparedEntry,
     seq: usize,
     format: PackVersion,
+    mut reclaim: Option<&mut Vec<Vec<u8>>>,
 ) -> EncodedEntry {
     let PreparedEntry {
         id,
@@ -146,9 +195,14 @@ pub(super) fn encode_with_window(
 
     let target_ref = u64::try_from(seq).unwrap_or(u64::MAX);
     let delta_choice = match (window_key.as_ref(), format.delta_codec()) {
-        (Some(key), Some(delta_codec)) => {
-            window.find_best_delta(key, &raw, target_ref, base_len, delta_codec)
-        }
+        (Some(key), Some(delta_codec)) => window.find_best_delta(
+            key,
+            &raw,
+            target_ref,
+            base_len,
+            delta_codec,
+            reclaim.as_deref_mut(),
+        ),
         _ => None,
     };
 
@@ -161,7 +215,9 @@ pub(super) fn encode_with_window(
         if delta_stored_len < base_len {
             let base_seq = usize::try_from(selected.base_ref).unwrap_or(usize::MAX);
             if let Some(key) = window_key {
-                window.insert(key, target_ref, selected.depth, raw);
+                window.insert(key, target_ref, selected.depth, raw, reclaim);
+            } else {
+                raw.reclaim_if_requested(reclaim);
             }
             let body_crc = Some(pqvcs_kernel::crc32c(&selected.body));
             return EncodedEntry {
@@ -182,7 +238,9 @@ pub(super) fn encode_with_window(
 
     let payload = if use_compressed {
         if let Some(key) = window_key {
-            window.insert(key, target_ref, 0, raw);
+            window.insert(key, target_ref, 0, raw, reclaim);
+        } else {
+            raw.reclaim_if_requested(reclaim);
         }
         let comp = format.base_codec();
         let compressed_buf = compressed.unwrap_or_default();
@@ -200,6 +258,7 @@ pub(super) fn encode_with_window(
             target_ref,
             0,
             PayloadBytes::Shared(Arc::clone(&shared)),
+            reclaim,
         );
         EncodedPayload::Base {
             comp: COMP_RAW,
