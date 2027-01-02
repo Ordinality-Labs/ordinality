@@ -456,13 +456,19 @@ class PartitionNextestArchiveTests(unittest.TestCase):
             self.assertIn("dropped files)", stdout_buf.getvalue())
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             hosted_shards = [
-                info
-                for info in manifest["shards"].values()
+                (shard_id, info)
+                for shard_id, info in manifest["shards"].items()
                 if "pqvcs-hosted-service" in info["packages"]
             ]
             self.assertEqual(len(hosted_shards), 1)
-            self.assertEqual(hosted_shards[0]["packaged_bins"], ["ord", "pqvcs-hosted-service"])
-            self.assertGreater(int(hosted_shards[0]["dropped_file_count"]), 0)
+            hosted_shard_id, hosted_info = hosted_shards[0]
+            expected_bins = (
+                ["ord", "pqvcs-hosted-service", "pqvcs-sign"]
+                if hosted_shard_id == "4"
+                else ["ord", "pqvcs-hosted-service"]
+            )
+            self.assertEqual(hosted_info["packaged_bins"], expected_bins)
+            self.assertGreater(int(hosted_info["dropped_file_count"]), 0)
 
     def test_metadata_path_to_archive_rel_normalizes_posix_windows_and_relative_target_dirs(self) -> None:
         self.assertEqual(
