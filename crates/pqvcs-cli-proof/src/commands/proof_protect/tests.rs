@@ -276,3 +276,101 @@ fn read_bounded_and_trust_anchors_reject_fifos_and_symlinks_without_blocking() {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn protect_resolves_packed_objects_from_object_roots() {
+    use pqvcs_kernel_store::FsStore;
+
+    let mut env = EnvGuard::new();
+    let dir = TempDir::new("protect-packed");
+    let keys_dir = dir.0.join("keys");
+    let repo_root = dir.0.join("repo");
+    fs::create_dir_all(&repo_root).unwrap();
+    env.set("ORD_KEY_DIR", keys_dir.as_os_str());
+
+    {
+        let repo = Repo::init(&repo_root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let mut idx = crate::commands::open_index_write(&repo).unwrap();
+        let key_store = KeyStore::file(keys_dir);
+        let device = crate::keys::device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
+        let empty = Tree::empty().encode().unwrap();
+        let tree = repo.store().put(&empty).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree,
+            description: Vec::new(),
+            time: 0,
+        };
+        let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+        let view = View::new(rev.clone(), Vec::new()).unwrap();
+        record(&repo, &mut idx, &device, op_type::INIT, &view, &[rev], None).unwrap();
+    }
+
+    let ctx = RunContext::resolve_from(&repo_root, &[], None).unwrap();
+    fs::write(repo_root.join("note.txt"), b"packed protect dependency\n").unwrap();
+    let v1_path = dir.0.join("source.ocp");
+    proof_create::create(
+        &ProofCreateArgs {
+            message: Some("packed v1 proof".to_owned()),
+            revision: None,
+            run: None,
+            warrant: None,
+            output: Some(v1_path.clone()),
+        },
+        &ctx,
+    )
+    .unwrap();
+
+    // Pack all repository objects and remove loose copies.
+    {
+        let repo = Repo::open(&repo_root, crate::repo::LockMode::Write).unwrap();
+        let loose_ids: Vec<_> = repo
+            .store()
+            .list_loose_objects()
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert!(!loose_ids.is_empty());
+        repo.store().pack_objects(&loose_ids).unwrap();
+        repo.store().remove_loose_objects(&loose_ids).unwrap();
+        assert!(repo.store().list_loose_objects().unwrap().is_empty());
+    }
+
+    // Store external witness evidence object only in a packfile.
+    let witness_store_root = dir.0.join("witness-store");
+    let witness_store = FsStore::new(&witness_store_root, HashAlgorithm::Sha384);
+    let witness_ext_obj = pqvcs_kernel::object::Blob {
+        content: b"packed-witness-external-object".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let witness_oid = witness_store.put(&witness_ext_obj).unwrap();
+    let witness_ext_id: [u8; 48] = witness_oid.digest().try_into().unwrap();
+    witness_store
+        .pack_objects(std::slice::from_ref(&witness_oid))
+        .unwrap();
+    witness_store
+        .remove_loose_objects(std::slice::from_ref(&witness_oid))
+        .unwrap();
+    assert!(witness_store.list_loose_objects().unwrap().is_empty());
+
+    let v1_bytes = fs::read(&v1_path).unwrap();
+    let descriptor_bytes =
+        encode_test_descriptor(&[(EvidenceKind::Roster, 0, witness_ext_id, &[])]);
+    let required = required_protect_objects(&v1_bytes, &descriptor_bytes);
+    assert!(required.contains(&witness_ext_id));
+
+    let roots = vec![
+        repo_root.join(".ord").join("objects"),
+        witness_store_root.join("objects"),
+    ];
+    let resolved = proof_verify::resolve_objects_from_roots(&roots, &required).unwrap();
+    assert_eq!(resolved.len(), required.len());
+    assert_eq!(
+        resolved.get(witness_ext_id.as_slice()).map(Vec::as_slice),
+        Some(witness_ext_obj.as_slice())
+    );
+}
