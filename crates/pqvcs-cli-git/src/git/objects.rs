@@ -195,6 +195,15 @@ impl CatFile {
         self.packs.as_mut().filter(|store| store.format() == format)
     }
 
+    /// Invalidates cached packfile indexes (and any fallback `cat-file --batch`
+    /// child) so packfiles and loose objects fetched after this reader started
+    /// are visible to subsequent in-process reads.
+    pub(crate) fn reload_packs(&mut self) {
+        self.packs = None;
+        self.packs_loaded = false;
+        self.batch = None;
+    }
+
     /// Checks whether `id` exists in a local packfile and returns its resolved
     /// object type without spawning `git cat-file`.
     ///

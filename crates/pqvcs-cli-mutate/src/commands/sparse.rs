@@ -441,15 +441,17 @@ fn sparse_with_prefix(
             run_git_sparse(&git, &cfg, &git_args)?;
             let updated_cfg = read_git_config(&git, &repo)?;
             let skipped_bytes = sparse_paths(&git, &updated_cfg)?;
-            let updated_matcher = SparseCheckoutMatcher::load(&git, &updated_cfg)?;
-            hydrate_in_cone_promisor_entries(
-                &repo,
-                &git,
-                &updated_cfg,
-                tree_id.as_ref(),
-                &skipped_bytes,
-                |dir| updated_matcher.may_match_dir(dir),
-            )?;
+            if updated_cfg.is_partial_clone() && tree_id.is_some() {
+                let updated_matcher = SparseCheckoutMatcher::load(&git, &updated_cfg)?;
+                hydrate_in_cone_promisor_entries(
+                    &repo,
+                    &git,
+                    &updated_cfg,
+                    tree_id.as_ref(),
+                    &skipped_bytes,
+                    |dir| updated_matcher.may_match_dir(dir),
+                )?;
+            }
             let (enabled, patterns, skipped) =
                 read_sparse_state(&git, &updated_cfg, Some(&skipped_bytes))?;
             let command = format!("{command_prefix} set");
@@ -482,15 +484,17 @@ fn sparse_with_prefix(
             run_git_sparse(&git, &cfg, &git_args)?;
             let updated_cfg = read_git_config(&git, &repo)?;
             let skipped_bytes = sparse_paths(&git, &updated_cfg)?;
-            let updated_matcher = SparseCheckoutMatcher::load(&git, &updated_cfg)?;
-            hydrate_in_cone_promisor_entries(
-                &repo,
-                &git,
-                &updated_cfg,
-                tree_id.as_ref(),
-                &skipped_bytes,
-                |dir| updated_matcher.may_match_dir(dir),
-            )?;
+            if updated_cfg.is_partial_clone() && tree_id.is_some() {
+                let updated_matcher = SparseCheckoutMatcher::load(&git, &updated_cfg)?;
+                hydrate_in_cone_promisor_entries(
+                    &repo,
+                    &git,
+                    &updated_cfg,
+                    tree_id.as_ref(),
+                    &skipped_bytes,
+                    |dir| updated_matcher.may_match_dir(dir),
+                )?;
+            }
             let (enabled, patterns, skipped) =
                 read_sparse_state(&git, &updated_cfg, Some(&skipped_bytes))?;
             let command = format!("{command_prefix} add");
@@ -513,15 +517,17 @@ fn sparse_with_prefix(
             )?;
             let updated_cfg = read_git_config(&git, &repo)?;
             let skipped_bytes = sparse_paths(&git, &updated_cfg)?;
-            let updated_matcher = SparseCheckoutMatcher::load(&git, &updated_cfg)?;
-            hydrate_in_cone_promisor_entries(
-                &repo,
-                &git,
-                &updated_cfg,
-                tree_id.as_ref(),
-                &skipped_bytes,
-                |dir| updated_matcher.may_match_dir(dir),
-            )?;
+            if updated_cfg.is_partial_clone() && tree_id.is_some() {
+                let updated_matcher = SparseCheckoutMatcher::load(&git, &updated_cfg)?;
+                hydrate_in_cone_promisor_entries(
+                    &repo,
+                    &git,
+                    &updated_cfg,
+                    tree_id.as_ref(),
+                    &skipped_bytes,
+                    |dir| updated_matcher.may_match_dir(dir),
+                )?;
+            }
             let (enabled, patterns, skipped) =
                 read_sparse_state(&git, &updated_cfg, Some(&skipped_bytes))?;
             let command = format!("{command_prefix} disable");
