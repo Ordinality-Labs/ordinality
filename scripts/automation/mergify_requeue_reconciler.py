@@ -2,13 +2,13 @@
 """Bounded GitHub Actions requeue reconciler for stranded clean Mergify PRs.
 
 Inspects open, non-draft pull requests targeting ``main`` that carry the
-``dequeued`` label (and not ``hold``), report ``mergeStateStatus == CLEAN``,
-pass all five required checks in ``EXPECTED_REQUIRED_CHECKS``, and have no
-failing ``full-ci`` checks. Prioritizes unproven stacked-batch / multi-PR-batch
-failures ahead of other clean dequeues, enforces a post-dequeue cooldown window
-and per-head-SHA / per-run retry caps, tracks attempts in one deduplicated
-status comment per PR, and triggers ``@mergifyio queue`` using a configured
-non-``github-actions[bot]`` token.
+``dequeued`` label (and not ``hold``), report ``mergeStateStatus`` in
+``CLEAN`` or ``UNSTABLE``, pass all five required checks in
+``EXPECTED_REQUIRED_CHECKS``, and have no failing ``full-ci`` checks.
+Prioritizes unproven stacked-batch failures ahead of other dequeues, enforces
+post-dequeue cooldown windows and per-head-SHA / per-run retry caps, tracks
+attempts in one deduplicated status comment per PR, and triggers
+``@mergifyio queue`` using a configured non-``github-actions[bot]`` token.
 """
 
 from __future__ import annotations
@@ -48,10 +48,12 @@ HOLD_LABEL = "hold"
 REQUEUE_COMMAND = "@mergifyio queue"
 DEFAULT_REQUEUE_TOKEN_ENV = "MERGIFY_REQUEUE_TOKEN"
 
+DEFAULT_UNPROVEN_COOLDOWN_MINUTES = 2
 DEFAULT_COOLDOWN_MINUTES = 10
 DEFAULT_MAX_REQUEUES_PER_RUN = 5
 DEFAULT_MAX_UNPROVEN_ATTEMPTS_PER_SHA = 3
 DEFAULT_MAX_OTHER_ATTEMPTS_PER_SHA = 2
+ALLOWED_MERGE_STATES: frozenset[str] = frozenset({"CLEAN", "UNSTABLE"})
 
 UNPROVEN_FAILURE_NOTICE = "Not proven to be this pull request's failure."
 
@@ -70,6 +72,7 @@ FAILURE_CONCLUSIONS: frozenset[str] = frozenset(
     {"failure", "timed_out", "action_required", "startup_failure", "stale"}
 )
 MERGIFY_LOGINS: frozenset[str] = frozenset({"mergify[bot]", "app/mergify", "mergify"})
+MARKER_AUTHOR_LOGINS: frozenset[str] = frozenset({"github-actions[bot]"})
 MERGIFY_BRANCH_PREFIX = "mergify/merge-queue/"
 FULL_CI_CHECK_NAMES: frozenset[str] = frozenset({
     "full-ci / check (linux)", "full-ci / check (windows)", "full-ci / check (macos apple silicon)",
@@ -86,51 +89,33 @@ class RequeueTokenAuthError(MergifyRequeueError):
 
 @dataclass(frozen=True)
 class MergifyStatusInfo:
-    state: str | None
-    left_at: datetime | None
-    left_at_raw: str | None
-    dequeue_reason_code: str | None
-    is_unproven_stacked_batch: bool
+    state: str | None; left_at: datetime | None; left_at_raw: str | None
+    dequeue_reason_code: str | None; is_unproven_stacked_batch: bool
     comment_id: int | None = None
 
 
 @dataclass(frozen=True)
 class RequeueTrackerState:
-    head_sha: str | None
-    attempts: int
-    exhausted: bool
+    head_sha: str | None; attempts: int; exhausted: bool
 
 
 @dataclass(frozen=True)
 class EligibleCandidate:
-    pr: dict[str, Any]
-    number: int
-    title: str
-    html_url: str
-    head_sha: str
-    mergify_status: MergifyStatusInfo
-    marker_comment: dict[str, Any] | None
-    tracker_state: RequeueTrackerState
-    max_attempts: int
+    pr: dict[str, Any]; number: int; title: str; html_url: str; head_sha: str
+    mergify_status: MergifyStatusInfo; marker_comment: dict[str, Any] | None
+    tracker_state: RequeueTrackerState; max_attempts: int; merge_state: str = "CLEAN"
 
 
 @dataclass(frozen=True)
 class PullRequestDecision:
-    number: int
-    title: str
-    action: str
-    reason: str
-    classification: str = "-"
-    html_url: str = ""
+    number: int; title: str; action: str; reason: str
+    classification: str = "-"; html_url: str = ""
 
 
 @dataclass
 class ReconcileResult:
-    repo: str
-    branch: str
-    dry_run: bool
-    cooldown_minutes: int
-    max_requeues_per_run: int
+    repo: str; branch: str; dry_run: bool; cooldown_minutes: int; max_requeues_per_run: int
+    unproven_cooldown_minutes: int = DEFAULT_UNPROVEN_COOLDOWN_MINUTES
     decisions: list[PullRequestDecision] = field(default_factory=list)
     requeued_prs: list[int] = field(default_factory=list)
     exhausted_prs: list[int] = field(default_factory=list)
@@ -248,15 +233,23 @@ def parse_iso_timestamp(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def is_mergify_pr(pr: dict[str, Any]) -> bool:
-    """Return True if a PR is authored by Mergify or uses a Mergify merge-queue branch."""
+def is_same_repo_pr(pr: dict[str, Any], *, repo: str | None = None) -> bool:
+    """Return True iff the PR head repository matches the target repository."""
+    base_repo = (pr.get("base") or {}).get("repo") if isinstance(pr.get("base"), dict) else None
+    expected = (repo or (base_repo.get("full_name") if isinstance(base_repo, dict) else "") or "").strip().lower()
+    head_repo = (pr.get("head") or {}).get("repo") if isinstance(pr.get("head"), dict) else None
+    head_full = str(head_repo.get("full_name") or "").strip().lower() if isinstance(head_repo, dict) else ""
+    return bool(expected and head_full) and head_full == expected
+
+
+def is_mergify_pr(pr: dict[str, Any], *, repo: str | None = None) -> bool:
+    """Return True if a PR is authored by Mergify or uses a same-repo Mergify merge-queue branch."""
     user = pr.get("user")
-    login = str(user.get("login") or "").strip().lower() if isinstance(user, dict) else ""
-    if login in MERGIFY_LOGINS:
+    if isinstance(user, dict) and str(user.get("login") or "").strip().lower() in MERGIFY_LOGINS:
         return True
     head = pr.get("head")
     head_ref = str(head.get("ref") or "").strip() if isinstance(head, dict) else ""
-    return head_ref.startswith(MERGIFY_BRANCH_PREFIX)
+    return head_ref.startswith(MERGIFY_BRANCH_PREFIX) and is_same_repo_pr(pr, repo=repo)
 
 
 def pr_label_names(pr: dict[str, Any]) -> set[str]:
@@ -412,8 +405,19 @@ def find_latest_mergify_status(comments: Sequence[dict[str, Any]]) -> MergifySta
     return candidates[0][1]
 
 
-def find_marker_comment(comments: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
-    matched = [c for c in comments if isinstance(c.get("body"), str) and COMMENT_MARKER in c["body"]]
+def find_marker_comment(
+    comments: Sequence[dict[str, Any]], *, trusted_logins: frozenset[str] = MARKER_AUTHOR_LOGINS
+) -> dict[str, Any] | None:
+    allowed = {login.strip().lower() for login in trusted_logins if login.strip()}
+    matched: list[dict[str, Any]] = []
+    for comment in comments:
+        if not isinstance(comment.get("body"), str) or COMMENT_MARKER not in comment["body"]:
+            continue
+        user = comment.get("user")
+        login = str(user.get("login") or "").strip().lower() if isinstance(user, dict) else ""
+        if not login or login not in allowed:
+            continue
+        matched.append(comment)
     if not matched:
         return None
     matched.sort(key=lambda c: int(c.get("id") or 0), reverse=True)
@@ -442,33 +446,30 @@ def attempts_for_head_sha(state: RequeueTrackerState, head_sha: str) -> tuple[in
 
 def format_status_comment(
     *, head_sha: str, attempts: int, max_attempts: int, status: MergifyStatusInfo,
-    exhausted: bool, run_url: str | None = None, now_utc: datetime | None = None,
+    exhausted: bool, merge_state: str = "CLEAN", run_url: str | None = None,
+    now_utc: datetime | None = None,
 ) -> str:
     timestamp = (now_utc or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M UTC")
     short_sha = head_sha[:7]
     classification = "unproven stacked-batch failure" if status.is_unproven_stacked_batch else "clean dequeue"
     reason_code = status.dequeue_reason_code or "UNKNOWN"
     lines = [
-        COMMENT_MARKER,
-        f"<!-- mergify-requeue-sha: {head_sha} -->",
+        COMMENT_MARKER, f"<!-- mergify-requeue-sha: {head_sha} -->",
         f"<!-- mergify-requeue-attempts: {attempts} -->",
     ]
     if exhausted:
         lines.extend([
-            EXHAUSTED_MARKER,
-            "### Automated Mergify requeue paused (retry cap reached)",
-            "",
+            EXHAUSTED_MARKER, "### Automated Mergify requeue paused (retry cap reached)", "",
             f"Automatic requeue attempts for commit `{short_sha}` reached the cap (`{attempts}/{max_attempts}` for {classification}; latest Mergify dequeue reason `{reason_code}`) as of {timestamp}.",
             "",
             "No further automatic requeues will be posted for this commit. Push a new commit to reset the retry counter, or comment `@mergifyio queue` manually to retry.",
         ])
     else:
         lines.extend([
-            "### Automated Mergify requeue requested",
-            "",
+            "### Automated Mergify requeue requested", "",
             f"Requested `@mergifyio queue` at {timestamp} for commit `{short_sha}` (attempt `{attempts}/{max_attempts}` for {classification}; latest Mergify dequeue reason `{reason_code}`).",
             "",
-            f"This PR is `CLEAN`, passes all five required checks with no failing `full-ci` checks, and has passed the post-dequeue cooldown window. Add `{HOLD_LABEL}` or convert to draft to pause automatic requeues.",
+            f"This PR is `{merge_state}`, passes all five required checks with no failing `full-ci` checks, and has passed the post-dequeue cooldown window. Add `{HOLD_LABEL}` or convert to draft to pause automatic requeues.",
         ])
     if run_url:
         lines.extend(["", f"_Reconciler run: {run_url}_"])
@@ -493,18 +494,18 @@ def _classification_label(status: MergifyStatusInfo) -> str:
 def reconcile_mergify_requeues(
     client: GitHubClient, *, branch: str = DEFAULT_BRANCH,
     cooldown_minutes: int = DEFAULT_COOLDOWN_MINUTES,
+    unproven_cooldown_minutes: int = DEFAULT_UNPROVEN_COOLDOWN_MINUTES,
     max_requeues_per_run: int = DEFAULT_MAX_REQUEUES_PER_RUN,
     max_unproven_attempts_per_sha: int = DEFAULT_MAX_UNPROVEN_ATTEMPTS_PER_SHA,
     max_other_attempts_per_sha: int = DEFAULT_MAX_OTHER_ATTEMPTS_PER_SHA,
     max_attempts_override: int | None = None, dry_run: bool = False,
     run_url: str | None = None, now_utc: datetime | None = None,
 ) -> ReconcileResult:
-    """Inspect stranded clean dequeued PRs and trigger bounded Mergify requeues."""
+    """Inspect stranded eligible dequeued PRs and trigger bounded Mergify requeues."""
     current_time = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    cooldown_delta = timedelta(minutes=cooldown_minutes)
     result = ReconcileResult(
-        repo=client.repo, branch=branch, dry_run=dry_run,
-        cooldown_minutes=cooldown_minutes, max_requeues_per_run=max_requeues_per_run,
+        repo=client.repo, branch=branch, dry_run=dry_run, cooldown_minutes=cooldown_minutes,
+        max_requeues_per_run=max_requeues_per_run, unproven_cooldown_minutes=unproven_cooldown_minutes,
     )
 
     def _record(pr: dict[str, Any], action: str, reason: str, *, classification: str = "-") -> None:
@@ -519,55 +520,52 @@ def reconcile_mergify_requeues(
     for pr in client.list_open_prs(base=branch):
         pr_number = int(pr["number"])
         if pr.get("draft"):
-            _record(pr, "skipped", "draft PR")
-            continue
-        if is_mergify_pr(pr):
-            _record(pr, "skipped", "Mergify batch PR")
-            continue
+            _record(pr, "skipped", "draft PR"); continue
+        if not is_same_repo_pr(pr, repo=client.repo):
+            _record(pr, "skipped", "cross-repository fork PR"); continue
+        if is_mergify_pr(pr, repo=client.repo):
+            _record(pr, "skipped", "Mergify batch PR"); continue
         if has_label(pr, HOLD_LABEL):
-            _record(pr, "skipped", f"carries {HOLD_LABEL} label")
-            continue
+            _record(pr, "skipped", f"carries {HOLD_LABEL} label"); continue
         if not has_label(pr, DEQUEUED_LABEL):
             continue
 
         head = pr.get("head")
         head_sha = str(head.get("sha") or "") if isinstance(head, dict) else ""
         if not head_sha:
-            _record(pr, "skipped", "missing head commit SHA")
-            continue
+            _record(pr, "skipped", "missing head commit SHA"); continue
 
         merge_state = extract_merge_state_status(pr)
         if merge_state is None:
             merge_state = extract_merge_state_status(client.get_pull_request(pr_number))
-        if merge_state != "CLEAN":
-            _record(pr, "skipped", f"mergeStateStatus is {merge_state or 'UNKNOWN'} (requires CLEAN)")
-            continue
+        if merge_state not in ALLOWED_MERGE_STATES:
+            _record(pr, "skipped", f"mergeStateStatus is {merge_state or 'UNKNOWN'} (requires CLEAN or UNSTABLE)"); continue
 
         checks_ok, checks_reason = pr_passes_required_checks(client.list_check_runs_for_ref(head_sha))
         if not checks_ok:
-            _record(pr, "skipped", checks_reason)
-            continue
+            _record(pr, "skipped", checks_reason); continue
 
         comments = client.list_issue_comments(pr_number)
         mergify_status = find_latest_mergify_status(comments)
         if mergify_status is None:
-            _record(pr, "skipped", "no Mergify status comment payload found")
-            continue
+            _record(pr, "skipped", "no Mergify status comment payload found"); continue
         if mergify_status.state != "dequeued":
-            _record(pr, "skipped", f"latest Mergify state is {mergify_status.state or 'unknown'} (not dequeued)")
-            continue
+            _record(pr, "skipped", f"latest Mergify state is {mergify_status.state or 'unknown'} (not dequeued)"); continue
         if mergify_status.left_at is None:
-            _record(pr, "skipped", "missing or invalid Mergify left_at timestamp")
-            continue
+            _record(pr, "skipped", "missing or invalid Mergify left_at timestamp"); continue
 
         classification = _classification_label(mergify_status)
+        effective_cooldown = (
+            unproven_cooldown_minutes if mergify_status.is_unproven_stacked_batch else cooldown_minutes
+        )
+        cooldown_delta = timedelta(minutes=effective_cooldown)
         elapsed = current_time - mergify_status.left_at
         if elapsed < cooldown_delta:
             remaining_sec = max(1, int((cooldown_delta - elapsed).total_seconds()))
             _record(
                 pr, "cooldown",
                 f"left queue {int(max(0, elapsed.total_seconds()))}s ago; "
-                f"{remaining_sec}s remaining in {cooldown_minutes}m cooldown",
+                f"{remaining_sec}s remaining in {effective_cooldown}m cooldown",
                 classification=classification,
             )
             continue
@@ -577,11 +575,7 @@ def reconcile_mergify_requeues(
         if max_attempts_override is not None:
             max_attempts = max_attempts_override
         else:
-            max_attempts = (
-                max_unproven_attempts_per_sha
-                if mergify_status.is_unproven_stacked_batch
-                else max_other_attempts_per_sha
-            )
+            max_attempts = max_unproven_attempts_per_sha if mergify_status.is_unproven_stacked_batch else max_other_attempts_per_sha
 
         attempts, already_exhausted = attempts_for_head_sha(tracker_state, head_sha)
         if attempts >= max_attempts:
@@ -594,11 +588,7 @@ def reconcile_mergify_requeues(
                     ),
                 )
             result.exhausted_prs.append(pr_number)
-            _record(
-                pr, "cap_exhausted",
-                f"per-SHA retry cap reached ({attempts}/{max_attempts} on {head_sha[:7]})",
-                classification=classification,
-            )
+            _record(pr, "cap_exhausted", f"per-SHA retry cap reached ({attempts}/{max_attempts} on {head_sha[:7]})", classification=classification)
             continue
 
         eligible.append(
@@ -607,6 +597,7 @@ def reconcile_mergify_requeues(
                 html_url=str(pr.get("html_url") or ""), head_sha=head_sha,
                 mergify_status=mergify_status, marker_comment=marker_comment,
                 tracker_state=tracker_state, max_attempts=max_attempts,
+                merge_state=merge_state,
             )
         )
 
@@ -622,11 +613,7 @@ def reconcile_mergify_requeues(
     for candidate in eligible:
         classification = _classification_label(candidate.mergify_status)
         if requeued_count >= max_requeues_per_run:
-            _record(
-                candidate.pr, "run_cap_reached",
-                f"per-run cap reached ({max_requeues_per_run} requeues/run)",
-                classification=classification,
-            )
+            _record(candidate.pr, "run_cap_reached", f"per-run cap reached ({max_requeues_per_run} requeues/run)", classification=classification)
             continue
 
         prev_attempts, _ = attempts_for_head_sha(candidate.tracker_state, candidate.head_sha)
@@ -638,7 +625,8 @@ def reconcile_mergify_requeues(
                 format_status_comment(
                     head_sha=candidate.head_sha, attempts=next_attempts,
                     max_attempts=candidate.max_attempts, status=candidate.mergify_status,
-                    exhausted=False, run_url=run_url, now_utc=current_time,
+                    exhausted=False, merge_state=candidate.merge_state,
+                    run_url=run_url, now_utc=current_time,
                 ),
             )
 
@@ -658,16 +646,12 @@ def format_step_summary(result: ReconcileResult) -> str:
     """Render a concise Markdown summary for ``GITHUB_STEP_SUMMARY`` and CLI output."""
     mode = "DRY RUN (no comments or requeues posted)" if result.dry_run else "LIVE"
     lines = [
-        "## Mergify Requeue Reconciler Summary",
-        "",
-        f"- **Repository:** `{result.repo}`",
-        f"- **Target branch:** `{result.branch}`",
+        "## Mergify Requeue Reconciler Summary", "",
+        f"- **Repository:** `{result.repo}`", f"- **Target branch:** `{result.branch}`",
         f"- **Mode:** {mode}",
-        f"- **Cooldown:** {result.cooldown_minutes}m | **Per-run cap:** {result.max_requeues_per_run}",
+        f"- **Cooldown:** {result.unproven_cooldown_minutes}m unproven / {result.cooldown_minutes}m other | **Per-run cap:** {result.max_requeues_per_run}",
         f"- **Requeued PRs:** {len(result.requeued_prs)} | **Cap-exhausted PRs:** {len(result.exhausted_prs)}",
-        "",
-        "### Pull Request Decisions",
-        "",
+        "", "### Pull Request Decisions", "",
     ]
     if not result.decisions:
         lines.append("_No stranded clean dequeued pull requests found._")
@@ -716,11 +700,12 @@ def write_step_summary(path: str | Path | None, summary: str) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Requeue stranded CLEAN Mergify pull requests with bounded retries."
+        description="Requeue stranded CLEAN/UNSTABLE Mergify pull requests with bounded retries."
     )
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY") or DEFAULT_REPO)
     parser.add_argument("--branch", default=DEFAULT_BRANCH)
     parser.add_argument("--cooldown-minutes", type=int, default=DEFAULT_COOLDOWN_MINUTES)
+    parser.add_argument("--unproven-cooldown-minutes", type=int, default=DEFAULT_UNPROVEN_COOLDOWN_MINUTES)
     parser.add_argument("--max-requeues-per-run", type=int, default=DEFAULT_MAX_REQUEUES_PER_RUN)
     parser.add_argument("--max-unproven-attempts-per-sha", type=int, default=DEFAULT_MAX_UNPROVEN_ATTEMPTS_PER_SHA)
     parser.add_argument("--max-other-attempts-per-sha", type=int, default=DEFAULT_MAX_OTHER_ATTEMPTS_PER_SHA)
@@ -737,7 +722,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if (args.cooldown_minutes < 0 or args.max_requeues_per_run < 0
+    if (args.cooldown_minutes < 0 or args.unproven_cooldown_minutes < 0 or args.max_requeues_per_run < 0
             or args.max_unproven_attempts_per_sha <= 0 or args.max_other_attempts_per_sha <= 0
             or (args.max_attempts_per_sha is not None and args.max_attempts_per_sha <= 0)):
         print("Error: invalid cap or cooldown arguments", file=sys.stderr)
@@ -746,6 +731,11 @@ def main(argv: list[str] | None = None) -> int:
     if not args.dry_run and args.skip_if_unconfigured and not os.environ.get(args.requeue_token_env, "").strip():
         summary = format_unconfigured_summary(repo=args.repo, token_env=args.requeue_token_env)
         write_step_summary(args.step_summary, summary)
+        sys.stdout.write(
+            f"::warning title=Mergify requeue unconfigured::Live requeue skipped for {args.repo} "
+            f"because {args.requeue_token_env} is not set or empty. Configure "
+            "MERGIFY_REQUEUE_APP_ID + MERGIFY_REQUEUE_APP_PRIVATE_KEY or MERGIFY_REQUEUE_TOKEN.\n"
+        )
         sys.stdout.write(summary)
         return 0
 
@@ -771,6 +761,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         result = reconcile_mergify_requeues(
             client, branch=args.branch, cooldown_minutes=args.cooldown_minutes,
+            unproven_cooldown_minutes=args.unproven_cooldown_minutes,
             max_requeues_per_run=args.max_requeues_per_run,
             max_unproven_attempts_per_sha=args.max_unproven_attempts_per_sha,
             max_other_attempts_per_sha=args.max_other_attempts_per_sha,

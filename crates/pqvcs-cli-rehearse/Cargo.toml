@@ -32,6 +32,10 @@ mldsa-context = [
     "pqvcs-proof-verifier/mldsa-context",
 ]
 fault-injection = ["pqvcs-cli-engine/fault-injection", "pqvcs-cli-wc/fault-injection", "pqvcs-cli-git/fault-injection"]
+# Opt-in native HTTPS (`rustls` + `aws-lc-rs`) transport for forge REST/GraphQL
+# adapters. Off by default so offline `ord` builds stay strictly zero-TLS and
+# fall back to external forge CLIs (`gh`, `glab`, `tea`, `az`).
+forge-https = ["dep:rustls"]
 
 [dependencies]
 pqvcs-cli-engine = { path = "../pqvcs-cli-engine", default-features = false }
@@ -45,7 +49,7 @@ pqvcs-proof-verifier = { path = "../pqvcs-proof-verifier", default-features = fa
 pqvcs-wire-proofs.workspace = true
 clap.workspace = true
 hex.workspace = true
-rustls.workspace = true
+rustls = { workspace = true, optional = true }
 
 [dev-dependencies]
 pqvcs-kernel-test-support.workspace = true

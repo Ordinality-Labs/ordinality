@@ -921,7 +921,7 @@ exit 1
             "windows-latest", "windows-11-arm", "env: [a, b]", "C:\\repro-a\\tree", "D:\\repro-b\\src",
             "scripts/repro-record.ps1", "-Target $env:TARGET", "-Profile release-dist", "-Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport'",
             "ord.exe version --json", "ord.exe hosted --help", "pqvcs-sign.exe --version --json",
-            "scripts/check-pe-imports.py", "--forbid-eager shell32.dll", "--forbid-eager ws2_32.dll", "--require-delayload ws2_32.dll",
+            "scripts/check-pe-imports.py", "--forbid-eager shell32.dll", "--forbid-eager userenv.dll", "--forbid-eager ws2_32.dll", "--require-delayload ws2_32.dll",
             "name: record-${{ matrix.target }}-${{ matrix.env }}", "name: release-binaries-${{ matrix.target }}", "name: release-assets-${{ matrix.target }}",
             "name: release-extra-${{ matrix.target }}", "ord-tui-$($env:TAG)-$($env:TARGET).zip",
             "ord-mcp-$($env:TAG)-$($env:TARGET).zip",
