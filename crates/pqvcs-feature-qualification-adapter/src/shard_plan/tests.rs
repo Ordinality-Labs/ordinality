@@ -65,11 +65,11 @@ fn build_shard_plan_folds_production_refusals_into_shard_1() {
     write_fixture_test_list(&list_path, &all_tests);
 
     let without_refusals =
-        build_shard_plan_json(&list_path, 4, None, guard.path(), false, false).unwrap();
+        build_shard_plan_json(&list_path, None, 4, None, guard.path(), false, false).unwrap();
     let with_refusals =
-        build_shard_plan_json(&list_path, 4, None, guard.path(), false, true).unwrap();
+        build_shard_plan_json(&list_path, None, 4, None, guard.path(), false, true).unwrap();
     let with_refusals_and_e5 =
-        build_shard_plan_json(&list_path, 4, None, guard.path(), true, true).unwrap();
+        build_shard_plan_json(&list_path, None, 4, None, guard.path(), true, true).unwrap();
 
     let expected_refusal_bins: BTreeSet<String> = PRODUCTION_REFUSAL_TESTS
         .iter()
@@ -123,4 +123,61 @@ fn build_shard_plan_folds_production_refusals_into_shard_1() {
     let extra = with_refusals_and_e5["extra_archives"].as_object().unwrap();
     assert!(!extra.contains_key("production-refusals"));
     assert!(extra.contains_key("e5"));
+}
+
+#[test]
+fn build_shard_plan_resolves_e5_binaries_from_binaries_metadata() {
+    let guard = crate::TempDirGuard::create("shard-plan-e5-meta").unwrap();
+    let list_path = guard.path().join("scoped-test-list.json");
+    let meta_path = guard.path().join("binaries-metadata.json");
+
+    write_fixture_test_list(
+        &list_path,
+        &["pqvcs-server-admission::pqvcs_server_admission$alpha::one"],
+    );
+    let meta_payload = json!({
+        "rust-binaries": {
+            "pqvcs-server-admission::pqvcs_server_admission": { "binary-path": "target/debug/deps/a" },
+            "pqvcs-server-governance::pqvcs_server_governance": { "binary-path": "target/debug/deps/g" },
+            "pqvcs-server-qualification::pqvcs_server_qualification": { "binary-path": "target/debug/deps/q" },
+            "pqvcs-bench::pqvcs_bench": { "binary-path": "target/debug/deps/b" }
+        }
+    });
+    fs::write(&meta_path, serde_json::to_vec(&meta_payload).unwrap()).unwrap();
+
+    let plan = build_shard_plan_json(
+        &list_path,
+        Some(&meta_path),
+        1,
+        None,
+        guard.path(),
+        true,
+        false,
+    )
+    .unwrap();
+
+    // Scoped shard 1 only includes the scoped test list crate, not extra E5 crates.
+    assert_eq!(
+        plan["shards"]["1"]["packages"],
+        json!(["pqvcs-server-admission"])
+    );
+    // E5 extra archive resolves all E5_PACKAGES test binaries from binaries-metadata.json.
+    let e5 = &plan["extra_archives"]["e5"];
+    assert_eq!(
+        e5["binary_ids"],
+        json!([
+            "pqvcs-server-admission::pqvcs_server_admission",
+            "pqvcs-server-governance::pqvcs_server_governance",
+            "pqvcs-server-qualification::pqvcs_server_qualification"
+        ])
+    );
+    assert_eq!(
+        e5["packages"],
+        json!([
+            "pqvcs-server-admission",
+            "pqvcs-server-governance",
+            "pqvcs-server-qualification"
+        ])
+    );
+    assert_eq!(e5["extra_bins"], json!(["ord"]));
 }

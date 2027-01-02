@@ -254,7 +254,16 @@ def _prepare_slices(
         required_bins: set[str] = set(sl.extra_bins)
         for pkg in sl.packages:
             required_bins.update(crate_bin_deps.get(pkg, ()))
-        missing_non_test = sorted(b for b in required_bins if b not in non_test_paths)
+        extra_bin_paths: dict[str, list[str]] = {}
+        if is_target_dir:
+            for b in sl.extra_bins:
+                if b not in non_test_paths:
+                    for rel in (f"target/debug/{b}", f"target/debug/{b}.exe"):
+                        if _resolve_source_path(source_root, rel, is_target_dir=True).is_file():
+                            extra_bin_paths.setdefault(b, []).append(rel)
+        missing_non_test = sorted(
+            b for b in required_bins if b not in non_test_paths and b not in extra_bin_paths
+        )
         if missing_non_test:
             raise PartitionArchiveError(
                 f"{sl.section}[{sl.entry_id}] requires allowlisted binaries absent from archive: "
@@ -269,7 +278,7 @@ def _prepare_slices(
                 )
             kept_paths.add(rel)
         for bin_name in required_bins:
-            for rel in non_test_paths[bin_name]:
+            for rel in non_test_paths.get(bin_name) or extra_bin_paths.get(bin_name, ()):
                 if not _resolve_source_path(source_root, rel, is_target_dir=is_target_dir).is_file():
                     raise PartitionArchiveError(
                         f"{sl.section}[{sl.entry_id}] required binary `{bin_name}` missing on disk at {rel}"
