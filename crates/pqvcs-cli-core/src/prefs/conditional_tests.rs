@@ -394,6 +394,11 @@ fn from_layers_with_context_canonicalizes_target_at_most_once() {
     fs::create_dir_all(&other_a).unwrap();
     fs::create_dir_all(&other_b).unwrap();
 
+    let escape_when_path = |path: &std::path::Path| {
+        path.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    };
     let input = format!(
         concat!(
             "[when.path \"{}\"]\n",
@@ -411,10 +416,10 @@ fn from_layers_with_context_canonicalizes_target_at_most_once() {
             "[when.path \"{}\"]\n",
             "user.name = OtherB\n",
         ),
-        work.display(),
-        other_a.display(),
-        sub.display(),
-        other_b.display(),
+        escape_when_path(&work),
+        escape_when_path(&other_a),
+        escape_when_path(&sub),
+        escape_when_path(&other_b),
     );
     let global = Preferences::parse(input.as_bytes()).unwrap();
     let remotes = vec!["git@github.com:acme/svc.git".to_owned()];
