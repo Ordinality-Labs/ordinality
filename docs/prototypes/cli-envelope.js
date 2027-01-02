@@ -134,29 +134,13 @@
     EVIDENCE_CATEGORIES.forEach(function (c) { evStatuses[c] = 'present_unverified'; });
     return {
       diagnostic_only: true, schema: 'pqvcs/change-proof/v1',
-      ids: {
-        bundle_id: idsSrc.bundle_id || src.bundle_id || null,
-        proof_digest: idsSrc.proof_digest || src.proof_digest || 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
-        repository_id: idsSrc.repository_id || src.repository_id || '9a40f1c8e2b74d3a1c92f8015a3b6e2d',
-        change_id: idsSrc.change_id || src.change_id || null,
-        proposal_digest: idsSrc.proposal_digest || src.proposal_digest || null,
-        warrant_id: idsSrc.warrant_id !== undefined ? idsSrc.warrant_id : (src.warrant_id || null)
-      },
-      evidence_statuses: evStatuses,
-      producer_status_claim: src.producer_status_claim || 'accepted',
+      ids: { bundle_id: idsSrc.bundle_id || src.bundle_id || null, proof_digest: idsSrc.proof_digest || src.proof_digest || 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90', repository_id: idsSrc.repository_id || src.repository_id || '9a40f1c8e2b74d3a1c92f8015a3b6e2d', change_id: idsSrc.change_id || src.change_id || null, proposal_digest: idsSrc.proposal_digest || src.proposal_digest || null, warrant_id: idsSrc.warrant_id !== undefined ? idsSrc.warrant_id : (src.warrant_id || null) },
+      evidence_statuses: evStatuses, producer_status_claim: src.producer_status_claim || 'accepted',
       warrant_scope: { present: src.warrant_present !== undefined ? Boolean(src.warrant_present) : true, paths: paths },
-      publication: {
-        kind: pubSrc.kind || 'git_colocated', target_ref: pubSrc.target_ref || 'refs/heads/main',
-        before_git_head: pubSrc.before_git_head || null, after_git_commit: pubSrc.after_git_commit || null,
-        git_tree: pubSrc.git_tree || null, ordinal_head: pubSrc.ordinal_head || null,
-        mapping_record: pubSrc.mapping_record || null, receipt: pubSrc.receipt || null,
-        reread: pubSrc.reread !== undefined ? Boolean(pubSrc.reread) : true,
-        producer_status: pubSrc.producer_status || 'published'
-      },
+      publication: { kind: pubSrc.kind || 'git_colocated', target_ref: pubSrc.target_ref || 'refs/heads/main', before_git_head: pubSrc.before_git_head || null, after_git_commit: pubSrc.after_git_commit || null, git_tree: pubSrc.git_tree || null, ordinal_head: pubSrc.ordinal_head || null, mapping_record: pubSrc.mapping_record || null, receipt: pubSrc.receipt || null, reread: pubSrc.reread !== undefined ? Boolean(pubSrc.reread) : true, producer_status: pubSrc.producer_status || 'published' },
       first_refusal: src.first_refusal || null
     };
   }
-
   function buildProofShow(input, options) { return cliEnvelope('proof show', buildProofShowData(input), options); }
 
   var PROOF_VERIFY_CONTRACT = 'pqvcs/read-only-verifier-contract/v1';
@@ -247,66 +231,40 @@
   }
 
   function buildProofCreateData(input) {
-    var src = input || {};
-    var proofPath = src.proof_path || '.ord/proofs/pcc_local_01.ocp';
+    var src = input || {}, proofPath = src.proof_path || '.ord/proofs/pcc_local_01.ocp';
     return {
-      accepted: src.accepted !== undefined ? Boolean(src.accepted) : true,
-      code: src.code || 'OK',
+      accepted: src.accepted !== undefined ? Boolean(src.accepted) : true, code: src.code || 'OK',
       warrant_id: src.warrant_id !== undefined ? src.warrant_id : 'acw_4092_8f2a',
       warrant_path: src.warrant_path !== undefined ? src.warrant_path : '.ord/proofs/warrants/acw_4092_8f2a.acw',
-      proof_path: proofPath,
-      proof_digest: src.proof_digest || 'sha384:7a91c4e0b82d33e2801f55a91d2c7e04',
+      proof_path: proofPath, proof_digest: src.proof_digest || 'sha384:7a91c4e0b82d33e2801f55a91d2c7e04',
       capsule_digest: src.capsule_digest || 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
       durable_receipt: src.durable_receipt || { operation_id: src.operation_id || 'op_91f4c2', position: typeof src.position === 'number' ? src.position : 14 },
       git_mapping: src.git_mapping || { present: true, branch: src.branch || 'main' },
       evidence: buildProofEvidence(src.evidence, EVIDENCE_CATEGORIES.map(function () { return 'verified'; }))
     };
   }
-
   function buildProofCreate(input, options) { return cliEnvelope('proof create', buildProofCreateData(input), options); }
 
   function computeRehearseTotals(candidates, pairs) {
-    var cleanDisjoint = 0;
-    var cleanOverlap = 0;
-    var conflict = 0;
-    var error = 0;
+    var cd = 0, co = 0, cf = 0, er = 0;
     (pairs || []).forEach(function (pair) {
-      if (pair.class === 'clean-disjoint' || pair.class === 'clean_disjoint') cleanDisjoint += 1;
-      else if (pair.class === 'clean-overlap' || pair.class === 'clean_overlap') cleanOverlap += 1;
-      else if (pair.class === 'conflict') conflict += 1;
-      else if (pair.class === 'error') error += 1;
+      if (pair.class === 'clean-disjoint' || pair.class === 'clean_disjoint') cd += 1;
+      else if (pair.class === 'clean-overlap' || pair.class === 'clean_overlap') co += 1;
+      else if (pair.class === 'conflict') cf += 1;
+      else if (pair.class === 'error') er += 1;
     });
-    return {
-      candidates: (candidates || []).length,
-      pairs: (pairs || []).length,
-      clean_disjoint: cleanDisjoint,
-      clean_overlap: cleanOverlap,
-      conflict: conflict,
-      error: error
-    };
+    return { candidates: (candidates || []).length, pairs: (pairs || []).length, clean_disjoint: cd, clean_overlap: co, conflict: cf, error: er };
   }
 
   function buildRehearsePairsData(input) {
-    var src = input || {};
-    var baseSrc = src.base || {};
-    var candidates = Array.isArray(src.candidates) ? src.candidates : [];
-    var pairs = Array.isArray(src.pairs) ? src.pairs : [];
-    var capBytes = typeof src.overlay_cap_bytes === 'number'
-      ? src.overlay_cap_bytes
-      : Math.round((Number(src.overlay_cap_mib) || 64) * MIB_BYTES);
+    var src = input || {}, baseSrc = src.base || {}, candidates = arrVal(src.candidates), pairs = arrVal(src.pairs);
+    var capBytes = typeof src.overlay_cap_bytes === 'number' ? src.overlay_cap_bytes : Math.round((Number(src.overlay_cap_mib) || 64) * MIB_BYTES);
     return {
-      schema: 'pqvcs/rehearsal/v1',
-      stage: 'pairs',
-      base: {
-        head: String(baseSrc.head || 'sha384:0123456789abcdef'),
-        tree: String(baseSrc.tree || 'sha384:fedcba9876543210')
-      },
+      schema: 'pqvcs/rehearsal/v1', stage: 'pairs',
+      base: { head: String(baseSrc.head || 'sha384:0123456789abcdef'), tree: String(baseSrc.tree || 'sha384:fedcba9876543210') },
       complete: src.complete !== undefined ? Boolean(src.complete) : true,
       incomplete_reason: src.incomplete_reason !== undefined ? src.incomplete_reason : null,
-      overlay_cap_bytes: capBytes,
-      candidates: candidates,
-      pairs: pairs,
-      totals: src.totals || computeRehearseTotals(candidates, pairs)
+      overlay_cap_bytes: capBytes, candidates: candidates, pairs: pairs, totals: src.totals || computeRehearseTotals(candidates, pairs)
     };
   }
 
@@ -352,8 +310,13 @@
   function buildDoctor(input, options) { return cliEnvelope('doctor', buildDoctorData(input), options); }
 
   function buildVerifyData(input) {
-    var src = input || {};
-    return { operations: Number(src.operations) || 0, signers: Array.isArray(src.signers) ? src.signers : [] };
+    var src = input || {}, opLog = src.operation_log && typeof src.operation_log === 'object' ? src.operation_log : {};
+    return {
+      operations: Number(src.operations) || 0, signers: Array.isArray(src.signers) ? src.signers : [],
+      objects: Number(src.objects) || 0, unknown_kind_objects: Number(src.unknown_kind_objects) || 0,
+      warnings: strArr(src.warnings),
+      operation_log: { unrecovered_tail_bytes: Number(opLog.unrecovered_tail_bytes) || 0, unrecovered_tail_offset: Number(opLog.unrecovered_tail_offset) || 0 }
+    };
   }
   function buildVerify(input, options) { return cliEnvelope('verify', buildVerifyData(input), options); }
 
@@ -442,7 +405,15 @@
   }
   function buildRebase(input, options) { return cliEnvelope('rebase', buildRebaseData(input), options); }
 
-  function buildKeyListData(keys) { return { keys: Array.isArray(keys) ? keys : (keys && Array.isArray(keys.keys) ? keys.keys : []) }; }
+  function buildKeyListData(keys) {
+    var list = Array.isArray(keys) ? keys : (keys && Array.isArray(keys.keys) ? keys.keys : []);
+    return {
+      keys: list.map(function (k) {
+        var it = k && typeof k === 'object' ? k : {};
+        return { key_id: String(it.key_id || it.id || ''), label: optVal(it.label), trusted: Boolean(it.trusted), scope: String(it.scope || 'none'), active_device: Boolean(it.active_device), in_repository: Boolean(it.in_repository), revoked: Boolean(it.revoked), revocation_reason: optVal(it.revocation_reason) };
+      })
+    };
+  }
   function buildKeyList(keys, options) { return cliEnvelope('key list', buildKeyListData(keys), options); }
 
   var PROVENANCE_ADVISORY_NOTE = "Git author fields and Git trailers are advisory claims until verified offline by 'ord verify' or 'ord proof verify'.";
@@ -683,51 +654,22 @@
     var discarded = strArr(src.discarded_runs), keepWs = Boolean(src.keep_workspaces), rawWs = arrVal(src.removed_workspaces);
     if (dryRun) {
       var wc = buildWcDiffFields(src);
-      return {
-        dry_run: true, run_id: runId, workspace: wsName, target_op_id: targetOp, view_id: viewId, save: Boolean(src.save),
-        discarded_runs: discarded, keep_workspaces: keepWs,
-        removed_workspaces: rawWs.map(function (w) { var it = typeof w === 'string' ? { name: w } : (w || {}); return { name: String(it.name || ''), path: optVal(it.path) }; }),
-        working_copy_changes: wc.working_copy_changes, working_copy_summary: wc.working_copy_summary
-      };
+      return { dry_run: true, run_id: runId, workspace: wsName, target_op_id: targetOp, view_id: viewId, save: Boolean(src.save), discarded_runs: discarded, keep_workspaces: keepWs, removed_workspaces: rawWs.map(function (w) { var it = typeof w === 'string' ? { name: w } : (w || {}); return { name: String(it.name || ''), path: optVal(it.path) }; }), working_copy_changes: wc.working_copy_changes, working_copy_summary: wc.working_copy_summary };
     }
-    return {
-      dry_run: false, run_id: runId, workspace: wsName, op_id: String(src.op_id || ('op_promote_' + pfx)), target_op_id: targetOp, view_id: viewId,
-      save_op_id: optVal(src.save_op_id), discarded_runs: discarded, keep_workspaces: keepWs,
-      removed_workspaces: rawWs.map(function (w, i) {
-        var it = typeof w === 'string' ? { name: w } : (w || {});
-        return { name: String(it.name || ''), path: optVal(it.path), removed_directory: it.removed_directory !== undefined ? Boolean(it.removed_directory) : true, git_worktree_removed: Boolean(it.git_worktree_removed), op_id: String(it.op_id || ('op_rm_ws_' + (i + 1))) };
-      }),
-      checkout: buildCheckout(src.checkout)
-    };
+    return { dry_run: false, run_id: runId, workspace: wsName, op_id: String(src.op_id || ('op_promote_' + pfx)), target_op_id: targetOp, view_id: viewId, save_op_id: optVal(src.save_op_id), discarded_runs: discarded, keep_workspaces: keepWs, removed_workspaces: rawWs.map(function (w, i) { var it = typeof w === 'string' ? { name: w } : (w || {}); return { name: String(it.name || ''), path: optVal(it.path), removed_directory: it.removed_directory !== undefined ? Boolean(it.removed_directory) : true, git_worktree_removed: Boolean(it.git_worktree_removed), op_id: String(it.op_id || ('op_rm_ws_' + (i + 1))) }; }), checkout: buildCheckout(src.checkout) };
   }
-
   function buildAgentPromote(input, options) { return cliEnvelope('agent promote', buildAgentPromoteData(input), options); }
 
   function buildMergeData(input) {
-    var src = input || {}, dryRun = Boolean(src.dry_run), upToDate = Boolean(src.up_to_date);
-    var autoResolved = strArr(src.auto_resolved), rawConflicts = arrVal(src.conflicts);
+    var src = input || {}, dryRun = Boolean(src.dry_run), upToDate = Boolean(src.up_to_date), autoResolved = strArr(src.auto_resolved), rawConflicts = arrVal(src.conflicts);
     if (dryRun) {
       if (upToDate) return { schema: 'pqvcs/merge/v1', dry_run: true, up_to_date: true, conflicts: [], auto_resolved: [] };
       var wc = buildWcDiffFields(src);
-      return {
-        schema: 'pqvcs/merge/v1', dry_run: true, up_to_date: false, summary: String(src.summary || '').replace(/\s+$/, ''),
-        conflicts: rawConflicts.map(function (c) { return { revision: String((c && c.revision) || ''), paths: strArr(c && c.paths) }; }),
-        auto_resolved: autoResolved, working_copy_changes: wc.working_copy_changes, working_copy_summary: wc.working_copy_summary
-      };
+      return { schema: 'pqvcs/merge/v1', dry_run: true, up_to_date: false, summary: String(src.summary || '').replace(/\s+$/, ''), conflicts: rawConflicts.map(function (c) { return { revision: String((c && c.revision) || ''), paths: strArr(c && c.paths) }; }), auto_resolved: autoResolved, working_copy_changes: wc.working_copy_changes, working_copy_summary: wc.working_copy_summary };
     }
     var wcRev = String(src.working_copy || 'ord-change-4092');
-    return {
-      schema: 'pqvcs/merge/v1', dry_run: false, up_to_date: upToDate, op_id: String(src.op_id || 'op_merge_wave'),
-      working_copy: wcRev, summary: String(src.summary || '').replace(/\s+$/, ''),
-      created_revisions: Array.isArray(src.created_revisions) ? src.created_revisions.map(String) : [wcRev],
-      conflicts: rawConflicts.map(function (c) {
-        var it = c || {};
-        return { revision: String(it.revision || ''), is_working_copy: it.is_working_copy !== undefined ? Boolean(it.is_working_copy) : String(it.revision || '') === wcRev, paths: strArr(it.paths) };
-      }),
-      auto_resolved: autoResolved
-    };
+    return { schema: 'pqvcs/merge/v1', dry_run: false, up_to_date: upToDate, op_id: String(src.op_id || 'op_merge_wave'), working_copy: wcRev, summary: String(src.summary || '').replace(/\s+$/, ''), created_revisions: Array.isArray(src.created_revisions) ? src.created_revisions.map(String) : [wcRev], conflicts: rawConflicts.map(function (c) { var it = c || {}; return { revision: String(it.revision || ''), is_working_copy: it.is_working_copy !== undefined ? Boolean(it.is_working_copy) : String(it.revision || '') === wcRev, paths: strArr(it.paths) }; }), auto_resolved: autoResolved };
   }
-
   function buildMerge(input, options) { return cliEnvelope('merge', buildMergeData(input), options); }
 
   function buildUndoData(input) {
@@ -749,6 +691,63 @@
     };
   }
   function buildLog(input, options) { return cliEnvelope('log', buildLogData(input), options); }
+
+  function normalizeDiffFiles(raw) {
+    return arrVal(raw).map(function (f) {
+      var it = f && typeof f === 'object' ? f : {}, ch = String(it.change || it.status || 'modified');
+      var e = { path: String(it.path || ''), change: ch, before_kind: it.before_kind !== undefined ? it.before_kind : (ch === 'added' ? null : 'file'), after_kind: it.after_kind !== undefined ? it.after_kind : (ch === 'deleted' ? null : 'file'), binary: Boolean(it.binary), insertions: it.insertions !== undefined ? it.insertions : (typeof it.added === 'number' ? it.added : 0), deletions: it.deletions !== undefined ? it.deletions : (typeof it.removed === 'number' ? it.removed : 0) };
+      if (it.old_path != null) e.old_path = String(it.old_path);
+      if (typeof it.similarity === 'number') e.similarity = it.similarity;
+      if ('patch' in it) e.patch = optVal(it.patch);
+      return e;
+    });
+  }
+  function buildDiffData(input) {
+    var s = input || {}, files = normalizeDiffFiles(s.files || s.stat), sum = s.summary || {};
+    return {
+      from: optVal(s.from), to: String(s.to || '@'), to_tree: String(s.to_tree || 'sha384:0000000000000000'), files: files,
+      summary: { files: typeof sum.files === 'number' ? sum.files : files.length, insertions: typeof sum.insertions === 'number' ? sum.insertions : files.reduce(function (a, f) { return a + (Number(f.insertions) || 0); }, 0), deletions: typeof sum.deletions === 'number' ? sum.deletions : files.reduce(function (a, f) { return a + (Number(f.deletions) || 0); }, 0) }
+    };
+  }
+  function buildDiff(input, options) { return cliEnvelope('diff', buildDiffData(input), options); }
+
+  function buildRestoreData(input) {
+    var s = input || {}, dryRun = Boolean(s.dry_run), from = String(s.from || '@'), paths = strArr(s.paths);
+    if (dryRun) {
+      var out = { schema: 'pqvcs/restore/v1', dry_run: true, from: from, paths: paths };
+      if (typeof s.preview_diff === 'string') out.preview_diff = s.preview_diff;
+      return Object.assign(out, buildWcDiffFields(s));
+    }
+    return { schema: 'pqvcs/restore/v1', dry_run: false, op_id: String(s.op_id || 'op_restore_01'), from: from, working_copy: String(s.working_copy || 'ord-change-4091'), paths: paths, checkout: buildCheckout(s.checkout) };
+  }
+  function buildRestore(input, options) { return cliEnvelope('restore', buildRestoreData(input), options); }
+
+  function buildReplayData(schema, defaultOpId, input) {
+    var s = input || {}, dryRun = Boolean(s.dry_run), noCommit = Boolean(s.no_commit), adv = optVal(s.advanced_branch), summary = strArr(s.summary), autoRes = strArr(s.auto_resolved), rawConf = arrVal(s.conflicts);
+    if (dryRun) {
+      return Object.assign({ schema: schema, dry_run: true, no_commit: noCommit, advanced_branch: adv, summary: summary, conflicts: rawConf.map(function (c) { return { revision: String((c && c.revision) || ''), paths: strArr(c && c.paths) }; }), auto_resolved: autoRes }, buildWcDiffFields(s));
+    }
+    var wcRev = String(s.working_copy || 'ord-change-4092');
+    return { schema: schema, dry_run: false, no_commit: noCommit, op_id: String(s.op_id || defaultOpId), working_copy: wcRev, advanced_branch: adv, created_revisions: Array.isArray(s.created_revisions) ? s.created_revisions.map(String) : [wcRev], summary: summary, conflicts: rawConf.map(function (c) { var it = c || {}; return { revision: String(it.revision || ''), is_working_copy: it.is_working_copy !== undefined ? Boolean(it.is_working_copy) : String(it.revision || '') === wcRev, paths: strArr(it.paths) }; }), auto_resolved: autoRes };
+  }
+  function buildCherryPickData(input) { return buildReplayData('pqvcs/cherry-pick/v1', 'op_cherry_pick_01', input); }
+  function buildCherryPick(input, options) { return cliEnvelope('cherry-pick', buildCherryPickData(input), options); }
+  function buildRevertData(input) { return buildReplayData('pqvcs/revert/v1', 'op_revert_01', input); }
+  function buildRevert(input, options) { return cliEnvelope('revert', buildRevertData(input), options); }
+
+  function buildReshapeConflicts(raw, dryRun) {
+    return arrVal(raw).map(function (c) { return { revision: dryRun ? null : optVal(c && c.revision), paths: strArr(c && c.paths) }; });
+  }
+  function buildDescribeData(input) {
+    var s = input || {}, dryRun = Boolean(s.dry_run);
+    return { schema: 'pqvcs/describe/v1', dry_run: dryRun, op_id: dryRun ? null : String(s.op_id || 'op_describe_01'), change_prefix: String(s.change_prefix || shortPrefix(s.change_id || 'ord-change-4091', 12)), revision_prefix: String(s.revision_prefix || shortPrefix(s.revision || '4091', 12)), description: String(s.description || ''), replayed_descendants: Number(s.replayed_descendants) || 0, conflicts: buildReshapeConflicts(s.conflicts, dryRun) };
+  }
+  function buildDescribe(input, options) { return cliEnvelope('describe', buildDescribeData(input), options); }
+  function buildAbandonData(input) {
+    var s = input || {}, dryRun = Boolean(s.dry_run);
+    return { schema: 'pqvcs/abandon/v1', dry_run: dryRun, op_id: dryRun ? null : String(s.op_id || 'op_abandon_01'), abandoned_count: typeof s.abandoned_count === 'number' ? s.abandoned_count : 1, replayed_descendants: Number(s.replayed_descendants) || 0, conflicts: buildReshapeConflicts(s.conflicts, dryRun) };
+  }
+  function buildAbandon(input, options) { return cliEnvelope('abandon', buildAbandonData(input), options); }
   /* @cli-envelope-builders-end */
 
   var api = {
@@ -756,36 +755,24 @@
     supportsJson: supportsJson, cliEnvelope: cliEnvelope, cliErrorEnvelope: cliErrorEnvelope, prettyEnvelope: prettyEnvelope,
     buildStatusData: buildStatusData, buildStatus: buildStatus,
     /* @cli-envelope-builders-exports-start */
-    buildProofShowData: buildProofShowData, buildProofShow: buildProofShow,
-    buildProofVerifyData: buildProofVerifyData, buildProofVerify: buildProofVerify,
-    buildProofCreateData: buildProofCreateData, buildProofCreate: buildProofCreate,
-    buildRehearsePairsData: buildRehearsePairsData, buildRehearsePairs: buildRehearsePairs,
-    buildRehearsePlanData: buildRehearsePlanData, buildRehearsePlan: buildRehearsePlan,
-    buildRehearsePr: buildRehearsePr, buildPr: buildPr,
-    buildDoctorData: buildDoctorData, buildDoctor: buildDoctor,
-    buildVerifyData: buildVerifyData, buildVerify: buildVerify,
-    buildWhoData: buildWhoData, buildWho: buildWho,
-    buildVersionData: buildVersionData, buildVersion: buildVersion,
-    buildInitData: buildInitData, buildInit: buildInit,
-    buildGitColocateData: buildGitColocateData, buildGitColocate: buildGitColocate,
-    buildGitMappingData: buildGitMappingData, buildGitMapping: buildGitMapping,
-    buildSparseData: buildSparseData, buildSparse: buildSparse,
-    buildBisectStatusData: buildBisectStatusData, buildBisectStatus: buildBisectStatus,
-    buildAbsorbData: buildAbsorbData, buildAbsorb: buildAbsorb,
-    buildRebaseData: buildRebaseData, buildRebase: buildRebase,
-    buildKeyListData: buildKeyListData, buildKeyList: buildKeyList,
-    buildProvenanceData: buildProvenanceData, buildProvenance: buildProvenance,
-    buildKeyTrustData: buildKeyTrustData, buildKeyTrust: buildKeyTrust,
-    buildKeyUntrustData: buildKeyUntrustData, buildKeyUntrust: buildKeyUntrust,
-    buildKeyRotateData: buildKeyRotateData, buildKeyRotate: buildKeyRotate,
-    buildKeyRevokeData: buildKeyRevokeData, buildKeyRevoke: buildKeyRevoke,
-    buildKeyLabelData: buildKeyLabelData, buildKeyLabel: buildKeyLabel,
-    buildHostedData: buildHostedData, buildHosted: buildHosted,
-    buildAgentCompareData: buildAgentCompareData, buildAgentCompare: buildAgentCompare,
-    buildAgentPromoteData: buildAgentPromoteData, buildAgentPromote: buildAgentPromote,
-    buildMergeData: buildMergeData, buildMerge: buildMerge,
-    buildUndoData: buildUndoData, buildUndo: buildUndo,
-    buildLogData: buildLogData, buildLog: buildLog
+    buildProofShowData: buildProofShowData, buildProofShow: buildProofShow, buildProofVerifyData: buildProofVerifyData, buildProofVerify: buildProofVerify,
+    buildProofCreateData: buildProofCreateData, buildProofCreate: buildProofCreate, buildRehearsePairsData: buildRehearsePairsData, buildRehearsePairs: buildRehearsePairs,
+    buildRehearsePlanData: buildRehearsePlanData, buildRehearsePlan: buildRehearsePlan, buildRehearsePr: buildRehearsePr, buildPr: buildPr,
+    buildDoctorData: buildDoctorData, buildDoctor: buildDoctor, buildVerifyData: buildVerifyData, buildVerify: buildVerify,
+    buildWhoData: buildWhoData, buildWho: buildWho, buildVersionData: buildVersionData, buildVersion: buildVersion,
+    buildInitData: buildInitData, buildInit: buildInit, buildGitColocateData: buildGitColocateData, buildGitColocate: buildGitColocate,
+    buildGitMappingData: buildGitMappingData, buildGitMapping: buildGitMapping, buildSparseData: buildSparseData, buildSparse: buildSparse,
+    buildBisectStatusData: buildBisectStatusData, buildBisectStatus: buildBisectStatus, buildAbsorbData: buildAbsorbData, buildAbsorb: buildAbsorb,
+    buildRebaseData: buildRebaseData, buildRebase: buildRebase, buildKeyListData: buildKeyListData, buildKeyList: buildKeyList,
+    buildProvenanceData: buildProvenanceData, buildProvenance: buildProvenance, buildKeyTrustData: buildKeyTrustData, buildKeyTrust: buildKeyTrust,
+    buildKeyUntrustData: buildKeyUntrustData, buildKeyUntrust: buildKeyUntrust, buildKeyRotateData: buildKeyRotateData, buildKeyRotate: buildKeyRotate,
+    buildKeyRevokeData: buildKeyRevokeData, buildKeyRevoke: buildKeyRevoke, buildKeyLabelData: buildKeyLabelData, buildKeyLabel: buildKeyLabel,
+    buildHostedData: buildHostedData, buildHosted: buildHosted, buildAgentCompareData: buildAgentCompareData, buildAgentCompare: buildAgentCompare,
+    buildAgentPromoteData: buildAgentPromoteData, buildAgentPromote: buildAgentPromote, buildMergeData: buildMergeData, buildMerge: buildMerge,
+    buildUndoData: buildUndoData, buildUndo: buildUndo, buildLogData: buildLogData, buildLog: buildLog,
+    buildDiffData: buildDiffData, buildDiff: buildDiff, buildRestoreData: buildRestoreData, buildRestore: buildRestore,
+    buildCherryPickData: buildCherryPickData, buildCherryPick: buildCherryPick, buildRevertData: buildRevertData, buildRevert: buildRevert,
+    buildDescribeData: buildDescribeData, buildDescribe: buildDescribe, buildAbandonData: buildAbandonData, buildAbandon: buildAbandon
     /* @cli-envelope-builders-exports-end */
   };
 

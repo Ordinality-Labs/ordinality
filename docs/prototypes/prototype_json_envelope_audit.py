@@ -32,6 +32,8 @@ import subprocess
 
 try:
     from docs.prototypes.prototype_json_envelope_helpers import (
+        EXTRA_FORBIDDEN_DRIFT_PATTERNS,
+        EXTRA_NODE_CONTRACT_CHECKS,
         PROTOTYPE_DIR,
         REPO_ROOT,
         RUST_CLI_METADATA_RS,
@@ -41,6 +43,8 @@ try:
     )
 except ModuleNotFoundError:
     from prototype_json_envelope_helpers import (
+        EXTRA_FORBIDDEN_DRIFT_PATTERNS,
+        EXTRA_NODE_CONTRACT_CHECKS,
         PROTOTYPE_DIR,
         REPO_ROOT,
         RUST_CLI_METADATA_RS,
@@ -137,6 +141,7 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
         re.compile(r"\bactive_key\b"),
         frozenset(),
     ),
+    *EXTRA_FORBIDDEN_DRIFT_PATTERNS,
 )
 
 _NODE_CONTRACT_SCRIPT = r"""
@@ -736,7 +741,16 @@ def audit_json_envelopes(
     if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
         node_checked = True
         proc = subprocess.run(
-            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js), json.dumps(expected_unsupported)],
+            [
+                "node",
+                "-e",
+                _NODE_CONTRACT_SCRIPT.replace(
+                    "console.log(JSON.stringify({ passed: errors.length === 0, errors }));",
+                    EXTRA_NODE_CONTRACT_CHECKS + "\nconsole.log(JSON.stringify({ passed: errors.length === 0, errors }));",
+                ),
+                str(envelope_js),
+                json.dumps(expected_unsupported),
+            ],
             capture_output=True,
             text=True,
             check=False,

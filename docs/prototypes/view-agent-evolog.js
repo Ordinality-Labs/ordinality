@@ -157,7 +157,11 @@
     }
     ctx.appendCliLog(
       '$ ord diff ' + filePath + ' --json',
-      ctx.cliEnvelope('diff', { path: filePath, rev: state.evologSnapRev || state.selectedEvologRev || '@' })
+      global.OrdCliEnvelope.buildDiff({
+        from: null,
+        to: state.evologSnapRev || state.selectedEvologRev || '@',
+        files: [{ path: filePath, change: 'modified', insertions: 1, deletions: 0 }]
+      })
     );
     ctx.announceStatus('Opened Working Copy for ' + filePath + '.');
     if (global.OrdWorkingCopy && typeof global.OrdWorkingCopy.selectFile === 'function') {
@@ -198,11 +202,12 @@
     if (paths.length === 0) paths = ['src/auth/token.rs'];
     ctx.appendCliLog(
       '$ ord restore --from ' + entry.revision + ' --json',
-      ctx.cliEnvelope('restore', {
+      global.OrdCliEnvelope.buildRestore({
+        dry_run: false,
         from: entry.revision,
-        change_id: entry.change_id,
+        working_copy: entry.change_id || 'ord-change-4091',
         paths: paths,
-        restored: true
+        checkout: { written: paths.length, removed: 0, rescued: 0, unmaterialized: 0, pending: 0 }
       })
     );
     if (global.OrdShellBus && global.OrdShellBus.store && typeof global.OrdShellBus.store.dispatchWorkspaceMutation === 'function') {
@@ -472,11 +477,13 @@
           : '$ ord diff -r ' + entry.revision + ' --json';
         ctx.appendCliLog(
           cmd,
-          ctx.cliEnvelope('diff', {
+          global.OrdCliEnvelope.buildDiff({
             from: pred || null,
             to: entry.revision,
-            change_id: entry.change_id,
-            stat: entry.stat || []
+            files: synthesizePatchForEntry(entry).map(function (f) {
+              var ch = f.code === 'A' ? 'added' : f.code === 'D' ? 'deleted' : 'modified';
+              return { path: f.path, change: ch, insertions: Number(f.added) || 0, deletions: Number(f.removed) || 0 };
+            })
           })
         );
         setFeedback('Inspecting snapshot ' + entry.revision + '.', ctx.announceStatus);
@@ -535,7 +542,14 @@
           state.opDiffMode = 'snapshot-diff';
           ctx.appendCliLog(
             '$ ord diff --from ' + base.revision + ' --to ' + target.revision + ' --json',
-            ctx.cliEnvelope('diff', { from: base.revision, to: target.revision })
+            global.OrdCliEnvelope.buildDiff({
+              from: base.revision,
+              to: target.revision,
+              files: resolveInterdiff(data, base, target).map(function (f) {
+                var ch = f.code === 'A' ? 'added' : f.code === 'D' ? 'deleted' : 'modified';
+                return { path: f.path, change: ch, insertions: Number(f.added) || 0, deletions: Number(f.removed) || 0 };
+              })
+            })
           );
           setFeedback('Comparing ' + base.revision + ' -> ' + target.revision + '.', ctx.announceStatus);
           persistShellState(state);

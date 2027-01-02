@@ -547,14 +547,24 @@
         var revSel = document.getElementById('evolog-rev-select');
         var rev = activeSnap || (revSel && revSel.value) || '@';
         var cmd = '';
-        if (verb === 'cherry-pick') cmd = '$ ord cherry-pick ' + rev + ' --dry-run --json';
-        else if (verb === 'revert') cmd = '$ ord revert ' + rev + ' --dry-run --json';
-        else if (verb === 'abandon') cmd = '$ ord abandon ' + rev + ' --dry-run --json';
-        else if (verb === 'describe') cmd = '$ ord describe -r ' + rev + ' -m "updated change summary" --json';
-        else if (verb === 'restore') cmd = '$ ord restore --from ' + rev + ' src/auth/token.rs --dry-run --json';
-        var out = global.OrdCliEnvelope
-          ? global.OrdCliEnvelope.cliEnvelope(verb, { revision: rev, dry_run: true })
-          : JSON.stringify({ schema: 'ordinality.cli.v1', command: verb, ok: true, data: { revision: rev, dry_run: true } });
+        var out = '';
+        var env = global.OrdCliEnvelope;
+        if (verb === 'cherry-pick') {
+          cmd = '$ ord cherry-pick ' + rev + ' --dry-run --json';
+          out = env.buildCherryPick({ dry_run: true, summary: ['would cherry-pick ' + rev] });
+        } else if (verb === 'revert') {
+          cmd = '$ ord revert ' + rev + ' --dry-run --json';
+          out = env.buildRevert({ dry_run: true, summary: ['would revert ' + rev] });
+        } else if (verb === 'abandon') {
+          cmd = '$ ord abandon ' + rev + ' --dry-run --json';
+          out = env.buildAbandon({ dry_run: true, abandoned_count: 1, replayed_descendants: 0 });
+        } else if (verb === 'describe') {
+          cmd = '$ ord describe -r ' + rev + ' -m "updated change summary" --json';
+          out = env.buildDescribe({ dry_run: false, revision: rev, description: 'updated change summary', replayed_descendants: 0 });
+        } else if (verb === 'restore') {
+          cmd = '$ ord restore --from ' + rev + ' src/auth/token.rs --dry-run --json';
+          out = env.buildRestore({ dry_run: true, from: rev, paths: ['src/auth/token.rs'], working_copy_changes: [{ action: 'restore', path: 'src/auth/token.rs' }] });
+        }
         logCli(cmd, out);
         var fb = document.getElementById('opdiff-feedback');
         var msg = 'Executed ' + cmd.replace(/^\$\s*/, '') + '.';

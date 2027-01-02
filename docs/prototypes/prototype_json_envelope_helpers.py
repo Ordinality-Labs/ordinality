@@ -183,3 +183,126 @@ def parse_rust_unsupported_json_commands(metadata_rs: Path = RUST_CLI_METADATA_R
         else:
             raise ValueError(f"Unsupported supports_json arm expression {rhs!r} for pattern {lhs!r}")
     return sorted(unsupported)
+
+
+EXTRA_FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
+    ("inline_diff_payload", re.compile(r"cliEnvelope\(\s*['\"]diff['\"]"), frozenset({"cli-envelope.js"})),
+    ("inline_restore_payload", re.compile(r"cliEnvelope\(\s*['\"]restore['\"]"), frozenset({"cli-envelope.js"})),
+    ("inline_cherry_pick_payload", re.compile(r"cliEnvelope\(\s*['\"]cherry-pick['\"]"), frozenset({"cli-envelope.js"})),
+    ("inline_revert_payload", re.compile(r"cliEnvelope\(\s*['\"]revert['\"]"), frozenset({"cli-envelope.js"})),
+    ("inline_describe_payload", re.compile(r"cliEnvelope\(\s*['\"]describe['\"]"), frozenset({"cli-envelope.js"})),
+    ("inline_abandon_payload", re.compile(r"cliEnvelope\(\s*['\"]abandon['\"]"), frozenset({"cli-envelope.js"})),
+    ("inline_verify_payload", re.compile(r"cliEnvelope\(\s*['\"]verify['\"]"), frozenset({"cli-envelope.js"})),
+    ("inline_key_list_payload", re.compile(r"cliEnvelope\(\s*['\"]key list['\"]"), frozenset({"cli-envelope.js"})),
+    ("inline_dynamic_key_payload", re.compile(r"cliEnvelope\(\s*['\"]key ['\"]\s*\+"), frozenset()),
+)
+
+EXTRA_NODE_CONTRACT_CHECKS = r"""
+// 3. Expanded verify & key list projection + diff/restore/cherry-pick/revert/describe/abandon builders
+const verFull = parseEnv(
+  env.buildVerify({
+    operations: 14,
+    signers: [{ key_id: '7f05f2e8812c4a91d0e8f3b2', kind: 'device', label: 'dev', trusted: true, revoked: false, revocation_reason: null }],
+    objects: 42,
+    unknown_kind_objects: 0,
+    warnings: [],
+    operation_log: { unrecovered_tail_bytes: 0, unrecovered_tail_offset: 128 }
+  }),
+  'verify'
+);
+if (verFull) {
+  const vd = verFull.data;
+  assert(
+    typeof vd.operations === 'number' && Array.isArray(vd.signers) &&
+    typeof vd.objects === 'number' && typeof vd.unknown_kind_objects === 'number' &&
+    Array.isArray(vd.warnings) && vd.operation_log &&
+    typeof vd.operation_log.unrecovered_tail_bytes === 'number' &&
+    typeof vd.operation_log.unrecovered_tail_offset === 'number',
+    'verify must emit all 6 canonical Rust fields including operation_log.unrecovered_tail_*'
+  );
+  assert(vd.objects === 42 && vd.operation_log && vd.operation_log.unrecovered_tail_offset === 128, 'verify field values mismatch');
+}
+
+const klProj = parseEnv(
+  env.buildKeyList([
+    {
+      key_id: '4a91e0c8f2a1d3b0917e44c2',
+      short_id: '4a91e0c8f2a1',
+      label: 'workstation-primary',
+      trusted: true,
+      scope: 'global',
+      active_device: true,
+      in_repository: true,
+      revoked: false,
+      revocation_reason: null,
+      archived: false
+    }
+  ]),
+  'key list'
+);
+if (klProj) {
+  const item = klProj.data.keys[0];
+  const expectedKeyFields = ['active_device', 'in_repository', 'key_id', 'label', 'revocation_reason', 'revoked', 'scope', 'trusted'];
+  const actualKeyFields = Object.keys(item).sort();
+  assert(JSON.stringify(actualKeyFields) === JSON.stringify(expectedKeyFields), `key list item fields mismatch: ${actualKeyFields.join(',')}`);
+  assert(!('short_id' in item) && !('archived' in item), 'key list must strip short_id and archived');
+}
+
+const df = parseEnv(
+  env.buildDiff({
+    from: 'sha384:aaaa',
+    to: 'sha384:bbbb',
+    to_tree: 'sha384:cccc',
+    files: [{ path: 'src/auth/token.rs', change: 'modified', insertions: 4, deletions: 1 }]
+  }),
+  'diff'
+);
+if (df) {
+  assert(df.data.from === 'sha384:aaaa' && df.data.to === 'sha384:bbbb' && typeof df.data.to_tree === 'string', 'diff missing from/to/to_tree');
+  assert(Array.isArray(df.data.files) && df.data.files.length === 1 && df.data.files[0].path === 'src/auth/token.rs' && df.data.files[0].change === 'modified' && typeof df.data.files[0].binary === 'boolean', 'diff files entry mismatch');
+  assert(df.data.summary && df.data.summary.files === 1 && df.data.summary.insertions === 4 && df.data.summary.deletions === 1, 'diff summary mismatch');
+}
+
+const rsLive = parseEnv(env.buildRestore({ dry_run: false, from: 'sha384:88c1', working_copy: 'ord-change-4091', paths: ['src/auth/token.rs'], checkout: { written: 1 } }), 'restore');
+if (rsLive) {
+  assert(rsLive.data.schema === 'pqvcs/restore/v1' && rsLive.data.dry_run === false && typeof rsLive.data.op_id === 'string' && rsLive.data.from === 'sha384:88c1' && rsLive.data.working_copy === 'ord-change-4091' && Array.isArray(rsLive.data.paths) && rsLive.data.checkout && rsLive.data.checkout.written === 1, 'restore live schema mismatch');
+  assert(!('working_copy_changes' in rsLive.data) && !('restored' in rsLive.data), 'restore live must not emit dry-run or ad-hoc fields');
+}
+const rsDry = parseEnv(env.buildRestore({ dry_run: true, from: 'sha384:88c1', paths: ['src/auth/token.rs'], working_copy_changes: [{ action: 'restore', path: 'src/auth/token.rs' }] }), 'restore');
+if (rsDry) {
+  assert(rsDry.data.schema === 'pqvcs/restore/v1' && rsDry.data.dry_run === true && rsDry.data.from === 'sha384:88c1' && Array.isArray(rsDry.data.paths) && Array.isArray(rsDry.data.working_copy_changes) && rsDry.data.working_copy_summary && rsDry.data.working_copy_summary.total === 1, 'restore dry-run schema mismatch');
+  assert(!('op_id' in rsDry.data) && !('checkout' in rsDry.data), 'restore dry-run must not emit live-only fields');
+}
+
+for (const [fnName, cmdName, schemaName] of [
+  ['buildCherryPick', 'cherry-pick', 'pqvcs/cherry-pick/v1'],
+  ['buildRevert', 'revert', 'pqvcs/revert/v1']
+]) {
+  const live = parseEnv(env[fnName]({ dry_run: false, working_copy: 'ord-change-4092', summary: ['replayed'], conflicts: [{ revision: 'ord-change-4092', paths: ['a.rs'] }] }), cmdName);
+  if (live) {
+    assert(live.data.schema === schemaName && live.data.dry_run === false && typeof live.data.no_commit === 'boolean' && typeof live.data.op_id === 'string' && live.data.working_copy === 'ord-change-4092' && Array.isArray(live.data.created_revisions) && Array.isArray(live.data.summary) && Array.isArray(live.data.auto_resolved) && live.data.conflicts[0].is_working_copy === true, `${cmdName} live schema mismatch`);
+  }
+  const dry = parseEnv(env[fnName]({ dry_run: true, summary: ['would replay'], conflicts: [{ revision: 'ord-change-4092', paths: ['a.rs'] }], working_copy_changes: [{ action: 'revert', path: 'a.rs' }] }), cmdName);
+  if (dry) {
+    assert(dry.data.schema === schemaName && dry.data.dry_run === true && typeof dry.data.no_commit === 'boolean' && Array.isArray(dry.data.working_copy_changes) && dry.data.working_copy_summary && dry.data.working_copy_summary.total === 1 && !('op_id' in dry.data) && !('is_working_copy' in dry.data.conflicts[0]), `${cmdName} dry-run schema mismatch`);
+  }
+}
+
+const descLive = parseEnv(env.buildDescribe({ dry_run: false, revision: 'sha384:88c1e04d71a2', description: 'updated summary', replayed_descendants: 2 }), 'describe');
+if (descLive) {
+  assert(descLive.data.schema === 'pqvcs/describe/v1' && descLive.data.dry_run === false && typeof descLive.data.op_id === 'string' && typeof descLive.data.change_prefix === 'string' && typeof descLive.data.revision_prefix === 'string' && descLive.data.description === 'updated summary' && descLive.data.replayed_descendants === 2 && Array.isArray(descLive.data.conflicts), 'describe live schema mismatch');
+}
+const descDry = parseEnv(env.buildDescribe({ dry_run: true, revision: 'sha384:88c1e04d71a2', description: 'preview', conflicts: [{ revision: 'r1', paths: ['a.rs'] }] }), 'describe');
+if (descDry) {
+  assert(descDry.data.schema === 'pqvcs/describe/v1' && descDry.data.dry_run === true && descDry.data.op_id === null && descDry.data.conflicts[0].revision === null, 'describe dry-run schema mismatch');
+}
+
+const abLive = parseEnv(env.buildAbandon({ dry_run: false, abandoned_count: 1, replayed_descendants: 0 }), 'abandon');
+if (abLive) {
+  assert(abLive.data.schema === 'pqvcs/abandon/v1' && abLive.data.dry_run === false && typeof abLive.data.op_id === 'string' && abLive.data.abandoned_count === 1 && abLive.data.replayed_descendants === 0 && Array.isArray(abLive.data.conflicts), 'abandon live schema mismatch');
+}
+const abDry = parseEnv(env.buildAbandon({ dry_run: true, abandoned_count: 1, replayed_descendants: 1, conflicts: [{ revision: 'r2', paths: ['b.rs'] }] }), 'abandon');
+if (abDry) {
+  assert(abDry.data.schema === 'pqvcs/abandon/v1' && abDry.data.dry_run === true && abDry.data.op_id === null && abDry.data.conflicts[0].revision === null, 'abandon dry-run schema mismatch');
+}
+"""

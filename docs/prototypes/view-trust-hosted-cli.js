@@ -113,12 +113,8 @@
 
       if (sub === 'list') {
         renderKeyTrustBlame();
-        var keyListOut =
-          window.OrdCliEnvelope && typeof window.OrdCliEnvelope.buildKeyList === 'function'
-            ? window.OrdCliEnvelope.buildKeyList(kt.keys)
-            : cliEnvelope('key list', { keys: kt.keys });
         return {
-          output: keyListOut,
+          output: window.OrdCliEnvelope.buildKeyList(kt.keys),
           exitCode: 0,
           announcement: 'ord key list exited 0 (' + kt.keys.length + ' keys).'
         };
@@ -253,33 +249,101 @@
       }
 
       if (sub === 'label') {
-        var lblTok = firstPositional(rest, { '--label': true });
+        var lblPos = [];
+        var afterSep = false;
+        for (var li = 0; li < rest.length; li += 1) {
+          var ltok = rest[li];
+          if (!afterSep && ltok === '--') {
+            afterSep = true;
+            continue;
+          }
+          if (!afterSep && (ltok === '--local' || ltok === '--json')) continue;
+          if (!afterSep && ltok.charAt(0) === '-' && (lblPos.length === 0 || ltok.indexOf('--') === 0)) {
+            var badFlagErr = 'error: unknown flag "' + ltok + '" for ord key label (usage: ord key label <KEY_ID> <LABEL> [--local]).';
+            return {
+              output: jsonFlag ? window.OrdCliEnvelope.cliErrorEnvelope('key label', 'invalid_argument', badFlagErr) : badFlagErr,
+              exitCode: 1,
+              announcement: badFlagErr,
+              isError: true
+            };
+          }
+          lblPos.push(ltok);
+        }
+        var lblTok = lblPos[0] || '';
+        var newLbl = lblPos[1] || '';
+        if (!lblTok || !newLbl) {
+          var usageErr = 'error: ord key label requires <KEY_ID> and <LABEL> (usage: ord key label <KEY_ID> <LABEL> [--local]).';
+          return {
+            output: jsonFlag ? window.OrdCliEnvelope.cliErrorEnvelope('key label', 'invalid_argument', usageErr) : usageErr,
+            exitCode: 1,
+            announcement: usageErr,
+            isError: true
+          };
+        }
         var lblKey = findKeyByToken(state, kt, lblTok);
-        var newLbl = readFlag(rest, ['--label']);
-        if (lblKey && newLbl) lblKey.label = newLbl;
-        var lblScope = localFlag
-          ? 'local'
-          : (lblKey && lblKey.scope && lblKey.scope !== 'none' ? lblKey.scope : 'global');
+        if (!lblKey) {
+          var missLbl = 'error: no signer key matched "' + lblTok + '".';
+          return {
+            output: jsonFlag ? window.OrdCliEnvelope.cliErrorEnvelope('key label', 'key_not_found', missLbl) : missLbl,
+            exitCode: 1,
+            announcement: missLbl,
+            isError: true
+          };
+        }
+        lblKey.label = newLbl;
+        var lblScope = localFlag ? 'local' : 'global';
+        if (localFlag) lblKey.scope = 'local';
+        state.selectedKeyShortId = lblKey.short_id;
         renderKeyTrustBlame();
         return {
           output: window.OrdCliEnvelope.buildKeyLabel({
-            key_id: lblKey ? (lblKey.key_id || lblKey.short_id) : '',
-            label: lblKey ? lblKey.label : (newLbl || ''),
+            key_id: lblKey.key_id || lblKey.short_id,
+            label: lblKey.label,
             scope: lblScope
           }),
           exitCode: 0,
-          announcement: 'ord key label exited 0.'
+          announcement: 'ord key label exited 0 for ' + lblKey.short_id + '.'
         };
       }
 
-      renderKeyTrustBlame();
+      if (sub === 'export') {
+        var expTok = firstPositional(rest, { '-o': true, '--output': true });
+        var expKey = findKeyByToken(state, kt, expTok);
+        if (!expKey) {
+          var missExp = 'error: no signer key matched "' + (expTok || '') + '".';
+          return {
+            output: jsonFlag ? window.OrdCliEnvelope.cliErrorEnvelope('key export', 'key_not_found', missExp) : missExp,
+            exitCode: 1,
+            announcement: missExp,
+            isError: true
+          };
+        }
+        var outPath = readFlag(rest, ['-o', '--output']);
+        var expData = {
+          key_id: expKey.key_id || expKey.short_id,
+          output_path: outPath || null,
+          bytes_written: 1312
+        };
+        if (!outPath) expData.public_key_hex = expKey.key_id || expKey.short_id;
+        renderKeyTrustBlame();
+        return {
+          output: cliEnvelope('key export', expData),
+          exitCode: 0,
+          announcement: 'ord key export exited 0 for ' + expKey.short_id + '.'
+        };
+      }
+
+      var unsupportedMsg = 'error: key subcommand "' + sub + '" is not simulated in this browser prototype.';
       return {
-        output: cliEnvelope('key ' + sub, {
-          subcommand: sub,
-          keys: kt.keys.map(function (k) { return { short_id: k.short_id, label: k.label, trusted: k.trusted, scope: k.scope }; })
-        }),
-        exitCode: 0,
-        announcement: 'ord key ' + sub + ' exited 0.'
+        output: window.OrdCliEnvelope.cliErrorEnvelope(
+          'key ' + sub,
+          'unsupported_command',
+          unsupportedMsg,
+          'Supported prototype key subcommands: list, trust, untrust, label, rotate, revoke, export.'
+        ),
+        exitCode: 1,
+        announcement: unsupportedMsg,
+        isError: true
       };
     }
 
