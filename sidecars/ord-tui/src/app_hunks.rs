@@ -568,42 +568,16 @@ impl App {
             Action::OpenBlame => self.open_blame_for_selected_status(),
             Action::OpenDiff => self.open_diff_for_active_tab(),
             Action::OpenEvolog => self.open_evolog_for_selected_log(),
-            Action::ScrollLeft => {
-                if matches!(
-                    self.active_tab,
-                    Tab::Diff | Tab::Blame | Tab::Conflicts | Tab::PullRequests
-                ) || (self.active_tab == Tab::Status && self.status_has_preview())
-                {
-                    self.scroll_code_left();
-                }
+            Action::ScrollLeft if self.active_tab_supports_code_view() => self.scroll_code_left(),
+            Action::ScrollRight if self.active_tab_supports_code_view() => self.scroll_code_right(),
+            Action::ResetHScroll if self.active_tab_supports_code_view() => {
+                self.reset_code_hscroll();
             }
-            Action::ScrollRight => {
-                if matches!(
-                    self.active_tab,
-                    Tab::Diff | Tab::Blame | Tab::Conflicts | Tab::PullRequests
-                ) || (self.active_tab == Tab::Status && self.status_has_preview())
-                {
-                    self.scroll_code_right();
-                }
-            }
-            Action::ResetHScroll => {
-                if matches!(
-                    self.active_tab,
-                    Tab::Diff | Tab::Blame | Tab::Conflicts | Tab::PullRequests
-                ) || (self.active_tab == Tab::Status && self.status_has_preview())
-                {
-                    self.reset_code_hscroll();
-                }
-            }
-            Action::ToggleWrap => {
-                if matches!(
-                    self.active_tab,
-                    Tab::Diff | Tab::Blame | Tab::Conflicts | Tab::PullRequests
-                ) || (self.active_tab == Tab::Status && self.status_has_preview())
-                {
-                    self.toggle_wrap_code();
-                }
-            }
+            Action::ToggleWrap if self.active_tab_supports_code_view() => self.toggle_wrap_code(),
+            Action::ScrollLeft
+            | Action::ScrollRight
+            | Action::ResetHScroll
+            | Action::ToggleWrap => {}
             Action::ToggleDiffLayout => {
                 if matches!(
                     self.active_tab,

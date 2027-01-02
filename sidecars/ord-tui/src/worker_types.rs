@@ -41,6 +41,7 @@ pub enum CancelSlot {
     Files,
     Blame,
     Evolog,
+    EvologPreview,
     Conflicts,
     ConflictShow,
     Agents,
@@ -96,6 +97,10 @@ pub enum RequestKind {
     },
     Evolog {
         target: String,
+    },
+    EvologPreview {
+        revision: String,
+        predecessor: Option<String>,
     },
     Conflicts,
     ConflictShow {
@@ -401,6 +406,7 @@ impl RequestKind {
             Self::Files => CancelSlot::Files,
             Self::Blame { .. } => CancelSlot::Blame,
             Self::Evolog { .. } => CancelSlot::Evolog,
+            Self::EvologPreview { .. } => CancelSlot::EvologPreview,
             Self::Conflicts => CancelSlot::Conflicts,
             Self::ConflictShow { .. } => CancelSlot::ConflictShow,
             Self::Agents => CancelSlot::Agents,
@@ -531,6 +537,11 @@ pub enum WorkerPayload {
     Evolog {
         target: String,
         result: Result<EvologData, ClientError>,
+    },
+    EvologPreview {
+        revision: String,
+        predecessor: Option<String>,
+        result: Result<DiffData, ClientError>,
     },
     Conflicts(Result<ResolveListData, ClientError>),
     ConflictShow(Result<ResolveShowData, ClientError>),

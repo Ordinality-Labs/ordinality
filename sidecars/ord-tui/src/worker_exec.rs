@@ -73,6 +73,20 @@ pub(crate) fn execute_request(
                 }
             })
         }
+        RequestKind::EvologPreview {
+            revision,
+            predecessor,
+        } => {
+            let res = match predecessor {
+                Some(from) => client.diff_range_cancellable(from, revision, None, handle),
+                None => client.diff_cancellable(Some(revision), None, handle),
+            };
+            map_cancelled(res, |result| WorkerPayload::EvologPreview {
+                revision: revision.clone(),
+                predecessor: predecessor.clone(),
+                result,
+            })
+        }
         RequestKind::Conflicts => map_cancelled(
             client.conflicts_cancellable(handle),
             WorkerPayload::Conflicts,

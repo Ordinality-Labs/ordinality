@@ -18,6 +18,7 @@ use crate::ui_blame;
 use crate::ui_conflicts;
 use crate::ui_detail_lines;
 use crate::ui_diff;
+use crate::ui_evolog_preview;
 use crate::ui_modals::{
     render_error_inspector_modal_with_cache, render_help_modal_with_cache, render_modal_with_cache,
     wrapped_lines_rows,
@@ -47,7 +48,7 @@ pub(crate) fn right_pane_lines_for_tab<'a>(app: &'a App, tab: Tab) -> Vec<Line<'
         Tab::Log => ui_detail_lines::build_log_detail_lines(app, theme),
         Tab::Diff => ui_diff::build_selected_diff_patch_lines(app, theme),
         Tab::Blame => ui_blame::build_blame_lines(app, theme),
-        Tab::Evolog => Vec::new(),
+        Tab::Evolog => ui_evolog_preview::build_evolog_right_pane_lines(app, theme),
         Tab::Conflicts => ui_conflicts::build_conflict_preview_lines(app, theme),
         Tab::Agents => ui_detail_lines::build_agent_detail_lines(app, theme),
         Tab::ProofAndWaves => ui_detail_lines::build_waves_detail_lines(app, theme),

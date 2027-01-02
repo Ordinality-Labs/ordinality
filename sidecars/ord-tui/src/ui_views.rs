@@ -20,6 +20,10 @@ use crate::ui_detail_lines::{
     build_agent_detail_lines, build_status_detail_lines, build_waves_detail_lines,
 };
 use crate::ui_diff::{code_view_mode_indicator, format_hunk_badge, render_code_pane};
+use crate::ui_evolog_preview::{
+    build_evolog_metadata_lines, build_evolog_preview_lines, format_evolog_preview_title,
+    split_evolog_right_pane,
+};
 pub(crate) use crate::ui_log::render_log;
 pub(crate) use crate::ui_oplog::render_oplog;
 use crate::ui_status_preview::{
@@ -287,7 +291,7 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
 pub(crate) fn render_evolog(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let theme = &app.theme;
-    record_split_panes(app, area, None);
+    let panes = split_horizontal(app, area, 45, 55);
     let filtered = app.filtered_evolog_indices();
     let filter = app.filter_for(Tab::Evolog);
     let items: Vec<ListItem<'_>> = if app.evolog.entries.is_empty() {
@@ -350,10 +354,62 @@ pub(crate) fn render_evolog(frame: &mut Frame<'_>, app: &App, area: Rect) {
         frame,
         app,
         Tab::Evolog,
-        area,
+        panes[0],
         items,
         (!filtered.is_empty()).then_some(app.evolog_selected),
-        pane_block(title, true, theme),
+        pane_block(title, app.focused_pane == PaneFocus::Left, theme),
+    );
+
+    let metadata_lines = build_evolog_metadata_lines(app, theme);
+    if app.selected_evolog_entry().is_none() {
+        render_detail_paragraph(
+            frame,
+            app,
+            PaneFocus::Right,
+            panes[1],
+            " Entry Metadata ",
+            metadata_lines,
+            app.evolog_scroll,
+            Some(app.pane_search(Tab::Evolog)),
+        );
+        return;
+    }
+
+    let meta_inner_width = panes[1].width.saturating_sub(2).max(1);
+    let meta_rows = crate::ui_modals::wrapped_lines_rows(&metadata_lines, meta_inner_width);
+    let Some([meta_area, preview_area]) = split_evolog_right_pane(panes[1], meta_rows) else {
+        render_detail_paragraph(
+            frame,
+            app,
+            PaneFocus::Right,
+            panes[1],
+            " Entry Metadata ",
+            metadata_lines,
+            app.evolog_scroll,
+            Some(app.pane_search(Tab::Evolog)),
+        );
+        return;
+    };
+
+    let meta_widget = Paragraph::new(metadata_lines)
+        .block(pane_block(" Entry Metadata ", false, theme))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(meta_widget, meta_area);
+
+    let preview_inner_width = preview_area.width.saturating_sub(2).max(1);
+    let preview_lines = build_evolog_preview_lines(app, theme, preview_inner_width);
+    let mode = code_view_mode_indicator(app.wrap_code, app.evolog_hscroll);
+    let preview_title = format_evolog_preview_title(app, &mode);
+    render_code_pane(
+        frame,
+        app,
+        PaneFocus::Right,
+        preview_area,
+        preview_title,
+        preview_lines,
+        (app.evolog_scroll, app.evolog_hscroll),
+        app.wrap_code,
+        Some(app.pane_search(Tab::Evolog)),
     );
 }
 

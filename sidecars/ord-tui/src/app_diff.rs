@@ -294,6 +294,18 @@ impl App {
             && self.status_preview.path() != self.selected_status_change().map(|c| c.path.as_str())
         {
             self.schedule_status_preview_debounce();
+        } else if return_tab == Tab::Evolog
+            && self.tab_states[Tab::Evolog.index()] == TabLoadState::Loaded
+        {
+            let selected = self
+                .selected_evolog_entry()
+                .map(crate::app_evolog_preview::evolog_entry_diff_target);
+            let selected_ref = selected
+                .as_ref()
+                .map(|(rev, pred)| (rev.as_str(), pred.as_deref()));
+            if selected_ref != self.evolog_preview.target() {
+                self.schedule_evolog_preview_debounce();
+            }
         }
         true
     }
