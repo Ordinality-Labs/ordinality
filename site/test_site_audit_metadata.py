@@ -331,7 +331,7 @@ class SiteAuditMetadataTests(unittest.TestCase):
             build_jsonld = site_copy / "build_jsonld.mjs"
             text = build_jsonld.read_text(encoding="utf-8")
             target = (
-                "      commercialOffer('Enterprise (per seat / month, custom annual)', url, avail, '99', 50, 0, 1, 'MON', 'month', '$99 USD per seat per month on custom annual terms for 50 or more seats.')"
+                "      commercialOffer(commercialOfferIds.enterprise, 'Enterprise (per seat / month, custom annual)', url, avail, '99', 50, 0, 1, 'MON', 'month', '$99 USD per seat per month on custom annual terms for 50 or more seats.')"
             )
             replacement = (
                 "      { '@type': 'Offer', name: 'Enterprise (per seat / month, custom annual)', priceCurrency: 'USD', url: 'mailto:enterprise@ordinality.dev', availability: avail }"

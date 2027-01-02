@@ -2,13 +2,24 @@ import assert from 'node:assert/strict';
 
 export const expectedJsonLdTypes = {
   '/': ['Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
-  '/how-it-works/': ['HowTo', 'BreadcrumbList'],
-  '/try/': ['HowTo', 'BreadcrumbList'],
+  '/how-it-works/': ['HowTo', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
+  '/try/': ['HowTo', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/pricing/': ['OfferCatalog', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/portal/': ['WebPage', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/docs/': ['TechArticle', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
-  '/status/': ['FAQPage', 'BreadcrumbList'],
+  '/status/': ['FAQPage', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/workbench/': ['WebApplication', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
+};
+
+const primaryPageNodeTypeByRoute = {
+  '/': 'WebSite',
+  '/how-it-works/': 'HowTo',
+  '/try/': 'HowTo',
+  '/pricing/': 'OfferCatalog',
+  '/portal/': 'WebPage',
+  '/docs/': 'TechArticle',
+  '/status/': 'FAQPage',
+  '/workbench/': 'WebApplication',
 };
 
 function jsonLdNodeTypes(node) {
@@ -27,6 +38,20 @@ function extractJsonLdLogoUrl(logo) {
   if (typeof logo === 'string') return logo;
   if (logo && typeof logo === 'object' && typeof logo.url === 'string') return logo.url;
   return '';
+}
+
+function collectJsonLdDefinedIds(value, out) {
+  if (Array.isArray(value)) {
+    for (const item of value) collectJsonLdDefinedIds(item, out);
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  if (typeof value['@id'] === 'string' && value['@id'] && jsonLdNodeTypes(value).length > 0) {
+    out.add(value['@id']);
+  }
+  for (const val of Object.values(value)) {
+    collectJsonLdDefinedIds(val, out);
+  }
 }
 
 function collectJsonLdIdRefs(value, out) {
@@ -94,7 +119,7 @@ function classifyPricingTier(name) {
   return 'unknown';
 }
 
-export function assertRouteJsonLd(path, html, origin, { billingMode = 'preview' } = {}) {
+export function assertRouteJsonLd(path, html, origin, { billingMode = 'preview', socialAssetPath = '' } = {}) {
   const blocks = extractJsonLdBlocks(html);
   assert.equal(blocks.length, 1, `GET ${path}: expected exactly 1 JSON-LD script block, got ${blocks.length}`);
   assert.ok(!blocks[0].includes('<'), `GET ${path}: JSON-LD payload must escape '<' characters`);
@@ -108,11 +133,8 @@ export function assertRouteJsonLd(path, html, origin, { billingMode = 'preview' 
       `GET ${path}: missing expected JSON-LD @type ${expectedNodeType}`
     );
   }
-  const definedIds = new Set(
-    doc['@graph']
-      .map(node => (node && typeof node['@id'] === 'string' ? node['@id'] : ''))
-      .filter(Boolean)
-  );
+  const definedIds = new Set();
+  collectJsonLdDefinedIds(doc['@graph'], definedIds);
   const idRefs = [];
   collectJsonLdIdRefs(doc['@graph'], idRefs);
   for (const refId of idRefs) {
@@ -186,6 +208,11 @@ export function assertRouteJsonLd(path, html, origin, { billingMode = 'preview' 
             `GET ${path}: Community Offer availability must be InStock`
           );
         } else {
+          assert.equal(
+            offer['@id'],
+            `${origin}/pricing/#offer-${tier}`,
+            `GET ${path}: Offer "${offer.name || ''}" missing expected @id ${origin}/pricing/#offer-${tier}`
+          );
           if (billingMode === 'live') {
             assert.equal(
               offer.availability,
@@ -242,6 +269,58 @@ export function assertRouteJsonLd(path, html, origin, { billingMode = 'preview' 
       }
     }
   }
+  const sw = doc['@graph'].find(node => node && node['@id'] === `${origin}/#software`);
+  assert.ok(
+    sw && hasJsonLdType(sw, 'SoftwareApplication') && hasJsonLdType(sw, 'SoftwareSourceCode'),
+    `GET ${path}: missing canonical #software SoftwareApplication/SoftwareSourceCode entity`
+  );
+  assert.equal(sw.softwareVersion, '0.1.0', `GET ${path}: unexpected #software softwareVersion`);
+  assert.equal(sw.operatingSystem, 'macOS, Linux, Windows', `GET ${path}: unexpected #software operatingSystem`);
+  assert.equal(sw.codeRepository, 'https://github.com/Ordinality-Labs/ordinality', `GET ${path}: unexpected #software codeRepository`);
+  assert.ok(String(sw.license || '').includes('LICENSE'), `GET ${path}: #software missing license URL`);
+  assert.equal(sw.programmingLanguage, 'Rust', `GET ${path}: #software missing programmingLanguage "Rust"`);
+  assert.equal(sw.installUrl, `${origin}/try/`, `GET ${path}: #software missing installUrl ${origin}/try/`);
+  assert.equal(sw.softwareHelp, `${origin}/docs/`, `GET ${path}: #software missing softwareHelp ${origin}/docs/`);
+  assert.equal(sw.isAccessibleForFree, true, `GET ${path}: #software missing isAccessibleForFree true`);
+
+  const primaryType = primaryPageNodeTypeByRoute[path];
+  const primaryNode = path === '/'
+    ? doc['@graph'].find(node => node && node['@id'] === `${origin}/#website`)
+    : doc['@graph'].find(node => hasJsonLdType(node, primaryType));
+  assert.ok(primaryNode, `GET ${path}: missing ${primaryType} node`);
+  const socialStem = socialAssetPath.replace(/^\/assets\//, '').replace(/\.jpg$/, '');
+  const socialStemEscaped = socialStem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.ok(
+    primaryNode.image &&
+      typeof primaryNode.image === 'object' &&
+      hasJsonLdType(primaryNode.image, 'ImageObject') &&
+      primaryNode.image.width === 1200 &&
+      primaryNode.image.height === 630 &&
+      new RegExp(`^${origin}/assets/${socialStemEscaped}\\.[0-9a-f]{16}\\.jpg$`).test(String(primaryNode.image.url || '')),
+    `GET ${path}: ${primaryType} missing valid 1200x630 fingerprinted ${socialStem} ImageObject`
+  );
+  assert.match(String(primaryNode.dateModified || ''), ISO_DATE_RE, `GET ${path}: ${primaryType} missing valid ISO dateModified`);
+  if (path !== '/') {
+    assert.equal(primaryNode.isPartOf?.['@id'], `${origin}/#website`, `GET ${path}: ${primaryType} missing isPartOf @id`);
+    assert.equal(primaryNode.publisher?.['@id'], `${origin}/#organization`, `GET ${path}: ${primaryType} missing publisher @id`);
+    assert.equal(primaryNode.about?.['@id'], `${origin}/#software`, `GET ${path}: ${primaryType} missing about @id`);
+  }
+  if (path === '/how-it-works/' || path === '/try/') {
+    assert.ok(Array.isArray(primaryNode.step) && primaryNode.step.length > 0, `GET ${path}: HowTo missing non-empty step array`);
+    primaryNode.step.forEach((step, idx) => {
+      assert.ok(
+        step &&
+          typeof step === 'object' &&
+          hasJsonLdType(step, 'HowToStep') &&
+          step.position === idx + 1 &&
+          typeof step.name === 'string' &&
+          step.name.trim().length > 0 &&
+          typeof step.text === 'string' &&
+          step.text.trim().length > 0,
+        `GET ${path}: HowTo step ${idx + 1} must be a valid HowToStep`
+      );
+    });
+  }
   if (path === '/pricing/') {
     const appliance = doc['@graph'].find(node => node && node['@id'] === `${origin}/#appliance`);
     assert.ok(
@@ -256,37 +335,32 @@ export function assertRouteJsonLd(path, html, origin, { billingMode = 'preview' 
       String(appliance.softwareHelp || '').includes('deploy/appliance/README.md'),
       `GET ${path}: #appliance must reference deploy/appliance/README.md`
     );
+    const actualOfferIds = Array.isArray(appliance.offers)
+      ? appliance.offers.map(o => (o && typeof o === 'object' ? o['@id'] : ''))
+      : [];
+    assert.deepEqual(
+      actualOfferIds,
+      ['pilot', 'team', 'enterprise'].map(tier => `${origin}/pricing/#offer-${tier}`),
+      `GET ${path}: #appliance.offers must reference Pilot, Team, and Enterprise offer @ids`
+    );
   }
   if (path === '/docs/') {
-    const article = doc['@graph'].find(node => hasJsonLdType(node, 'TechArticle'));
-    assert.ok(article, 'GET /docs/: missing TechArticle node');
-    const meop = article.mainEntityOfPage;
+    const meop = primaryNode.mainEntityOfPage;
     assert.ok(
       meop === `${origin}/docs/` ||
         (meop && typeof meop === 'object' && hasJsonLdType(meop, 'WebPage') && meop['@id'] === `${origin}/docs/`),
       'GET /docs/: TechArticle missing valid mainEntityOfPage'
     );
-    assert.ok(
-      article.image &&
-        typeof article.image === 'object' &&
-        hasJsonLdType(article.image, 'ImageObject') &&
-        article.image.width === 1200 &&
-        article.image.height === 630 &&
-        new RegExp(`^${origin}/assets/social-docs\\.[0-9a-f]{16}\\.jpg$`).test(String(article.image.url || '')),
-      'GET /docs/: TechArticle missing valid 1200x630 fingerprinted social-docs ImageObject'
-    );
-    assert.match(String(article.dateModified || ''), ISO_DATE_RE, 'GET /docs/: TechArticle missing valid ISO dateModified');
     const expectedSections = extractDocsHeadingsFromHtml(html);
     assert.deepEqual(
-      article.articleSection,
+      primaryNode.articleSection,
       expectedSections,
       'GET /docs/: TechArticle.articleSection must match visible <h2> headings'
     );
     assert.ok(
-      article.articleSection.some(section => String(section).includes('MCP')),
+      primaryNode.articleSection.some(section => String(section).includes('MCP')),
       'GET /docs/: TechArticle.articleSection must include MCP'
     );
-    return { dateModified: article.dateModified };
   }
-  return {};
+  return { dateModified: primaryNode.dateModified };
 }

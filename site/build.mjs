@@ -211,17 +211,24 @@ addText('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin
 
 const protoDir = new URL('../docs/prototypes/', import.meta.url);
 const readProto = name => readFileSync(new URL(name, protoDir), 'utf8');
+const workbenchSourcePaths = [
+  'site/build_workbench.mjs', 'site/workbench-masthead.css',
+  ...['index.html', 'cli-envelope.js', ...workbenchCoreCssFiles, ...Object.values(workbenchLazyCssChunks).flat(), ...workbenchCoreJsFiles, ...Object.values(workbenchLazyChunks).flat()].map(n => `docs/prototypes/${n}`)
+];
+pageLastModByPath.set('/workbench/', lastModDate(repoRoot, workbenchSourcePaths));
 let workbenchSummary = null;
 if (existsSync(new URL('index.html', protoDir))) {
-  workbenchSummary = bundleWorkbench({ readProto, read, createHash, addStaticText, addText, workbenchAssetUrls, cspHashes, origin, workbenchSocialCard: getSocialCard('/workbench/'), renderMasthead, buildWorkbenchJsonLd, escapeHtmlAttr, escapeHtmlText, rewriteAssetRefs, minifyCss, minifyJs, minifyHtml });
+  const workbenchSocialCard = getSocialCard('/workbench/');
+  workbenchSummary = bundleWorkbench({
+    readProto, read, createHash, addStaticText, addText, workbenchAssetUrls, cspHashes, origin,
+    workbenchSocialCard, workbenchSocialImagePath: assetUrls.get(workbenchSocialCard.assetPath) || workbenchSocialCard.assetPath,
+    workbenchDateModified: pageLastModByPath.get('/workbench/') || '',
+    renderMasthead, buildWorkbenchJsonLd, escapeHtmlAttr, escapeHtmlText, rewriteAssetRefs, minifyCss, minifyJs, minifyHtml
+  });
 }
 addText('/llms.txt', 'text/plain', buildLlmsTxt({ origin, pages, repoDocEntries }));
 addText('/llms-full.txt', 'text/plain', buildLlmsFullTxt({ origin, repo, docs, docsIndexUrl, walkthrough, pages, renderedPages, workbenchSummary }));
 if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
-  const workbenchSourcePaths = [
-    'site/build_workbench.mjs', 'site/workbench-masthead.css',
-    ...['index.html', 'cli-envelope.js', ...workbenchCoreCssFiles, ...Object.values(workbenchLazyCssChunks).flat(), ...workbenchCoreJsFiles, ...Object.values(workbenchLazyChunks).flat()].map(n => `docs/prototypes/${n}`)
-  ];
   const sitemapRoutes = [
     ...pages.map(([path, id]) => [path, [`site/${id}.html`, 'site/layout.html', ...(routeExtraSources[path] || [])]]),
     ['/workbench/', workbenchSourcePaths]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""JSON-LD regression unit tests for /pricing/ and /docs/ in site/site_audit.py."""
+"""JSON-LD regression unit tests across all indexable routes in site/site_audit.py."""
 
 from __future__ import annotations
 
@@ -47,10 +47,10 @@ class SiteAuditJsonLdTests(unittest.TestCase):
             build_jsonld = site_copy / "build_jsonld.mjs"
             text = build_jsonld.read_text(encoding="utf-8")
             team_target = (
-                "      commercialOffer('Team (per seat / month, billed annually)', `${url}#pricing-configurator`, avail, '49', 1, 50, 1, 'MON', 'month', '$49 USD per seat per month, billed annually ($588 USD per seat per year) for 1 to 50 seats.'),"
+                "      commercialOffer(commercialOfferIds.team, 'Team (per seat / month, billed annually)', `${url}#pricing-configurator`, avail, '49', 1, 50, 1, 'MON', 'month', '$49 USD per seat per month, billed annually ($588 USD per seat per year) for 1 to 50 seats.'),"
             )
             team_replacement = (
-                "      { ...commercialOffer('Team (per seat / month, billed annually)', `${url}#pricing-configurator`, avail, '49', 1, 50, 1, 'MON', 'month', '$49 USD per seat per month, billed annually ($588 USD per seat per year) for 1 to 50 seats.'), price: '49', itemOffered: swRef, priceSpecification: { '@type': 'PriceSpecification', price: '49', priceCurrency: 'USD' } },"
+                "      { ...commercialOffer(commercialOfferIds.team, 'Team (per seat / month, billed annually)', `${url}#pricing-configurator`, avail, '49', 1, 50, 1, 'MON', 'month', '$49 USD per seat per month, billed annually ($588 USD per seat per year) for 1 to 50 seats.'), price: '49', itemOffered: swRef, priceSpecification: { '@type': 'PriceSpecification', price: '49', priceCurrency: 'USD' } },"
             )
             self.assertIn(team_target, text)
             updated = text.replace(team_target, team_replacement, 1)
@@ -112,11 +112,14 @@ class SiteAuditJsonLdTests(unittest.TestCase):
             text = build_jsonld.read_text(encoding="utf-8")
             updated = (
                 text.replace("          mainEntityOfPage: { '@type': 'WebPage', '@id': url },\n", "", 1)
-                .replace("          image: { '@type': 'ImageObject', url: `${origin}${socialImagePath}`, width: 1200, height: 630 },\n", "", 1)
-                .replace("          dateModified, ", "          ", 1)
                 .replace(
                     "          articleSection: extractDocsArticleSections(mainHtml)",
                     "          articleSection: ['Signed history', 'TUI, editor & walkthrough']",
+                    1,
+                )
+                .replace(
+                    "        crumb: 'Docs', url, socialImagePath, dateModified",
+                    "        crumb: 'Docs', url, socialImagePath: '', dateModified: ''",
                     1,
                 )
             )
@@ -129,6 +132,116 @@ class SiteAuditJsonLdTests(unittest.TestCase):
             self.assertIn("/docs/: TechArticle missing valid ISO dateModified", joined)
             self.assertIn("/docs/: TechArticle.articleSection", joined)
             self.assertIn("/docs/: TechArticle.articleSection must include MCP", joined)
+
+    def test_rejects_missing_site_entities_and_primary_links_on_non_home_routes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            build_jsonld = site_copy / "build_jsonld.mjs"
+            text = build_jsonld.read_text(encoding="utf-8")
+            status_target = (
+                "    if (path === '/status/') {\n"
+                "      return renderPageGraph({\n"
+                "        primaryNode: { '@type': 'FAQPage', '@id': `${url}#faq`, name: title, description, url, inLanguage: 'en', mainEntity: extractStatusLimitationsFaq(mainHtml) },\n"
+                "        crumb: 'Project status', url, socialImagePath, dateModified\n"
+                "      });\n"
+                "    }"
+            )
+            status_replacement = (
+                "    if (path === '/status/') {\n"
+                "      return renderJsonLd([\n"
+                "        { '@type': 'FAQPage', '@id': `${url}#faq`, name: title, description, url, inLanguage: 'en', image: socialImage(socialImagePath), dateModified, mainEntity: extractStatusLimitationsFaq(mainHtml) },\n"
+                "        breadcrumb('Project status', url)\n"
+                "      ]);\n"
+                "    }"
+            )
+            self.assertIn(status_target, text)
+            build_jsonld.write_text(text.replace(status_target, status_replacement, 1), encoding="utf-8")
+            errors = site_audit.audit_build_and_worker(site_copy)
+            joined = "\n".join(errors)
+            self.assertIn("/status/: JSON-LD @graph missing @type Organization", joined)
+            self.assertIn("/status/: JSON-LD @graph missing @type WebSite", joined)
+            self.assertIn("/status/: JSON-LD @graph missing @type SoftwareApplication", joined)
+            self.assertIn("/status/: JSON-LD @graph missing @type SoftwareSourceCode", joined)
+            self.assertIn("/status/: FAQPage missing isPartOf @id https://ordinality.dev/#website", joined)
+            self.assertIn("/status/: FAQPage missing publisher @id https://ordinality.dev/#organization", joined)
+            self.assertIn("/status/: FAQPage missing about @id https://ordinality.dev/#software", joined)
+
+    def test_rejects_missing_non_docs_dates_and_images(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            build_jsonld = site_copy / "build_jsonld.mjs"
+            text = build_jsonld.read_text(encoding="utf-8")
+            home_target = "    if (path === '/') return renderJsonLd(canonicalSiteEntities(description, { socialImagePath, dateModified }));"
+            howto_target = "      crumb, url, socialImagePath, dateModified"
+            wb_target = "      crumb: 'Workbench', url, socialImagePath, dateModified"
+            self.assertIn(home_target, text)
+            self.assertIn(howto_target, text)
+            self.assertIn(wb_target, text)
+            updated = (
+                text.replace(home_target, "    if (path === '/') return renderJsonLd(canonicalSiteEntities(description));", 1)
+                .replace(howto_target, "      crumb, url, socialImagePath: '', dateModified: ''", 1)
+                .replace(wb_target, "      crumb: 'Workbench', url, socialImagePath: '', dateModified: ''", 1)
+            )
+            build_jsonld.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_build_and_worker(site_copy)
+            joined = "\n".join(errors)
+            self.assertIn("/: WebSite missing valid 1200x630 fingerprinted social ImageObject", joined)
+            self.assertIn("/: WebSite missing valid ISO dateModified", joined)
+            self.assertIn("/how-it-works/: HowTo missing valid 1200x630 fingerprinted social-how-it-works ImageObject", joined)
+            self.assertIn("/how-it-works/: HowTo missing valid ISO dateModified", joined)
+            self.assertIn("/workbench/: WebApplication missing valid 1200x630 fingerprinted social-workbench ImageObject", joined)
+            self.assertIn("/workbench/: WebApplication missing valid ISO dateModified", joined)
+            self.assertIn("/workbench/: missing JSON-LD dateModified to match /sitemap.xml <lastmod>", joined)
+
+    def test_rejects_missing_appliance_offers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            build_jsonld = site_copy / "build_jsonld.mjs"
+            text = build_jsonld.read_text(encoding="utf-8")
+            target = "    author: orgRef, publisher: orgRef,\n    offers: Object.values(commercialOfferIds).map(id => ({ '@id': id }))"
+            self.assertIn(target, text)
+            build_jsonld.write_text(text.replace(target, "    author: orgRef, publisher: orgRef", 1), encoding="utf-8")
+            errors = site_audit.audit_build_and_worker(site_copy)
+            joined = "\n".join(errors)
+            self.assertIn("/pricing/: #appliance.offers must reference", joined)
+
+    def test_rejects_missing_software_source_code_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            build_jsonld = site_copy / "build_jsonld.mjs"
+            text = build_jsonld.read_text(encoding="utf-8")
+            target = (
+                "        programmingLanguage: 'Rust', isAccessibleForFree: true,\n"
+                "        url: `${origin}/`, installUrl: `${origin}/try/`, softwareHelp: `${origin}/docs/`,"
+            )
+            self.assertIn(target, text)
+            build_jsonld.write_text(text.replace(target, "        url: `${origin}/`,", 1), encoding="utf-8")
+            errors = site_audit.audit_build_and_worker(site_copy)
+            joined = "\n".join(errors)
+            self.assertIn('/: #software missing programmingLanguage "Rust"', joined)
+            self.assertIn("/: #software missing installUrl https://ordinality.dev/try/", joined)
+            self.assertIn("/: #software missing softwareHelp https://ordinality.dev/docs/", joined)
+            self.assertIn("/: #software missing isAccessibleForFree true", joined)
+
+    def test_rejects_missing_howto_steps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            build_jsonld = site_copy / "build_jsonld.mjs"
+            text = build_jsonld.read_text(encoding="utf-8")
+            target = "      primaryNode: { '@type': 'HowTo', '@id': `${url}#howto`, name, description, url, inLanguage: 'en', step },"
+            self.assertIn(target, text)
+            build_jsonld.write_text(
+                text.replace(
+                    target,
+                    "      primaryNode: { '@type': 'HowTo', '@id': `${url}#howto`, name, description, url, inLanguage: 'en', step: [] },",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            joined = "\n".join(errors)
+            self.assertIn("/how-it-works/: HowTo missing non-empty step array", joined)
+            self.assertIn("/try/: HowTo missing non-empty step array", joined)
 
 
 if __name__ == "__main__":

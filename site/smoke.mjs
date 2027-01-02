@@ -323,7 +323,8 @@ const bodiesByRoute = new Map();
 const etagsByRoute = new Map();
 let homeHtml = '';
 let workbenchHtml = '';
-let docsDateModified = '';
+const jsonLdDateModifiedByRoute = new Map();
+const sitemapLastModByRoute = new Map();
 
 for (const [path, expectedType] of expectedRoutes) {
   const isHtml = expectedType.startsWith('text/html');
@@ -388,10 +389,11 @@ for (const [path, expectedType] of expectedRoutes) {
     );
 
     const jsonLdInfo = assertRouteJsonLd(path, html, origin, {
-      billingMode: billingOrigin ? 'live' : 'preview'
+      billingMode: billingOrigin ? 'live' : 'preview',
+      socialAssetPath: socialCardByRoute.get(path)?.assetPath || ''
     });
-    if (path === '/docs/' && jsonLdInfo?.dateModified) {
-      docsDateModified = jsonLdInfo.dateModified;
+    if (jsonLdInfo?.dateModified) {
+      jsonLdDateModifiedByRoute.set(path, jsonLdInfo.dateModified);
     }
     if (path === '/workbench/') {
       assert.ok(
@@ -456,12 +458,9 @@ for (const [path, expectedType] of expectedRoutes) {
         ISO_LASTMOD_RE,
         `GET /sitemap.xml: invalid <lastmod> value ${lastmodMatch[1]}`
       );
-      if (entry.includes(`<loc>${origin}/docs/</loc>`) && docsDateModified) {
-        assert.equal(
-          docsDateModified,
-          lastmodMatch[1],
-          `GET /docs/: TechArticle.dateModified (${docsDateModified}) must match /sitemap.xml <lastmod> (${lastmodMatch[1]})`
-        );
+      const locMatch = entry.match(new RegExp(`<loc>${escapeRegex(origin)}([^<]+)</loc>`));
+      if (locMatch) {
+        sitemapLastModByRoute.set(locMatch[1], lastmodMatch[1]);
       }
     }
   } else if (path === '/llms.txt' || path === '/llms-full.txt') {
@@ -489,6 +488,18 @@ for (const [path, expectedType] of expectedRoutes) {
   assert.equal(headBytes.byteLength, 0, `HEAD ${path}: expected empty body`);
 
   await assert304Variants(path, etag, expectedCacheControl, isWorkbench, isBilling);
+}
+
+for (const route of indexableHtmlPaths) {
+  const jsonLdDate = jsonLdDateModifiedByRoute.get(route);
+  const sitemapDate = sitemapLastModByRoute.get(route);
+  assert.ok(jsonLdDate, `GET ${route}: missing JSON-LD dateModified`);
+  assert.ok(sitemapDate, `GET /sitemap.xml: missing <lastmod> for ${route}`);
+  assert.equal(
+    jsonLdDate,
+    sitemapDate,
+    `GET ${route}: JSON-LD dateModified (${jsonLdDate}) must match /sitemap.xml <lastmod> (${sitemapDate})`
+  );
 }
 
 const tryJsPath = assetRedirects['/assets/site-try.js'];
