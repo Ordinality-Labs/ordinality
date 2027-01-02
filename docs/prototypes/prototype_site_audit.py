@@ -97,9 +97,9 @@ def _run_cli_contract_audit(
 
         return audit_directory(target_dir, repo_root=repo_root, rel_prefix=rel_prefix)
     except ModuleNotFoundError:
-        verifier = repo_root / "scripts" / "cli_contract_audit.py"
+        verifier = REPO_ROOT / "scripts" / "cli_contract_audit.py"
         if verifier.is_file():
-            root_str = str(repo_root.resolve())
+            root_str = str(REPO_ROOT.resolve())
             if root_str not in sys.path:
                 sys.path[:0] = [root_str]
             try:
@@ -127,7 +127,7 @@ def _run_cli_contract_audit(
                 str(repo_root),
                 "--json",
             ],
-            cwd=str(repo_root),
+            cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
             check=False,
@@ -295,6 +295,7 @@ def audit_site_assets(
     tokens_path: Path = TOKENS_CSS,
     external_cdn_patterns: tuple[tuple[str, re.Pattern[str]], ...] = SITE_EXTERNAL_CDN_PATTERNS,
     prototype_dir: Path | None = None,
+    repo_root: Path | None = None,
 ) -> dict[str, object]:
     """Audit public site/ HTML, CSS, and JS for zero clutter, zero CDN loads, and shared tokens.css."""
     errors: list[str] = []
@@ -394,7 +395,12 @@ def audit_site_assets(
                 + ", ".join(duplicated)
             )
 
-    cli_contract_report = _run_site_cli_contract_audit(site_dir)
+    resolved_repo_root = (
+        repo_root
+        if repo_root is not None
+        else (site_dir.parent if (site_dir.parent / "crates").is_dir() else REPO_ROOT)
+    )
+    cli_contract_report = _run_site_cli_contract_audit(site_dir, repo_root=resolved_repo_root)
     for err in cli_contract_report.get("errors", []):  # type: ignore[union-attr]
         errors.append(f"{err['file']}:{err['line']}: {err['error']}")
 
@@ -418,6 +424,10 @@ def audit_site_assets(
 
 def run_site_only_audit(
     *,
+    site_dir: Path = SITE_DIR,
+    tokens_path: Path = TOKENS_CSS,
+    prototype_dir: Path | None = None,
+    repo_root: Path | None = None,
     emit_json: bool = False,
     external_cdn_patterns: tuple[tuple[str, re.Pattern[str]], ...] = SITE_EXTERNAL_CDN_PATTERNS,
     audit_fn=audit_site_assets,
@@ -426,7 +436,16 @@ def run_site_only_audit(
     import json
     import sys
 
-    report = audit_fn(external_cdn_patterns=external_cdn_patterns)
+    if audit_fn is audit_site_assets:
+        report = audit_fn(
+            site_dir=site_dir,
+            tokens_path=tokens_path,
+            external_cdn_patterns=external_cdn_patterns,
+            prototype_dir=prototype_dir,
+            repo_root=repo_root,
+        )
+    else:
+        report = audit_fn(external_cdn_patterns=external_cdn_patterns)
     if emit_json:
         print(json.dumps(report, indent=2))
         return 0 if report["passed"] else 1

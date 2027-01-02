@@ -484,16 +484,17 @@ class StaticClippyWorkflowContractTest(unittest.TestCase):
             "SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}",
         ):
             self.assertIn(env_line, workflow_text)
+        windows_text = (ROOT / ".github" / "workflows" / "windows-checks.yml").read_text(encoding="utf-8")
         windows_static_match = re.search(
             r"^  windows_static:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-            workflow_text,
+            windows_text,
             flags=re.MULTILINE | re.DOTALL,
         )
-        self.assertIsNotNone(windows_static_match, "missing windows_static job in check.yml")
+        self.assertIsNotNone(windows_static_match, "missing windows_static job in windows-checks.yml")
         assert windows_static_match is not None
         windows_static_body = windows_static_match.group(1)
         self.assertIn(
-            "SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}",
+            "SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && inputs.cache_pruning != 'true') && inputs.firewall_provenance_clippy || 'true' }}",
             windows_static_body,
         )
         self.assertIn(
@@ -503,13 +504,13 @@ class StaticClippyWorkflowContractTest(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "macos_clippy step script requires POSIX bash")
     def test_macos_clippy_scopes_packages_and_sign_https_in_workflow(self) -> None:
-        workflow_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        workflow_text = (ROOT / ".github" / "workflows" / "macos-checks.yml").read_text(encoding="utf-8")
         tested_match = re.search(
             r"^  MACOS_TESTED_PACKAGES: >-\n((?:    -p [A-Za-z0-9_-]+\n)+)",
             workflow_text,
             flags=re.MULTILINE,
         )
-        self.assertIsNotNone(tested_match, "missing MACOS_TESTED_PACKAGES in check.yml")
+        self.assertIsNotNone(tested_match, "missing MACOS_TESTED_PACKAGES in macos-checks.yml")
         assert tested_match is not None
         macos_tested_env = " ".join(tested_match.group(1).split())
         all_macos_crates = re.findall(r"-p ([A-Za-z0-9_-]+)", macos_tested_env)
@@ -520,12 +521,12 @@ class StaticClippyWorkflowContractTest(unittest.TestCase):
             workflow_text,
             flags=re.MULTILINE | re.DOTALL,
         )
-        self.assertIsNotNone(job_match, "missing macos_clippy job in check.yml")
+        self.assertIsNotNone(job_match, "missing macos_clippy job in macos-checks.yml")
         assert job_match is not None
         macos_clippy_body = job_match.group(1)
         for env_line in (
-            "SCOPE_CLIPPY_PACKAGES: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.static_clippy_packages || 'workspace' }}",
-            "SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}",
+            "SCOPE_CLIPPY_PACKAGES: ${{ (github.event_name == 'pull_request' && inputs.cache_pruning != 'true') && inputs.static_clippy_packages || 'workspace' }}",
+            "SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && inputs.cache_pruning != 'true') && inputs.sign_https_clippy || 'true' }}",
         ):
             self.assertIn(env_line, macos_clippy_body)
 

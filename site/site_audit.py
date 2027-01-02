@@ -139,6 +139,7 @@ SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
 if str(REPO_ROOT) not in sys.path:
     py_site.addsitedir(str(REPO_ROOT))
+from scripts.audit_root import add_root_arguments, resolve_audit_root
 REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
 DOCS_URL = f"{REPO_URL}/blob/main/docs"
 WALKTHROUGH_URL = "/workbench/"
@@ -700,6 +701,7 @@ def run_audit(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit site/ parity, CSS cascade, 404, and Worker build.")
+    add_root_arguments(parser, default=None)
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report.")
     parser.add_argument("--skip-build", action="store_true", help="Run static parity checks only and skip Node build/Worker runtime probe.")
     parser.add_argument("--reuse-build", action="store_true", help="Reuse existing site/dist/worker.mjs and site/dist/public/ instead of rebuilding with node site/build.mjs.")
@@ -710,7 +712,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--live-origin", default="https://ordinality.dev", help="Origin to audit when --check-live is enabled (default: https://ordinality.dev).")
     args = parser.parse_args(argv)
 
+    if args.root is not None:
+        try:
+            target_root = resolve_audit_root(args.root, REPO_ROOT)
+        except ValueError as exc:
+            print(f"AUDIT FAILED: {exc}", file=sys.stderr)
+            return 2
+        target_site_dir = target_root / "site"
+    else:
+        target_root = REPO_ROOT
+        target_site_dir = SITE_DIR
+
     report = run_audit(
+        site_dir=target_site_dir,
+        repo_root=target_root,
         skip_build=args.skip_build,
         reuse_build=args.reuse_build,
         check_external_links=args.check_external_links,
