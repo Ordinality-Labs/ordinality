@@ -136,8 +136,12 @@ fn write_batch_fallback_prefetches_eligible_uncached_entries_via_get_batch() {
 
     let counting = CountingStore::new(f.repo.store());
     let mut cache = TreeCache::new(&counting);
-    // Warm `cached_e` into TreeCache so prefetch must skip it.
+    // Warm `cached_e` into TreeCache so prefetch must skip it, and load `from`
+    // (`to_root`) as `build_precomputed_plan` does in real checkouts so Windows
+    // symlink `link_names_dir` classification hits TreeCache instead of doing a
+    // cold `store.get(&from)`.
     cache.prefetch_objects(&[&cached_e.target]);
+    cache.load(&from).unwrap();
     assert!(cache.get_blob(&cached_e.target).is_some());
     counting.reset_counts();
 
@@ -187,6 +191,7 @@ fn write_batch_fallback_prefetches_eligible_uncached_entries_via_get_batch() {
 
     super::dir_cache::checkout_probe::reset();
     ctx.write_same_depth(&writes, &actions).unwrap();
+    assert!(!ctx.link_names_dir(b"link.txt", b"alpha.txt"));
     let probe = super::dir_cache::checkout_probe::counts();
     drop(ctx);
 
