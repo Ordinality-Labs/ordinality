@@ -32,7 +32,6 @@ use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
-use crate::revset;
 use crate::wc::checkout;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
@@ -496,12 +495,10 @@ fn prepare_merge_prompt(
             return Ok(None);
         }
         if !args.no_ff {
-            let ours_ancestors = revset::ancestors_of_with(store, [ours.clone()])?;
-            if ours_ancestors.contains(theirs) {
+            if cache.is_ancestor_of_any(theirs, [ours])? {
                 return Ok(None);
             }
-            let theirs_ancestors = revset::ancestors_of_with(store, [theirs.clone()])?;
-            if theirs_ancestors.contains(ours) {
+            if cache.is_ancestor_of_any(ours, [theirs])? {
                 return Ok(None);
             }
         }
@@ -589,7 +586,7 @@ fn resolve_merge_parents(
     }
 }
 
-fn compute_merge(
+pub(super) fn compute_merge(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
@@ -624,12 +621,10 @@ fn compute_merge(
             return Ok(MergeOutcomePlan::UpToDate);
         }
         if !args.no_ff {
-            let ours_ancestors = revset::ancestors_of_with(store, [ours.clone()])?;
-            if ours_ancestors.contains(theirs) {
+            if cache.is_ancestor_of_any(theirs, [ours])? {
                 return Ok(MergeOutcomePlan::UpToDate);
             }
-            let theirs_ancestors = revset::ancestors_of_with(store, [theirs.clone()])?;
-            if theirs_ancestors.contains(ours) {
+            if cache.is_ancestor_of_any(ours, [theirs])? {
                 let theirs_change = load_change(store, theirs)?;
                 ensure_no_existing_conflicts(
                     &mut cache,
