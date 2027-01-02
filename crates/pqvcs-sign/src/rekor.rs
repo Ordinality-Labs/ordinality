@@ -19,7 +19,7 @@ use crate::error::ToolError;
 use crate::https::{https_get_utf8, https_post_json_utf8};
 use crate::json::Json;
 use crate::json::{parse_json, JsonValue};
-use crate::tlog::{TlogSubmissionContext, VerifiedTlogProof};
+use crate::tlog::{SubmittedTlogProof, TlogSubmissionContext, VerifiedTlogProof};
 use crate::verify::{BatchVerifyCache, RekorCheckpointCacheKey};
 
 pub(crate) mod key_cache;
@@ -67,7 +67,7 @@ pub(crate) fn submit_statement_to_rekor(
     sig_bytes: &[u8],
     ca_bundle: Option<&Path>,
     ctx: &TlogSubmissionContext,
-) -> Result<(String, VerifiedTlogProof), ToolError> {
+) -> Result<SubmittedTlogProof, ToolError> {
     let sig_file = SignatureFile::decode(sig_bytes)
         .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))?;
     let stmt = sig_file
@@ -150,7 +150,7 @@ pub(crate) fn submit_statement_to_rekor(
                 false,
                 Some(ctx.verify_cache()),
             )?;
-            Ok((proof_json, verified))
+            Ok(SubmittedTlogProof::new(proof_json, parsed_proof, verified))
         },
     )
 }
