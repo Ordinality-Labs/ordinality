@@ -480,3 +480,128 @@ fn verify_one_bundle_defers_available_parallelism_probe_for_plain_small_bundle()
 
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn verify_one_bundle_explicit_oidc_attestation_overrides_embedded_and_handles_missing_embedded() {
+    let _pool_guard = OIDC_POOL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-sign-bundle-oidc-override-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let issuer = "https://token.actions.githubusercontent.com";
+    let repo = "Ordinality-Labs/demo";
+    let eph = KeyPair::generate(Profile::Default).unwrap();
+    let now_ms = SystemClock.now();
+    let (jwks_json, att_json) = build_test_oidc_fixture(issuer, repo, &eph, now_ms);
+    let att_path = dir.join("explicit.oidc.json");
+    let bad_att_path = dir.join("broken.oidc.json");
+    fs::write(&att_path, &att_json).unwrap();
+    fs::write(&bad_att_path, "{not-valid-json").unwrap();
+
+    let artifact = dir.join("artifact.bin");
+    let data = b"explicit oidc override payload\n";
+    fs::write(&artifact, data).unwrap();
+    let (digest, length) =
+        ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
+    let sig_file = SignatureFile::sign(
+        &eph,
+        digest,
+        length,
+        Claims::new(now_ms).with_name(b"artifact.bin"),
+    )
+    .unwrap();
+    let sig_bytes = sig_file.encode().unwrap();
+
+    // 1. Bundle without embedded OIDC attestation succeeds with explicit --oidc-attestation.
+    let no_oidc_bundle = dir.join("no-oidc.pqbundle");
+    fs::write(
+        &no_oidc_bundle,
+        PqBundle::from_signature(sig_bytes.clone(), BundleVerificationMaterial::default())
+            .to_json_string(),
+    )
+    .unwrap();
+
+    let mut args = make_verify_args(vec![artifact.clone()], Vec::new(), None, None, None);
+    args.bundle = Some(no_oidc_bundle);
+    args.oidc_issuer = Some(issuer.to_owned());
+    args.oidc_repo = Some(repo.to_owned());
+    args.oidc_attestation = Some(att_path.clone());
+    let mut ctx = make_verify_ctx(Vec::new(), None, false, None);
+    ctx.oidc_mode = true;
+    ctx.oidc_jwks = Some(make_test_jwks_resolver(issuer, &jwks_json));
+
+    let seq = verify_one_with_parallelism(&artifact, &ctx, &args, 1);
+    let par = verify_one_with_parallelism(&artifact, &ctx, &args, 4);
+    assert!(seq.is_ok(), "explicit OIDC override failed: {seq:?}");
+    assert_same_verify_outcome(seq, par, "bundle-explicit-oidc-no-embedded");
+
+    // 2. Explicit --oidc-attestation overrides a broken embedded OIDC attestation.
+    let broken_embedded_bundle = dir.join("broken-embedded.pqbundle");
+    let broken_vm = BundleVerificationMaterial {
+        oidc_attestation: Some(parse_json(r#"{"schema":"broken"}"#).unwrap()),
+        ..Default::default()
+    };
+    fs::write(
+        &broken_embedded_bundle,
+        PqBundle::from_signature(sig_bytes, broken_vm).to_json_string(),
+    )
+    .unwrap();
+    args.bundle = Some(broken_embedded_bundle);
+    let seq = verify_one_with_parallelism(&artifact, &ctx, &args, 1);
+    let par = verify_one_with_parallelism(&artifact, &ctx, &args, 4);
+    assert!(
+        seq.is_ok(),
+        "explicit OIDC override over broken embedded failed: {seq:?}"
+    );
+    assert_same_verify_outcome(seq, par, "bundle-explicit-oidc-overrides-embedded");
+
+    // 3. Malformed explicit --oidc-attestation preserves file path in parse error.
+    args.oidc_attestation = Some(bad_att_path.clone());
+    let err = verify_one_with_parallelism(&artifact, &ctx, &args, 1).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains(&bad_att_path.display().to_string()),
+        "expected explicit attestation path in error, got: {err}"
+    );
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn render_signature_bundle_json_matches_pqbundle_to_json_string_byte_for_byte() {
+    let key = KeyPair::generate(Profile::Default).unwrap();
+    let tlog_key = KeyPair::generate(Profile::Default).unwrap();
+    let now_ms = SystemClock.now();
+    let data = b"byte-identical bundle rendering\n";
+    let (digest, length) =
+        ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
+    let sig_file = SignatureFile::sign(
+        &key,
+        digest,
+        length,
+        Claims::new(now_ms).with_name(b"item.bin"),
+    )
+    .unwrap();
+    let sig_bytes = sig_file.encode().unwrap();
+    let oidc_val = parse_json(r#"{"schema":"ordinality.oidc-attestation.v1","k":"v"}"#).unwrap();
+    let tlog_val = build_tlog_proof_value(&sig_file, &tlog_key, now_ms);
+    let rev_val = build_signed_revocation_value(&key, now_ms);
+    let base_vm = BundleVerificationMaterial {
+        oidc_attestation: Some(oidc_val),
+        tlog_proof: None,
+        rfc3161_timestamp_b64: Some("AQID".to_owned()),
+        revocation_manifest: Some(rev_val),
+    };
+    let streamed =
+        crate::bundle::render_signature_bundle_json(&sig_bytes, &base_vm, Some(&tlog_val));
+    let mut full_vm = base_vm;
+    full_vm.tlog_proof = Some(tlog_val);
+    let expected = PqBundle::from_signature(sig_bytes, full_vm).to_json_string();
+    assert_eq!(streamed, expected);
+}

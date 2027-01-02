@@ -15,7 +15,8 @@ use pqvcs_kernel::artifact::ArtifactDigest;
 
 use crate::base64::{decode_standard_whitespace, encode_standard};
 use crate::bundle::{
-    load_verification_material, read_bounded_json_object, write_bundle_atomic, PqBundle,
+    load_verification_material, read_bounded_json_object, render_dsse_bundle_json,
+    write_bundle_atomic,
 };
 use crate::display::escape;
 use crate::error::ToolError;
@@ -108,12 +109,12 @@ pub(crate) fn attest_with_env_and_mode(
 ) -> Result<(), ToolError> {
     let predicate_type = resolve_predicate_type(&args.predicate_type)?;
     let predicate_val = match &args.predicate {
-        Some(path) => read_bounded_json_object(path, "predicate", MAX_PREDICATE_LEN)?,
-        None if predicate_type == SLSA_PROVENANCE_V1_TYPE => proofs::build_default_slsa_predicate(
-            args.repo.as_deref(),
-            args.revision.as_deref(),
-            args.run.as_deref(),
-        )?,
+        Some(path) => Some(read_bounded_json_object(
+            path,
+            "predicate",
+            MAX_PREDICATE_LEN,
+        )?),
+        None if predicate_type == SLSA_PROVENANCE_V1_TYPE => None,
         None => {
             return Err(ToolError::Attestation(format!(
                 "--predicate <PATH> is required for predicate type '{predicate_type}'"
@@ -165,7 +166,18 @@ pub(crate) fn attest_with_env_and_mode(
             });
         });
         stmt.field_str("predicateType", &predicate_type);
-        write_json_object_field(stmt, "predicate", &predicate_val);
+        if let Some(ref val) = predicate_val {
+            write_json_object_field(stmt, "predicate", val);
+        } else {
+            stmt.field_object("predicate", |pred| {
+                proofs::write_default_slsa_predicate(
+                    pred,
+                    args.repo.as_deref(),
+                    args.revision.as_deref(),
+                    args.run.as_deref(),
+                );
+            });
+        }
     });
     let statement_json = stmt_writer.into_string();
     let pae = dsse_pae(INTOTO_PAYLOAD_TYPE, statement_json.as_bytes());
@@ -177,33 +189,32 @@ pub(crate) fn attest_with_env_and_mode(
     let sig_b64 = encode_standard(sig.bytes());
     let payload_b64 = encode_standard(statement_json.as_bytes());
 
-    let mut env_writer = JsonWriter::new();
-    env_writer.object(|env_obj| {
-        env_obj.field_str("payloadType", INTOTO_PAYLOAD_TYPE);
-        env_obj.field_str("payload", &payload_b64);
-        env_obj.field_array("signatures", |sigs| {
-            sigs.object(|s| {
-                s.field_str("keyid", &key_id_hex);
-                s.field_str("algorithm", &alg_id);
-                s.field_str("publicKey", &pubkey_hex);
-                s.field_str("sig", &sig_b64);
-            });
-        });
-    });
-    let envelope_val = parse_json(&env_writer.into_string()).map_err(ToolError::Attestation)?;
-
     let vm = load_verification_material(
         args.oidc_attestation.as_deref(),
         args.tlog_proof.as_deref(),
         args.revocation_file.as_deref(),
         args.timestamp_token.as_deref(),
     )?;
-    let bundle = PqBundle::from_dsse(envelope_val, vm);
+    let bundle_json = render_dsse_bundle_json(
+        |env_obj| {
+            env_obj.field_str("payload", &payload_b64);
+            env_obj.field_str("payloadType", INTOTO_PAYLOAD_TYPE);
+            env_obj.field_array("signatures", |sigs| {
+                sigs.object(|s| {
+                    s.field_str("algorithm", &alg_id);
+                    s.field_str("keyid", &key_id_hex);
+                    s.field_str("publicKey", &pubkey_hex);
+                    s.field_str("sig", &sig_b64);
+                });
+            });
+        },
+        &vm,
+    );
     let out_path = match &args.out {
         Some(p) => p.clone(),
         None => default_attestation_out_path(&args.file)?,
     };
-    write_bundle_atomic(&out_path, &bundle.to_json_string(), args.force)?;
+    write_bundle_atomic(&out_path, &bundle_json, args.force)?;
 
     match mode.format() {
         OutputFormat::Human => {
