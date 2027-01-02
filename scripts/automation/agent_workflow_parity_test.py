@@ -222,3 +222,24 @@ class AgentWorkflowParityMixin:
             any("examples/parallel-agents-demo/starter/src/lib.rs" in msg for msg in area_violations),
             f"expected uncovered SCIP-indexed area violation: {area_violations}",
         )
+
+        # Verify negation patterns are present and mirrored across both workflows.
+        scip_paths = extract_push_path_filter(scip_text, "paths")
+        sync_paths_ignore = extract_push_path_filter(sync_text, "paths-ignore")
+        for expected_neg in (
+            "!docs/prototypes/**",
+            "!**/test_*.py",
+            "!**/*_test.py",
+            "!scripts/**/check_*.py",
+            "!site/*smoke*.mjs",
+            "!crates/*/tests/**",
+            "!sidecars/*/tests/**",
+        ):
+            self.assertIn(expected_neg, scip_paths)
+            self.assertIn(expected_neg, sync_paths_ignore)
+        mutated_neg = sync_text.replace("      - '!docs/prototypes/**'\n", "")
+        neg_violations = find_scip_workflow_parity_violations(scip_text, mutated_neg, sample_files)
+        self.assertTrue(
+            any("does not match" in msg for msg in neg_violations),
+            f"expected mismatch violation when dropping negation pattern: {neg_violations}",
+        )
