@@ -527,6 +527,9 @@ fn journal_compacts_at_frame_count_and_byte_size_thresholds() {
     assert_eq!(loaded_large.len(), large_count + 1);
 }
 
+#[path = "stats_journal_v2_tests.rs"]
+mod v2_tests;
+
 #[test]
 #[ignore = "manual benchmark for 65,536-entry persist and load latency"]
 fn bench_tree_stats_65536() {
