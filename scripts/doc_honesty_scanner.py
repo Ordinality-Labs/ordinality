@@ -286,7 +286,7 @@ HONESTY_PREFILTER_KEYWORDS = (
     "cnsa", "fips", "notarized", "macos", "silicon", "apple-darwin", "prebuilt",
     "homebrew", "brew", "source-only", "preview", "binaries", "--port", "hsm", "cryptoki",
     "yubikey", "pkcs", "hardware-backed", "kms", "keychain", "sdk", "soc", "27001",
-    "fedramp", "criteria", "daemon", "landing", "hosted", "never", "local-only", "sandboxing", "appcontainer",
+    "fedramp", "criteria", "daemon", "landing", "hosted", "never", "local-only", "sandboxing", "containment", "appcontainer",
 )
 
 RUST_DOC_COMMENT_RE = re.compile(r"^\s*///(?:\s?(.*))?$")

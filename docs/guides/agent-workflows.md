@@ -441,26 +441,45 @@ integrations or plugins. Because `ord agent` wraps any command after `--`, you
 can launch third-party coding CLIs directly inside a scoped delegation and save
 their edits with `ord save`.
 
+Because default `workspace` sandboxing runs offline (`--network off`) and scrubs
+inherited host environment variables, pass `--network allowlist`, provider
+`--allow-host`, and `--allow-env` flags on the command line—or persist them in a
+named profile with `agent.profile.<name>.network`,
+`agent.profile.<name>.network_allowlist`, and
+`agent.profile.<name>.allow_env`. If a coding CLI reads OAuth tokens or local
+config files under your home directory instead of an API key variable, also pass
+repeatable `--allow-read` and `--allow-write` flags (or profile keys
+`allow_read` / `allow_write`) for those paths.
+
 ### Claude Code
 
 ```console
-$ ord agent --profile backend -m "fix parser edge case" -- \
+$ ord agent --profile backend \
+    --network allowlist --allow-host api.anthropic.com --allow-env ANTHROPIC_API_KEY \
+    -m "fix parser edge case" -- \
     sh -c 'claude -p "Fix the trailing-comma bug in src/parser.rs and add a unit test" && ord save -m "fix parser edge case"'
 ```
 
 ### Codex
 
 ```console
-$ ord agent --profile backend -m "add retry backoff" -- \
+$ ord agent --profile backend \
+    --network allowlist --allow-host api.openai.com --allow-env OPENAI_API_KEY \
+    -m "add retry backoff" -- \
     sh -c 'codex exec "Add exponential backoff in src/client.rs" && ord save -m "add retry backoff"'
 ```
 
 ### Aider
 
 ```console
-$ ord agent --name docs-bot --scope "docs/**" --deny-path "docs/internal/**" -m "refresh CLI examples" -- \
+$ ord agent --name docs-bot --scope "docs/**" --deny-path "docs/internal/**" \
+    --network allowlist --allow-host api.openai.com --allow-env OPENAI_API_KEY \
+    -m "refresh CLI examples" -- \
     sh -c 'aider --yes --message "Update examples in docs/guides/" && ord save -m "refresh CLI examples"'
 ```
+
+(Swap `--allow-host` and `--allow-env`—for example `api.anthropic.com` and
+`ANTHROPIC_API_KEY`—when running Aider against another model provider.)
 
 ### Reviewing and rolling back wrapped runs
 
