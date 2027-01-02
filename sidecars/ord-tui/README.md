@@ -143,7 +143,7 @@ Built-in views include an inline unified diff preview pane on the **Status** tab
 | `Space` / `c` (Diff tab) | Toggle / clear hunk selection (`ToggleHunk` / `ClearHunks`); apply selected hunks with `x` (`Restore`), `L` (`Split`), or `S` (`Squash`) |
 | `h` / `l` / `Left` / `Right`, `Home` (Diff / Blame / Conflicts) | Pan horizontally / reset horizontal scroll to column 0 when line wrap is off (`ScrollLeft` / `ScrollRight` / `ResetHScroll`) |
 | `W` (Diff / Blame / Conflicts) | Toggle code line wrapping (`ToggleWrap`) |
-| `v` (Diff / Conflicts tabs) | Toggle unified / side-by-side diff layout with syntax highlighting (`ToggleDiffLayout`) |
+| `v` (Diff / Conflicts / PRs tabs) | Toggle unified / side-by-side diff layout with syntax highlighting (`ToggleDiffLayout`) |
 | `/` (non-Log list tabs) / `f` | Incremental case-insensitive filter for the active list (`Filter`; `Enter` keeps filter, `Esc` clears) |
 | `/` / `n` / `N` (Detail pane) | Search inside focused detail pane and jump to next / previous match (`PaneSearch` / `SearchNext` / `SearchPrev`) |
 | `Enter` | Inspect diff or activate selected file, revision, or item (`Activate`) |
@@ -175,6 +175,7 @@ Built-in views include an inline unified diff preview pane on the **Status** tab
 | `w` / `a` / `c` (Workspaces tab) | Toggle live watch stream (`WatchToggle`), toggle watch filter All/Selected (`WatchFilterToggle`), or clear watch events (`WatchClear`) |
 | `F` / `p` / `P` / `Y` / `y` / `Ctrl+x` (Global) | Git Fetch (`RemoteFetch`), Pull (`RemotePull`), Push (`RemotePush`), Sync (`GitSync`), open Git menu (`GitMenu`), or cancel in-flight remote operation (`CancelRemote`) |
 | `y` / `K` / `o` / `N` / `M` (PRs tab) | PR Sync stack (`PrSync`), run readiness check (`PrCheck`), checkout PR (`PrCheckout`), create PR (`PrCreate`), or mark ready/draft (`PrReady`) |
+| `s` / `d` / `t` / `R` / `a` / `x` / `m` (PRs tab) | Cycle PR detail view Overview/Diff/Threads (`PrCycleDetailView`), view PR diff (`PrViewDiff`), view review threads (`PrViewThreads`), submit PR review (`PrReview`), reply to selected thread (`PrReply`), resolve/unresolve selected thread (`PrResolveThread`), or merge PR (`PrMerge`) |
 | `u` (other tabs) / `U` | Dry-run preview of `ord undo` (`Undo`) / `ord redo` (`Redo`) |
 | `r` | Refresh active tab in the background and mark other tabs dirty (`Refresh`) |
 | `?` / `Esc` | Toggle help overlay (`Help`) / cancel modal without mutating repo or clear active filter (`CancelOrClear`) |
