@@ -141,6 +141,7 @@ fn nextest_ci_profile(kind: RunKind) -> &'static str {
 }
 
 const FAULT_LANE_DEFAULT_WORKERS: &str = "2";
+pub(crate) const TEST_NO_FSYNC_ENV: &str = "ORD_TEST_NO_FSYNC";
 
 fn has_positive_worker_override(raw: Option<&OsStr>) -> bool {
     raw.and_then(|value| value.to_str())
@@ -152,12 +153,16 @@ pub(crate) fn lane_run_env_with_override(
     kind: RunKind,
     ci_profile: bool,
     caller_override: Option<&OsStr>,
-) -> &'static [(&'static str, &'static str)] {
-    if ci_profile
-        && kind == RunKind::FaultInjection
-        && !has_positive_worker_override(caller_override)
-    {
-        &[("ORD_TEST_WORKERS", FAULT_LANE_DEFAULT_WORKERS)]
+) -> &'static [(&'static str, Option<&'static str>)] {
+    if kind == RunKind::FaultInjection {
+        if ci_profile && !has_positive_worker_override(caller_override) {
+            &[
+                (TEST_NO_FSYNC_ENV, None),
+                ("ORD_TEST_WORKERS", Some(FAULT_LANE_DEFAULT_WORKERS)),
+            ]
+        } else {
+            &[(TEST_NO_FSYNC_ENV, None)]
+        }
     } else {
         &[]
     }
@@ -166,7 +171,7 @@ pub(crate) fn lane_run_env_with_override(
 pub(crate) fn lane_run_env(
     kind: RunKind,
     ci_profile: bool,
-) -> &'static [(&'static str, &'static str)] {
+) -> &'static [(&'static str, Option<&'static str>)] {
     lane_run_env_with_override(
         kind,
         ci_profile,
