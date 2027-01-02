@@ -76,11 +76,27 @@ pub fn refresh_dirc_entries(
     let mut tracked_attr_dirs = HashSet::new();
     let mut tracked_attr_paths: Vec<&[u8]> = Vec::new();
     let mut zeroed = Vec::new();
+    let mut all_entries_ascii = true;
+    let mut entries_sorted = true;
+    let mut prev_path: Option<&[u8]> = None;
     for (idx, entry) in entries.iter().enumerate() {
-        if let Some(dir) = tracked_gitattributes_dir(&entry.path, cfg.ignorecase) {
+        let path = entry.path.as_slice();
+        if cfg.ignorecase {
+            if all_entries_ascii && !path.is_ascii() {
+                all_entries_ascii = false;
+            }
+            if entries_sorted
+                && let Some(prev) = prev_path
+                && prev > path
+            {
+                entries_sorted = false;
+            }
+            prev_path = Some(path);
+        }
+        if let Some(dir) = tracked_gitattributes_dir(path, cfg.ignorecase) {
             tracked_attr_dirs.insert(dir);
             if cfg.ignorecase {
-                tracked_attr_paths.push(entry.path.as_slice());
+                tracked_attr_paths.push(path);
             }
         }
         if entry.stat.is_zeroed() && !entry.skip_worktree {
@@ -88,7 +104,7 @@ pub fn refresh_dirc_entries(
                 slot: idx,
                 mode: entry.mode,
                 oid: entry.oid.as_slice(),
-                path: entry.path.as_slice(),
+                path,
             });
         }
     }
@@ -98,7 +114,14 @@ pub fn refresh_dirc_entries(
     }
     if cfg.ignorecase
         && has_scoped_case_collision(
-            entries.iter().map(|entry| entry.path.as_slice()),
+            entries.len(),
+            |idx| {
+                entries
+                    .get(idx)
+                    .map_or(&[][..], |entry| entry.path.as_slice())
+            },
+            all_entries_ascii,
+            entries_sorted,
             &zeroed,
             &tracked_attr_paths,
         )
@@ -149,11 +172,27 @@ pub fn refresh_zeroed_entries(
     let mut zeroed = Vec::new();
     let mut tracked_attr_dirs = HashSet::new();
     let mut tracked_attr_paths: Vec<&[u8]> = Vec::new();
+    let mut all_entries_ascii = true;
+    let mut entries_sorted = true;
+    let mut prev_path: Option<&[u8]> = None;
     for entry in &parsed.entries {
-        if let Some(dir) = tracked_gitattributes_dir(entry.path.as_ref(), cfg.ignorecase) {
+        let path: &[u8] = entry.path.as_ref();
+        if cfg.ignorecase {
+            if all_entries_ascii && !path.is_ascii() {
+                all_entries_ascii = false;
+            }
+            if entries_sorted
+                && let Some(prev) = prev_path
+                && prev > path
+            {
+                entries_sorted = false;
+            }
+            prev_path = Some(path);
+        }
+        if let Some(dir) = tracked_gitattributes_dir(path, cfg.ignorecase) {
             tracked_attr_dirs.insert(dir);
             if cfg.ignorecase {
-                tracked_attr_paths.push(entry.path.as_ref());
+                tracked_attr_paths.push(path);
             }
         }
         if entry.stat.is_zeroed()
@@ -166,7 +205,7 @@ pub fn refresh_zeroed_entries(
                 slot: entry.offset,
                 mode: entry.mode,
                 oid: entry.oid,
-                path: entry.path.as_ref(),
+                path,
             });
         }
     }
@@ -176,7 +215,15 @@ pub fn refresh_zeroed_entries(
     }
     if cfg.ignorecase
         && has_scoped_case_collision(
-            parsed.entries.iter().map(|entry| entry.path.as_ref()),
+            parsed.entries.len(),
+            |idx| {
+                parsed
+                    .entries
+                    .get(idx)
+                    .map_or(&[][..], |entry| entry.path.as_ref())
+            },
+            all_entries_ascii,
+            entries_sorted,
             &zeroed,
             &tracked_attr_paths,
         )
@@ -245,8 +292,10 @@ fn compute_zeroed_stat_updates(
             }
         }
     }
-    let attrs = Attributes::from_work_tree(git, cfg, ancestor_dirs, tracked_attr_dirs).ok()?;
     let mut resolver = WorktreeResolver::new(git.work_tree(), cfg.ignorecase);
+    let attrs =
+        Attributes::from_work_tree(git, cfg, ancestor_dirs, tracked_attr_dirs, &mut resolver)
+            .ok()?;
 
     // Resolve attributes for every zeroed regular file before computing updates.
     let mut regular_attrs = Vec::with_capacity(zeroed.len());
@@ -378,18 +427,49 @@ fn compute_zeroed_stat_updates(
     Some(updates)
 }
 
-fn has_scoped_case_collision<'a>(
-    all_paths: impl Iterator<Item = &'a [u8]>,
+fn has_scoped_case_collision<'a, F>(
+    entry_count: usize,
+    path_at: F,
+    all_entries_ascii: bool,
+    entries_sorted: bool,
     zeroed: &[ZeroedTarget<'a>],
     tracked_attr_paths: &[&'a [u8]],
-) -> bool {
-    let mut target_folded: HashMap<Vec<u8>, &'a [u8]> =
-        HashMap::with_capacity(zeroed.len().saturating_add(tracked_attr_paths.len()));
-    for path in zeroed
-        .iter()
-        .map(|entry| entry.path)
-        .chain(tracked_attr_paths.iter().copied())
+) -> bool
+where
+    F: Fn(usize) -> &'a [u8],
+{
+    let target_count = zeroed.len().saturating_add(tracked_attr_paths.len());
+    if all_entries_ascii
+        && entries_sorted
+        && target_count > 0
+        && target_count.saturating_mul(8) <= entry_count
     {
+        return has_scoped_case_collision_sorted_ascii(
+            entry_count,
+            &path_at,
+            zeroed
+                .iter()
+                .map(|entry| entry.path)
+                .chain(tracked_attr_paths.iter().copied()),
+        );
+    }
+    has_scoped_case_collision_linear(
+        (0..entry_count).map(&path_at),
+        zeroed
+            .iter()
+            .map(|entry| entry.path)
+            .chain(tracked_attr_paths.iter().copied()),
+        target_count,
+    )
+}
+
+fn has_scoped_case_collision_linear<'a>(
+    all_paths: impl Iterator<Item = &'a [u8]>,
+    targets: impl Iterator<Item = &'a [u8]>,
+    target_cap: usize,
+) -> bool {
+    let mut target_folded: HashMap<Vec<u8>, &'a [u8]> = HashMap::with_capacity(target_cap);
+    for path in targets {
         let folded = folded_index_key(path);
         if let Some(&existing) = target_folded.get(&folded) {
             if existing != path {
@@ -410,6 +490,142 @@ fn has_scoped_case_collision<'a>(
         }
     }
     false
+}
+
+/// Zero-allocation `O(K * L * log N)` ASCII case-collision check against a
+/// byte-sorted slice of ASCII paths.
+fn has_scoped_case_collision_sorted_ascii<'a, F>(
+    entry_count: usize,
+    path_at: &F,
+    targets: impl Iterator<Item = &'a [u8]>,
+) -> bool
+where
+    F: Fn(usize) -> &'a [u8],
+{
+    if entry_count == 0 {
+        return false;
+    }
+    for target in targets {
+        if has_ascii_case_collision_in_sorted(entry_count, path_at, target) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_ascii_case_collision_in_sorted<'a, F>(entry_count: usize, path_at: &F, target: &[u8]) -> bool
+where
+    F: Fn(usize) -> &'a [u8],
+{
+    has_ascii_case_collision_range(path_at, target, 0, entry_count, 0, false)
+}
+
+fn partition_point_range(
+    mut lo: usize,
+    mut hi: usize,
+    mut pred: impl FnMut(usize) -> bool,
+) -> usize {
+    while lo < hi {
+        let mid = lo.saturating_add(hi.saturating_sub(lo) >> 1);
+        if pred(mid) {
+            lo = mid.saturating_add(1);
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+fn byte_subrange<'a, F>(path_at: &F, lo: usize, hi: usize, pos: usize, want: u8) -> (usize, usize)
+where
+    F: Fn(usize) -> &'a [u8],
+{
+    let sub_lo = partition_point_range(lo, hi, |idx| path_at(idx).get(pos) < Some(&want));
+    let sub_hi = partition_point_range(sub_lo, hi, |idx| path_at(idx).get(pos) <= Some(&want));
+    (sub_lo, sub_hi)
+}
+
+fn has_ascii_case_collision_range<'a, F>(
+    path_at: &F,
+    target: &[u8],
+    mut lo: usize,
+    mut hi: usize,
+    mut pos: usize,
+    mut differs_so_far: bool,
+) -> bool
+where
+    F: Fn(usize) -> &'a [u8],
+{
+    loop {
+        let count = hi.saturating_sub(lo);
+        if count == 0 {
+            return false;
+        }
+        if count == 1 {
+            let candidate = path_at(lo);
+            return candidate.len() == target.len()
+                && candidate != target
+                && candidate.eq_ignore_ascii_case(target);
+        }
+        let Some(&byte) = target.get(pos) else {
+            // Every path in `[lo, hi)` shares the prefix of length `target.len()`
+            // and is sorted, so any path of exact length `target.len()` is at `lo`.
+            return differs_so_far && path_at(lo).len() == target.len();
+        };
+        let next_pos = pos.saturating_add(1);
+        if byte.is_ascii_alphabetic() {
+            let upper = byte.to_ascii_uppercase();
+            let lower = byte.to_ascii_lowercase();
+            let (u_lo, u_hi) = byte_subrange(path_at, lo, hi, pos, upper);
+            let (l_lo, l_hi) = byte_subrange(path_at, u_hi, hi, pos, lower);
+            let u_len = u_hi.saturating_sub(u_lo);
+            let l_len = l_hi.saturating_sub(l_lo);
+            let u_diff = differs_so_far || upper != byte;
+            let l_diff = differs_so_far || lower != byte;
+            match (u_len, l_len) {
+                (0, 0) => return false,
+                (_, 0) => {
+                    lo = u_lo;
+                    hi = u_hi;
+                    pos = next_pos;
+                    differs_so_far = u_diff;
+                }
+                (0, _) => {
+                    lo = l_lo;
+                    hi = l_hi;
+                    pos = next_pos;
+                    differs_so_far = l_diff;
+                }
+                // Heavy-light recursion: recurse on the smaller subrange and
+                // tail-loop on the larger subrange to cap stack depth at O(log N).
+                _ if u_len <= l_len => {
+                    if has_ascii_case_collision_range(path_at, target, u_lo, u_hi, next_pos, u_diff)
+                    {
+                        return true;
+                    }
+                    lo = l_lo;
+                    hi = l_hi;
+                    pos = next_pos;
+                    differs_so_far = l_diff;
+                }
+                _ => {
+                    if has_ascii_case_collision_range(path_at, target, l_lo, l_hi, next_pos, l_diff)
+                    {
+                        return true;
+                    }
+                    lo = u_lo;
+                    hi = u_hi;
+                    pos = next_pos;
+                    differs_so_far = u_diff;
+                }
+            }
+        } else {
+            let (sub_lo, sub_hi) = byte_subrange(path_at, lo, hi, pos, byte);
+            lo = sub_lo;
+            hi = sub_hi;
+            pos = next_pos;
+        }
+    }
 }
 
 fn folded_index_key(path: &[u8]) -> Vec<u8> {
@@ -594,3 +810,6 @@ fn verify_delegated_entries(
 
     Some(matched)
 }
+
+#[cfg(test)]
+mod tests;
