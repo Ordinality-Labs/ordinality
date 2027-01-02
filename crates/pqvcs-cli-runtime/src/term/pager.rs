@@ -12,7 +12,7 @@ use pqvcs_cli_core::repo::bad;
 use crate::error::CliError;
 use crate::run_context::OutputBuffer;
 
-use super::{Presentation, Verbosity};
+use super::Presentation;
 
 /// Buffer size for streaming stdout / pager writes (64 KiB).
 const STREAM_BUF_CAPACITY: usize = 64 * 1024;
@@ -484,30 +484,9 @@ fn find_windows_less_relative_to_git(git_exe: &Path) -> Option<PathBuf> {
     None
 }
 
-pub(super) fn resolve_pager_enabled(
-    no_pager: bool,
-    verbosity: Verbosity,
-    configured_pager: Option<&str>,
-    stdout_is_tty: &mut impl FnMut() -> bool,
-) -> bool {
-    if no_pager || verbosity.is_quiet() || !stdout_is_tty() {
-        return false;
-    }
-    if configured_pager.map(str::trim) == Some("never") {
-        if let Ok(spec) = crate::env::var("ORD_PAGER") {
-            return split_pager_command(&spec).is_some();
-        }
-        if let Ok(spec) = crate::env::var("PAGER") {
-            return split_pager_command(&spec).is_some();
-        }
-        return false;
-    }
-    true
-}
-
 /// Splits a pager command string into program and arguments using the shared
 /// platform-aware non-shell command tokenizer.
-fn split_pager_command(spec: &str) -> Option<(String, Vec<String>)> {
+pub(super) fn split_pager_command(spec: &str) -> Option<(String, Vec<String>)> {
     let words = pqvcs_cli_core::command_tokens::tokenize_command(spec).ok()?;
     let mut iter = words.into_iter();
     let program = iter.next()?;
