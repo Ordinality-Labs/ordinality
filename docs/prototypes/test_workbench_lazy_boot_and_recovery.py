@@ -266,7 +266,9 @@ def _verify_live_region_attributes(page: Page, base_url: str) -> None:
         assert el.get_attribute("aria-live") == "polite", f"#{container_id} must have aria-live='polite'"
 
 
-def _verify_doctor_fresh_boot(page: Page, base_url: str, *, label: str) -> None:
+def _verify_doctor_fresh_boot(
+    page: Page, base_url: str, *, label: str, is_desktop: bool = True
+) -> None:
     doctor_chunk_requests: list[str] = []
     page.on(
         "request",
@@ -297,14 +299,18 @@ def _verify_doctor_fresh_boot(page: Page, base_url: str, *, label: str) -> None:
     )
     assert focus_in_drawer, f"[{label}] Focus should move inside #repo-doctor-drawer when opened"
 
-    # Second click must close cleanly without double-toggling
-    page.click("#toggle-doctor-btn")
+    # Close cleanly without double-toggling:
+    # - On desktop, #toggle-doctor-btn stays unobscured above the drawer.
+    # - On mobile (<= 960px), the overlay drawer (z-index 45) intentionally sits above
+    #   .workbench-subbar (z-index 40) and covers #toggle-doctor-btn, so close via #close-doctor-btn.
+    close_selector = "#toggle-doctor-btn" if is_desktop else "#close-doctor-btn"
+    page.click(close_selector)
     page.wait_for_function(
         "() => !document.getElementById('repo-doctor-drawer')?.classList.contains('is-open')"
     )
     assert page.locator("#toggle-doctor-btn").get_attribute("aria-expanded") == "false"
 
-    # Third click must re-open cleanly
+    # Re-open cleanly via #toggle-doctor-btn
     page.click("#toggle-doctor-btn")
     page.wait_for_selector("#repo-doctor-drawer.is-open")
     assert page.locator("#toggle-doctor-btn").get_attribute("aria-expanded") == "true"
@@ -749,14 +755,18 @@ def main() -> int:
                 ctx_desk = browser.new_context(viewport={"width": 1280, "height": 800})
                 page_desk = ctx_desk.new_page()
                 _install_clipboard_mock(page_desk)
-                _verify_doctor_fresh_boot(page_desk, base_url, label="desktop-1280x800")
+                _verify_doctor_fresh_boot(
+                    page_desk, base_url, label="desktop-1280x800", is_desktop=True
+                )
                 ctx_desk.close()
 
                 # Fresh-load Repo Doctor on mobile
                 ctx_mob = browser.new_context(viewport={"width": 375, "height": 812})
                 page_mob = ctx_mob.new_page()
                 _install_clipboard_mock(page_mob)
-                _verify_doctor_fresh_boot(page_mob, base_url, label="mobile-375x812")
+                _verify_doctor_fresh_boot(
+                    page_mob, base_url, label="mobile-375x812", is_desktop=False
+                )
                 ctx_mob.close()
 
                 # Aborted chunk recovery with Retry
