@@ -68,19 +68,25 @@ pub fn bootstrap_fs(role: StorageRole) -> SimFs {
     boot.into_storage()
 }
 
-pub fn frame(payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
+pub fn frame_into(out: &mut Vec<u8>, payload: &[u8]) {
+    out.reserve(payload.len() + 8);
     out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     out.extend_from_slice(payload);
     out.extend_from_slice(&crc32c(payload).to_be_bytes());
+}
+
+pub fn frame(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 8);
+    frame_into(&mut out, payload);
     out
 }
 
 pub fn group_input(role: StorageRole, payloads: &[&[u8]]) -> GroupInstallInput {
     assert!(!payloads.is_empty());
-    let mut frame_bytes = Vec::new();
+    let total_bytes: usize = payloads.iter().map(|payload| payload.len() + 8).sum();
+    let mut frame_bytes = Vec::with_capacity(total_bytes);
     for payload in payloads {
-        frame_bytes.extend_from_slice(&frame(payload));
+        frame_into(&mut frame_bytes, payload);
     }
     let new = Tuple {
         count: payloads.len() as u64,

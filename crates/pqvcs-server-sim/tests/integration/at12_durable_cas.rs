@@ -462,14 +462,14 @@ fn at12_default_cas_rereads_large_objects_in_at_most_two_calls_and_clamps_to_sma
     };
 
     struct SharedPayloadStorageFs {
-        shared: Arc<[u8]>,
-        files: BTreeMap<StoragePath, Arc<[u8]>>,
+        shared: Arc<Vec<u8>>,
+        files: BTreeMap<StoragePath, Arc<Vec<u8>>>,
         synced_dirs: BTreeSet<StoragePath>,
         read_at_calls: u64,
     }
 
     impl SharedPayloadStorageFs {
-        fn new(shared: Arc<[u8]>) -> Self {
+        fn new(shared: Arc<Vec<u8>>) -> Self {
             Self {
                 shared,
                 files: BTreeMap::new(),
@@ -478,13 +478,13 @@ fn at12_default_cas_rereads_large_objects_in_at_most_two_calls_and_clamps_to_sma
             }
         }
 
-        fn store_bytes(&self, bytes: &[u8]) -> Arc<[u8]> {
+        fn store_bytes(&self, bytes: &[u8]) -> Arc<Vec<u8>> {
             if std::ptr::eq(bytes.as_ptr(), self.shared.as_ptr())
                 && bytes.len() == self.shared.len()
             {
                 Arc::clone(&self.shared)
             } else {
-                Arc::from(bytes)
+                Arc::new(bytes.to_vec())
             }
         }
 
@@ -575,7 +575,7 @@ fn at12_default_cas_rereads_large_objects_in_at_most_two_calls_and_clamps_to_sma
     }
 
     // 16 MiB objects with default CasStore limits use at most 2 read_at calls per reread.
-    let payload_16m: Arc<[u8]> = Arc::from(vec![0x24u8; 16 * 1024 * 1024]);
+    let payload_16m = Arc::new(vec![0x24u8; 16 * 1024 * 1024]);
     let mut wide_store = CasStore::new(
         SharedPayloadStorageFs::new(Arc::clone(&payload_16m)),
         FastCrc32cHasher,
