@@ -118,7 +118,14 @@ class CheckPs1WorkerModeMixin:
         worker_start = text.rindex("    if ($Worker) {\n")
         worker_end = text.index('    $runFormat = Test-StepEnabled "Format"', worker_start)
         worker_block = text[worker_start:worker_end]
-        self.assertIn("Start-StaticCargoMetadataBg", worker_block)
+        self.assertIn("Invoke-StaticCargoMetadata $workerMetadataPath", worker_block)
+        self.assertNotIn("Start-StaticCargoMetadataBg", worker_block)
+        self.assertNotIn("Complete-StaticCargoMetadataBg", worker_block)
+        self.assertLess(
+            worker_block.index("Invoke-StaticCargoMetadata $workerMetadataPath"),
+            worker_block.index("cargo build @cargoWrapperArgs --locked"),
+            "-Worker must complete static cargo metadata before cargo build -p pqvcs-build-firewall",
+        )
         self.assertIn("CreateRunspacePool", worker_block)
         self.assertNotIn("Start-Job", worker_block)
         self.assertNotIn("Wait-Job", worker_block)
@@ -143,14 +150,21 @@ class CheckPs1WorkerModeMixin:
         finally_block = text[text.index("} finally {"):]
         self.assertIn("Stop-RunspacePoolHandles $workerPool $workerHandles", finally_block)
 
-    def test_check_ps1_local_pre_clippy_weights_follow_lpt_order_and_overlap_metadata(self) -> None:
+    def test_check_ps1_local_pre_clippy_weights_follow_lpt_order_and_serialize_metadata(self) -> None:
         import re
 
         text = read_check_ps1_text(CHECK_PS1)
         local_start = text.index('    $runFormat = Test-StepEnabled "Format"')
         local_end = text.index("    function Invoke-BinaryConformanceSuites {", local_start)
         local_block = text[local_start:local_end]
-        self.assertIn("Start-StaticCargoMetadataBg", local_block)
+        self.assertIn("Invoke-StaticCargoMetadata $localStaticMetadataPath", local_block)
+        self.assertNotIn("Start-StaticCargoMetadataBg", local_block)
+        self.assertNotIn("Complete-StaticCargoMetadataBg", local_block)
+        self.assertLess(
+            local_block.index("Invoke-StaticCargoMetadata $localStaticMetadataPath"),
+            local_block.index("cargo build @cargoWrapperArgs --locked"),
+            "local static path must complete cargo metadata before cargo build -p pqvcs-build-firewall",
+        )
 
         weights: dict[str, int] = {}
         for key, weight in re.findall(

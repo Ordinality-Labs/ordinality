@@ -6,9 +6,11 @@ from __future__ import annotations
 import contextlib
 import io
 import tempfile
+import threading
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:
     from scripts import check_sidecar_deny as mod
@@ -68,10 +70,14 @@ class CheckSidecarDenyUnitTests(unittest.TestCase):
     def test_main_all_runs_all_three_sidecars_in_order(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = _make_fake_repo(Path(td))
-            invoked: list[list[str]] = []
+            invoked: dict[str, list[str]] = {}
+            lock = threading.Lock()
 
             def fake_runner(cmd: list[str]) -> int:
-                invoked.append(cmd)
+                manifest = cmd[3].replace("\\", "/")
+                sidecar = next(name for name in mod.SIDECAR_NAMES if f"sidecars/{name}/Cargo.toml" in manifest)
+                with lock:
+                    invoked[sidecar] = cmd
                 return 0
 
             stdout = io.StringIO()
@@ -84,13 +90,117 @@ class CheckSidecarDenyUnitTests(unittest.TestCase):
                 )
 
             self.assertEqual(rc, 0)
-            self.assertEqual(len(invoked), 3)
-            for cmd, name in zip(invoked, mod.SIDECAR_NAMES, strict=True):
+            self.assertEqual(set(invoked.keys()), set(mod.SIDECAR_NAMES))
+            for name in mod.SIDECAR_NAMES:
+                cmd = invoked[name]
                 self.assertEqual(cmd[:3], ["cargo", "deny", "--manifest-path"])
                 self.assertIn(f"sidecars/{name}/Cargo.toml", cmd[3].replace("\\", "/"))
                 self.assertIn("--locked", cmd)
                 self.assertIn("--all-features", cmd)
                 self.assertEqual(cmd[-1], "check")
+            headers = [line for line in stdout.getvalue().splitlines() if line.startswith("==> sidecar cargo deny (")]
+            self.assertEqual(len(headers), len(mod.SIDECAR_NAMES))
+            for header, name in zip(headers, mod.SIDECAR_NAMES, strict=True):
+                self.assertIn(f"({name})", header)
+
+    def test_main_all_runs_sidecars_in_parallel_with_deterministic_output(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _make_fake_repo(Path(td))
+            barrier = threading.Barrier(len(mod.SIDECAR_NAMES), timeout=5.0)
+            done_events = {name: threading.Event() for name in mod.SIDECAR_NAMES}
+            completion_order: list[str] = []
+            lock = threading.Lock()
+
+            def concurrent_runner(cmd: list[str]) -> int:
+                manifest = cmd[3].replace("\\", "/")
+                sidecar = next(name for name in mod.SIDECAR_NAMES if f"sidecars/{name}/Cargo.toml" in manifest)
+                # All 3 sidecars must enter simultaneously (deadlocks/fails if serial).
+                barrier.wait()
+                # Force reverse completion order: ord-mcp -> ord-tui -> sentry-telemetry.
+                if sidecar == "ord-tui":
+                    done_events["ord-mcp"].wait(timeout=5.0)
+                elif sidecar == "sentry-telemetry":
+                    done_events["ord-tui"].wait(timeout=5.0)
+                with lock:
+                    completion_order.append(sidecar)
+                done_events[sidecar].set()
+                return 0
+
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = mod.main(
+                    ["--all", "--repo-root", str(repo)],
+                    which_fn=lambda _: "/usr/bin/cargo-deny",
+                    runner=concurrent_runner,
+                    sleeper=lambda _: None,
+                )
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(completion_order, list(reversed(mod.SIDECAR_NAMES)))
+            headers = [line for line in stdout.getvalue().splitlines() if line.startswith("==> sidecar cargo deny (")]
+            self.assertEqual(
+                [line.split("(")[1].split(")")[0] for line in headers],
+                list(mod.SIDECAR_NAMES),
+            )
+
+    def test_main_parallel_returns_first_nonzero_exit_code_in_target_order(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _make_fake_repo(Path(td))
+            ord_mcp_done = threading.Event()
+
+            def failing_runner(cmd: list[str]) -> int:
+                manifest = cmd[3].replace("\\", "/")
+                sidecar = next(name for name in mod.SIDECAR_NAMES if f"sidecars/{name}/Cargo.toml" in manifest)
+                if sidecar == "ord-mcp":
+                    ord_mcp_done.set()
+                    return 9
+                if sidecar == "ord-tui":
+                    ord_mcp_done.wait(timeout=5.0)
+                    return 5
+                return 0
+
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = mod.main(
+                    ["--all", "--max-attempts", "1", "--repo-root", str(repo)],
+                    which_fn=lambda _: "/usr/bin/cargo-deny",
+                    runner=failing_runner,
+                    sleeper=lambda _: None,
+                )
+
+            self.assertEqual(rc, 5)
+            headers = [line for line in stdout.getvalue().splitlines() if line.startswith("==> sidecar cargo deny (")]
+            self.assertEqual(
+                [line.split("(")[1].split(")")[0] for line in headers],
+                list(mod.SIDECAR_NAMES),
+            )
+            err_lines = stderr.getvalue().splitlines()
+            tui_idx = next(i for i, line in enumerate(err_lines) if "(ord-tui) exited 5" in line)
+            mcp_idx = next(i for i, line in enumerate(err_lines) if "(ord-mcp) exited 9" in line)
+            self.assertLess(tui_idx, mcp_idx, err_lines)
+
+    def test_main_single_sidecar_skips_thread_pool_executor(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _make_fake_repo(Path(td))
+            stdout = io.StringIO()
+            with (
+                mock.patch.object(
+                    mod.concurrent.futures,
+                    "ThreadPoolExecutor",
+                    side_effect=AssertionError("ThreadPoolExecutor must not be used for a single target"),
+                ),
+                contextlib.redirect_stdout(stdout),
+            ):
+                rc = mod.main(
+                    ["--sidecar", "ord-mcp", "--repo-root", str(repo)],
+                    which_fn=lambda _: "/usr/bin/cargo-deny",
+                    runner=lambda _cmd: 0,
+                    sleeper=lambda _: None,
+                )
+            self.assertEqual(rc, 0)
+            self.assertIn("==> sidecar cargo deny (ord-mcp)", stdout.getvalue())
 
     def test_main_missing_cargo_deny_fails_with_install_instructions(self) -> None:
         with tempfile.TemporaryDirectory() as td:
