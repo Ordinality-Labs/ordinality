@@ -8,8 +8,9 @@ use pqvcs_kernel::crypto::{verify_signature, KeyId, PublicKey, SigAlgorithm, Sig
 use pqvcs_kernel::hash::HashAlgorithm;
 
 use super::proofs::{
-    check_revocations, verify_dsse_embedded_proofs, verify_dsse_oidc, verify_dsse_tlog,
-    verify_embedded_revocation, verify_external_revocation, PreparedDsseOidc,
+    check_revocations, provisional_dsse_signer_key_id, verify_dsse_embedded_proofs,
+    verify_dsse_oidc, verify_dsse_tlog, verify_embedded_revocation, verify_external_revocation,
+    DsseOidcInput, PreparedDsseOidc,
 };
 use super::{
     dsse_pae, resolve_predicate_type, split_rendered_digest, VerifyAttestationArgs,
@@ -47,53 +48,50 @@ fn join_or_resume<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
     }
 }
 
-fn provisional_dsse_signer_key_id(envelope: &JsonValue, pins: &[KeyId]) -> Option<KeyId> {
-    let sigs = envelope.as_object()?.get("signatures")?.as_array()?;
-    for entry in sigs {
-        let Some(keyid_str) = entry
-            .as_object()
-            .and_then(|o| o.get("keyid"))
-            .and_then(JsonValue::as_str)
-        else {
-            continue;
-        };
-        let Ok(key_id) = parse_key_id(keyid_str) else {
-            continue;
-        };
-        if pins.is_empty() || pins.contains(&key_id) {
-            return Some(key_id);
-        }
-    }
-    None
+struct PredecodedStatement {
+    payload_bytes: Option<Vec<u8>>,
+    parsed_statement: Option<JsonValue>,
+    want_sha384: bool,
+    want_sha512: bool,
+    hinted_stmt_hash_alg: HashAlgorithm,
 }
 
 /// Decodes `envelope["payload"]` once and inspects the untrusted DSSE payload
 /// only as a hint for which hash algorithm(s) to precompute on the local
 /// artifact file and for speculative transparency log verification. The
-/// untrusted payload is never used to satisfy verification or produce output
-/// fields.
+/// pre-parsed [`JsonValue`] is never trusted or used to satisfy verification
+/// until `verify_dsse_signature` succeeds over the raw decoded payload bytes.
 fn predecode_and_hint_statement(
     envelope: &JsonValue,
     expected_name: Option<&str>,
-) -> (Option<Vec<u8>>, bool, bool, HashAlgorithm) {
+) -> PredecodedStatement {
+    let empty = PredecodedStatement {
+        payload_bytes: None,
+        parsed_statement: None,
+        want_sha384: false,
+        want_sha512: false,
+        hinted_stmt_hash_alg: HashAlgorithm::Sha384,
+    };
     let Some(payload_b64) = envelope
         .as_object()
         .and_then(|o| o.get("payload"))
         .and_then(JsonValue::as_str)
     else {
-        return (None, false, false, HashAlgorithm::Sha384);
+        return empty;
     };
     let Ok(bytes) = decode_standard_whitespace(payload_b64) else {
-        return (None, false, false, HashAlgorithm::Sha384);
+        return empty;
     };
     let mut want_sha384 = false;
     let mut want_sha512 = false;
-    if let Ok(text) = std::str::from_utf8(&bytes)
-        && let Ok(stmt_val) = parse_json(text)
-        && let Some(subjects) = stmt_val
-            .as_object()
-            .and_then(|o| o.get("subject"))
-            .and_then(JsonValue::as_array)
+    let parsed_statement = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| parse_json(text).ok());
+    if let Some(subjects) = parsed_statement
+        .as_ref()
+        .and_then(JsonValue::as_object)
+        .and_then(|o| o.get("subject"))
+        .and_then(JsonValue::as_array)
     {
         for subj in subjects {
             let Some(subj_obj) = subj.as_object() else {
@@ -132,7 +130,13 @@ fn predecode_and_hint_statement(
     } else {
         HashAlgorithm::Sha384
     };
-    (Some(bytes), want_sha384, want_sha512, hinted_stmt_hash_alg)
+    PredecodedStatement {
+        payload_bytes: Some(bytes),
+        parsed_statement,
+        want_sha384,
+        want_sha512,
+        hinted_stmt_hash_alg,
+    }
 }
 
 fn compute_artifact_digest_hex(
@@ -266,16 +270,24 @@ fn verify_dsse_signature(
 
 fn verify_statement_subject_with_precomputed(
     payload_bytes: &[u8],
+    preparsed_statement: Option<JsonValue>,
     artifact_path: &Path,
     expected_predicate_type: Option<&str>,
     expected_name: Option<&str>,
     mut precomputed_sha384: Option<Result<String, ToolError>>,
     mut precomputed_sha512: Option<Result<String, ToolError>>,
 ) -> Result<(String, String, String), ToolError> {
-    let text = std::str::from_utf8(payload_bytes)
-        .map_err(|_| ToolError::Attestation("DSSE payload is not valid UTF-8".to_owned()))?;
-    let stmt_val = parse_json(text)
-        .map_err(|e| ToolError::Attestation(format!("invalid in-toto statement JSON: {e}")))?;
+    let stmt_val = match preparsed_statement {
+        Some(val) => val,
+        None => {
+            let text = std::str::from_utf8(payload_bytes).map_err(|_| {
+                ToolError::Attestation("DSSE payload is not valid UTF-8".to_owned())
+            })?;
+            parse_json(text).map_err(|e| {
+                ToolError::Attestation(format!("invalid in-toto statement JSON: {e}"))
+            })?
+        }
+    };
     let stmt_obj = stmt_val
         .as_object()
         .ok_or_else(|| ToolError::Attestation("in-toto statement must be an object".to_owned()))?;
@@ -455,22 +467,28 @@ pub(super) fn verify_attestation_inner(
             args.offline,
             args.ca_bundle.as_deref(),
         )?;
-        let att_text = if let Some(path) = &args.oidc_attestation {
-            crate::oidc_jwks::read_bounded_utf8(path, "OIDC attestation")?
+        let input = if let Some(path) = &args.oidc_attestation {
+            DsseOidcInput::ExternalText {
+                path: path.as_path(),
+                text: crate::oidc_jwks::read_bounded_utf8(path, "OIDC attestation")?,
+            }
         } else {
-            bundle.oidc_attestation_json().ok_or_else(|| {
-                ToolError::OidcVerification(format!(
-                    "bundle {} contains no embedded OIDC attestation",
-                    args.bundle.display()
-                ))
-            })?
+            let value = bundle
+                .verification_material
+                .oidc_attestation
+                .as_ref()
+                .ok_or_else(|| {
+                    ToolError::OidcVerification(format!(
+                        "bundle {} contains no embedded OIDC attestation",
+                        args.bundle.display()
+                    ))
+                })?;
+            DsseOidcInput::Embedded(value)
         };
-        let att_label_path = args.oidc_attestation.as_deref().unwrap_or(&args.bundle);
         Some(PreparedDsseOidc {
             resolver,
             issuer,
-            att_text,
-            att_label_path,
+            input,
         })
     } else {
         None
@@ -479,8 +497,13 @@ pub(super) fn verify_attestation_inner(
     let has_oidc = prepared_oidc.is_some();
     let has_embedded_rev = bundle.verification_material.revocation_manifest.is_some();
     let has_external_rev = args.revocation_file.is_some();
-    let (predecoded_payload, want_sha384, want_sha512, hinted_stmt_hash_alg) =
-        predecode_and_hint_statement(envelope, args.name.as_deref());
+    let PredecodedStatement {
+        payload_bytes: predecoded_payload,
+        parsed_statement: preparsed_statement,
+        want_sha384,
+        want_sha512,
+        hinted_stmt_hash_alg,
+    } = predecode_and_hint_statement(envelope, args.name.as_deref());
     let predecoded_slice = predecoded_payload.as_deref();
     let can_precompute_tlog =
         predecoded_slice.is_some() && bundle.verification_material.tlog_proof.is_some();
@@ -637,6 +660,7 @@ pub(super) fn verify_attestation_inner(
 
     let (predicate_type, subject_name, matched_digest) = verify_statement_subject_with_precomputed(
         &payload_bytes,
+        preparsed_statement,
         &args.file,
         expected_predicate_type.as_deref(),
         args.name.as_deref(),
