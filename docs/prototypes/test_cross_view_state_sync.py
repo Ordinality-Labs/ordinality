@@ -163,10 +163,13 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
                 page.locator("#summary-sig-status").text_content() or ""
             )
 
-            # 3. Targeted CLI undo: ord undo --revision #4092 reverts #4092 only; ord undo --run 8f2a requires confirmation / --yes
-            undo_4092_out = _run_cli(page, "ord undo --revision #4092")
-            assert "#4092" in undo_4092_out, f"Expected #4092 in undo output: {undo_4092_out}"
+            # 3. Targeted CLI undo: --revision and --run require confirmation / --yes before mutating
+            undo_4092_prompt = _run_cli(page, "ord undo --revision #4092")
+            assert "Confirmation required" in undo_4092_prompt, f"Expected confirmation prompt for --revision: {undo_4092_prompt}"
             card_4092 = page.locator('#action-cards .action-card[data-id="4092"]')
+            assert "(Reverted)" not in (card_4092.locator(".card-kind-badge").text_content() or "")
+            undo_4092_out = _run_cli(page, "ord undo --revision #4092 --yes")
+            assert "#4092" in undo_4092_out, f"Expected #4092 in undo output: {undo_4092_out}"
             assert "(Reverted)" in (card_4092.locator(".card-kind-badge").text_content() or "")
             assert "(Reverted)" not in (page.locator("#card-4091-badge").text_content() or "")
 

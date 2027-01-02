@@ -90,7 +90,7 @@
       );
     }
 
-    function executeCliUndo(parsed, undoParsed) {
+    function executeCliUndo(parsed, undoParsed, undoEval) {
       var undoCfg = getActionLogUndo();
       var isDryRun = Boolean(undoParsed && undoParsed.dryRun);
       var wantsJson = Boolean((undoParsed && undoParsed.json) || (parsed && parsed.args && parsed.args.indexOf('--json') !== -1));
@@ -101,14 +101,6 @@
       if (!targetOp) {
         var notFoundMsg = 'error: no revision or action log operation matched undo target "' + (targetToken || '') + '".';
         return { output: env ? env.cliErrorEnvelope('undo', 'target_not_found', notFoundMsg) : notFoundMsg, exitCode: 1, announcement: notFoundMsg, isError: true };
-      }
-      var cliBuilders = window.OrdCliBuilders;
-      var isRunUndo = Boolean(undoParsed && undoParsed.targetKind === 'run');
-      var undoCmdStr = (parsed && (parsed.normalizedCmd || parsed.cleaned)) || '';
-      var undoCheck = isRunUndo && cliBuilders ? cliBuilders.evaluateUndoRunInvocation(undoCmdStr) : null;
-      if (undoCheck && !undoCheck.ok) {
-        var needsYesMsg = 'REFUSED (EXIT 1): ' + undoCheck.code + ' — ' + undoCheck.message;
-        return { output: env ? env.cliErrorEnvelope('undo', undoCheck.code || 'undo_refused', undoCheck.message || needsYesMsg) : needsYesMsg, exitCode: 1, announcement: needsYesMsg, isError: true };
       }
       syncSharedRevisionContext(targetOp.id, {});
       var isUndoTarget = undoCfg ? targetOp.id === undoCfg.targetRevId : targetOp.id === '4091';
@@ -130,9 +122,9 @@
           : dryMsg;
         return { output: dryOut, exitCode: 0, announcement: dryMsg, isError: false };
       }
-      if (undoCheck && undoCheck.requiresConfirmation) {
+      if (undoEval && undoEval.requiresConfirmation) {
         renderActionLog();
-        var confirmPromptMsg = 'Confirmation required for #' + targetOp.id + ' (' + targetOp.opId + '): ' + undoCheck.message;
+        var confirmPromptMsg = 'Confirmation required for #' + targetOp.id + ' (' + targetOp.opId + '): ' + undoEval.message;
         return { output: confirmPromptMsg, exitCode: 0, announcement: confirmPromptMsg, isError: false };
       }
       targetOp.reverted = true;
