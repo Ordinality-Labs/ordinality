@@ -99,9 +99,9 @@ function extractRouteCliFixtures(html, attr, tryFixtures, label) {
 }
 
 export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtures }) {
-  const [siteJsRaw, siteWidgetsRaw, siteTryEngineRaw, siteTryRaw, sitePagesRaw, cliEnvelopeRaw, siteBillingRaw] = [
+  const [siteJsRaw, siteWidgetsRaw, siteTryEngineRaw, siteTryRaw, sitePagesRaw, siteBillingRaw] = [
     'site.js', 'site-widgets.js', 'site-try-engine.js', 'site-try.js',
-    'site-pages.js', '../docs/prototypes/cli-envelope.js', 'site-billing.js'
+    'site-pages.js', 'site-billing.js'
   ].map(read);
 
   const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
@@ -112,7 +112,7 @@ export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtur
 
   const coreSiteJs = `${stripTaggedSections(siteJsRaw, 'workflow-only').replace(fixturesMarker, '{}')}\n${stripTaggedSections(siteWidgetsRaw, 'workflow-only')}`;
   const workflowJs = `${extractTaggedSections(siteWidgetsRaw, 'workflow-only', 'site/site-widgets.js')}\n${extractTaggedSections(siteJsRaw, 'workflow-only', 'site/site.js').replace(wfFixturesMarker, () => JSON.stringify(workflowProofFixtures))}`;
-  const tryJs = `${cliEnvelopeRaw}\n;\n${siteTryEngineRaw}\n${siteTryRaw}`;
+  const tryJs = `${siteTryEngineRaw}\n${siteTryRaw}`;
   const docsFixturesJs = extractRouteCliFixtures(read('docs.html'), 'data-fixture-cmd', tryFixtures, 'site/docs.html');
   const statusFixturesJs = extractRouteCliFixtures(read('status.html'), 'data-probe-cmd', tryFixtures, 'site/status.html');
   const cliFixturesJs = `window.__ORD_CLI_FIXTURES__=${JSON.stringify(tryFixtures)};`;
