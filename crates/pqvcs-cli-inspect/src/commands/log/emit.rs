@@ -14,6 +14,7 @@ use super::shortlog::print_empty_shortlog_json;
 use super::{empty_format_output, Listing, RevisionQuery};
 use crate::error::CliError;
 use crate::term::Presentation;
+use crate::wc::tree::TreeCache;
 
 fn emit_json_with_fallback(
     presentation: Presentation,
@@ -100,6 +101,7 @@ impl<S: ObjectStore> Listing<'_, S> {
         query: &RevisionQuery<'_>,
         follow_info: Option<&HashMap<ObjectId, FollowRevInfo>>,
         line_range_info: Option<&HashMap<ObjectId, LineRangeRevInfo>>,
+        tree_cache: &mut TreeCache<'_>,
         json_ctx: Option<&RunContext>,
         emit: &mut impl FnMut(&str) -> Result<bool, CliError>,
     ) -> Result<(), CliError> {
@@ -117,6 +119,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                         query,
                         follow_info,
                         line_range_info,
+                        tree_cache,
                         ctx,
                     )
                 }
@@ -130,6 +133,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             query,
             follow_info,
             line_range_info,
+            tree_cache,
         )?;
         if !rendered.is_empty() {
             let _ = emit(&rendered)?;

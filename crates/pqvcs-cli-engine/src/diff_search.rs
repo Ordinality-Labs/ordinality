@@ -62,8 +62,8 @@ impl DiffFilter {
         })
     }
 
-    /// Filters `selected` in place, keeping only revisions matching this diff
-    /// filter (optionally restricted to `path_filters`).
+    /// Filters `selected`, keeping only revisions matching this diff filter
+    /// (optionally restricted to `path_filters`).
     pub fn filter_revisions(
         &self,
         store: &dyn ObjectStore,
@@ -73,6 +73,28 @@ impl DiffFilter {
         folding: crate::wc::portable::NameFolding,
     ) -> Result<HashSet<ObjectId>, CliError> {
         let mut tree_cache = TreeCache::new(store);
+        self.filter_revisions_with_cache(
+            store,
+            selected,
+            changes,
+            &mut tree_cache,
+            path_filters,
+            folding,
+        )
+    }
+
+    /// Filters `selected`, keeping only revisions matching this diff filter
+    /// (optionally restricted to `path_filters`), reusing the caller's
+    /// [`TreeCache`].
+    pub fn filter_revisions_with_cache(
+        &self,
+        store: &dyn ObjectStore,
+        selected: &HashSet<ObjectId>,
+        changes: &mut HashMap<ObjectId, Change>,
+        tree_cache: &mut TreeCache<'_>,
+        path_filters: &[Vec<Vec<u8>>],
+        folding: crate::wc::portable::NameFolding,
+    ) -> Result<HashSet<ObjectId>, CliError> {
         let mut scratch = self.regex.as_ref().map(PatternMatcher::new_scratch);
         let mut kept = HashSet::with_capacity(selected.len());
         for id in selected {
@@ -81,7 +103,7 @@ impl DiffFilter {
                 store,
                 &change,
                 changes,
-                &mut tree_cache,
+                tree_cache,
                 path_filters,
                 folding,
                 scratch.as_mut(),

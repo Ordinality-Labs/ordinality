@@ -27,8 +27,8 @@ impl<'a> TreeCache<'a> {
     /// Returns whether `id` is already memoized as conflict-free.
     pub fn is_clean_conflict_summary(&self, id: &ObjectId) -> bool {
         matches!(
-            self.conflict_summaries.entries.get(id),
-            Some((SubtreeConflictSummary::Clean(_), _))
+            self.peek_conflict_summary(id),
+            Some(SubtreeConflictSummary::Clean(_))
         )
     }
 
@@ -36,10 +36,12 @@ impl<'a> TreeCache<'a> {
         &self,
         id: &ObjectId,
     ) -> Option<SubtreeConflictSummary> {
-        self.conflict_summaries
-            .entries
-            .get(id)
-            .map(|(summary, _)| *summary)
+        if let Some(&(summary, _)) = self.conflict_summaries.entries.get(id) {
+            return Some(summary);
+        }
+        self.stats_fallback
+            .and_then(|idx| idx.peek_record(id))
+            .and_then(super::TreeStatsRecord::conflict_summary)
     }
 
     /// Returns whether `id` is already cached for [`Self::inspect_object`].

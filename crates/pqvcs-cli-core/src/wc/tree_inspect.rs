@@ -1,13 +1,26 @@
 //! Read-only tree inspection helpers for [`TreeCache`].
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
 
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 
 use super::tree::{join, SubtreeConflictSummary, TreeBudget, TreeCache, TreeStats};
 use crate::error::CliError;
+
+impl std::fmt::Debug for TreeCache<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TreeCache")
+            .field("cached_trees", &self.trees.len())
+            .field("cached_kinds", &self.kinds.len())
+            .field("cached_stats", &self.stats.len())
+            .field("cached_conflict_summaries", &self.conflict_summaries.len())
+            .field("cached_leaf_counts", &self.leaf_counts.len())
+            .field("has_stats_fallback", &self.stats_fallback.is_some())
+            .field("cached_blobs", &self.blobs.len())
+            .finish()
+    }
+}
 
 /// Maximum leading child directories prefetched per level by early-exit
 /// conflict walkers so an early conflict hit does not over-fetch.
@@ -454,6 +467,10 @@ impl TreeCache<'_> {
         }
 
         let budget = TreeBudget::default();
+        if let Some(&(root_stats, root_leaves, _)) = self.leaf_counts.get(root) {
+            root_stats.check_at(0, 0)?;
+            return Ok(root_leaves);
+        }
         let root_tree = self.load(root)?;
         budget.check_depth(0)?;
 
@@ -489,7 +506,6 @@ impl TreeCache<'_> {
             })
         };
 
-        let mut memo: HashMap<ObjectId, (TreeStats, usize, bool)> = HashMap::new();
         let root_frame = make_frame(root.clone(), &root_tree, None, 0)?;
         {
             let candidates: Vec<&ObjectId> = root_frame
@@ -497,6 +513,7 @@ impl TreeCache<'_> {
                 .iter()
                 .rev()
                 .map(|(_, id)| id)
+                .filter(|id| !self.leaf_counts.entries.contains_key(*id))
                 .collect();
             self.prefetch_trees(&candidates);
         }
@@ -509,11 +526,17 @@ impl TreeCache<'_> {
                 };
                 while let Some((name_len, child_id)) = frame.pending_dirs.pop() {
                     let child_depth = frame.depth.saturating_add(1);
-                    if let Some(&(child_stats, child_leaves, child_conflict)) = memo.get(&child_id)
+                    if let Some(&(child_stats, child_leaves, child_conflict)) =
+                        self.leaf_counts.get(&child_id)
                     {
                         budget.check_depth(child_depth)?;
                         frame.stats.add_entry(name_len, Some(child_stats))?;
-                        frame.leaves = frame.leaves.saturating_add(child_leaves);
+                        let contributed_leaves = if child_stats.entries == 0 {
+                            1
+                        } else {
+                            child_leaves
+                        };
+                        frame.leaves = frame.leaves.saturating_add(contributed_leaves);
                         frame.has_conflict |= child_conflict;
                         continue;
                     }
@@ -525,7 +548,8 @@ impl TreeCache<'_> {
                     };
                     if sub_tree.entries().is_empty() {
                         let empty_stats = TreeStats::default();
-                        self.record_clean_subtree(child_id, empty_stats);
+                        self.record_clean_subtree(child_id.clone(), empty_stats);
+                        self.leaf_counts.insert(child_id, (empty_stats, 0, false));
                         frame.stats.add_entry(name_len, Some(empty_stats))?;
                         frame.leaves = frame.leaves.saturating_add(1);
                         continue;
@@ -542,7 +566,7 @@ impl TreeCache<'_> {
                     .iter()
                     .rev()
                     .map(|(_, id)| id)
-                    .filter(|id| !memo.contains_key(*id))
+                    .filter(|id| !self.leaf_counts.entries.contains_key(*id))
                     .collect();
                 self.prefetch_trees(&candidates);
                 stack.push(child_frame);
@@ -557,7 +581,8 @@ impl TreeCache<'_> {
             } else {
                 self.record_clean_subtree(frame.id.clone(), frame.stats);
             }
-            memo.insert(frame.id, (frame.stats, frame.leaves, frame.has_conflict));
+            self.leaf_counts
+                .insert(frame.id, (frame.stats, frame.leaves, frame.has_conflict));
             if let Some(parent) = stack.last_mut() {
                 if let Some(name_len) = frame.parent_name_len {
                     parent.stats.add_entry(name_len, Some(frame.stats))?;

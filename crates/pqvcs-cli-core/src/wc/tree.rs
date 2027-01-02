@@ -33,14 +33,14 @@ pub(super) const DEFAULT_STATS_CACHE_CAPACITY: usize = 65_536;
 pub(super) const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
 
 mod budget;
-pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
+pub use budget::{tree_stats_from_sorted_leaf_paths, validate_ord_tree_budget_cached, TreeBudget};
 mod merge_base;
 mod prefetch;
 mod stats_index;
 mod stats_journal;
-pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex, TreeStatsRecord};
 #[cfg(test)]
 pub(crate) use stats_index::{ConflictState, TREE_STATS_CACHE_FILE};
+pub use stats_index::{TreeStatsIndex, TreeStatsRecord};
 
 /// Aggregated expanded-tree counts for O(unique nodes) DAG budget validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,24 +288,14 @@ pub struct TreeCache<'a> {
     pub(super) stats: BoundedLruMap<Option<TreeStats>>,
     pub(super) dirty_stats_keys: HashSet<ObjectId>,
     pub(super) conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
+    pub(super) leaf_counts: BoundedLruMap<(TreeStats, usize, bool)>,
+    pub(super) stats_fallback: Option<&'a TreeStatsIndex>,
     pub(super) blobs: HashMap<ObjectId, Rc<[u8]>>,
     pub(super) blob_bytes: usize,
     blob_budget: usize,
     max_blob_bytes: usize,
     pub(super) peak_blob_bytes: usize,
     merge_base: merge_base::MergeBaseCache,
-}
-
-impl std::fmt::Debug for TreeCache<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TreeCache")
-            .field("cached_trees", &self.trees.len())
-            .field("cached_kinds", &self.kinds.len())
-            .field("cached_stats", &self.stats.len())
-            .field("cached_conflict_summaries", &self.conflict_summaries.len())
-            .field("cached_blobs", &self.blobs.len())
-            .finish()
-    }
 }
 
 impl<'a> TreeCache<'a> {
@@ -327,6 +317,8 @@ impl<'a> TreeCache<'a> {
             stats: BoundedLruMap::new(max_entries),
             dirty_stats_keys: HashSet::new(),
             conflict_summaries: BoundedLruMap::new(max_entries),
+            leaf_counts: BoundedLruMap::new(max_entries),
+            stats_fallback: None,
             blobs: HashMap::new(),
             blob_bytes: 0,
             blob_budget: DEFAULT_BLOB_CACHE_BUDGET,
@@ -350,6 +342,8 @@ impl<'a> TreeCache<'a> {
             stats: BoundedLruMap::new(DEFAULT_STATS_CACHE_CAPACITY),
             dirty_stats_keys: HashSet::new(),
             conflict_summaries: BoundedLruMap::new(DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY),
+            leaf_counts: BoundedLruMap::new(DEFAULT_STATS_CACHE_CAPACITY),
+            stats_fallback: None,
             blobs: HashMap::new(),
             blob_bytes: 0,
             blob_budget,
@@ -615,7 +609,7 @@ impl<'a> TreeCache<'a> {
         empty_dirs: EmptyDirs,
         budget: &mut TreeBudget,
     ) -> Result<bool, CliError> {
-        if let Some(&cached) = self.stats.get(target) {
+        if let Some(cached) = self.lookup_stats(target) {
             let Some(stats) = cached else {
                 // Opaque non-tree Directory target stays a single leaf entry.
                 return Ok(true);
@@ -1243,5 +1237,7 @@ mod splice;
 mod splice_tests;
 #[cfg(test)]
 mod stats_cache_tests;
+#[cfg(test)]
+mod stats_fallback_tests;
 #[cfg(test)]
 mod tests;
