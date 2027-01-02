@@ -517,31 +517,14 @@ impl FsStoreBatch<'_> {
             bufs.reserve(objects.len());
         }
         if should_use_direct_pack_for_batch(self, objects.len(), total_bytes) {
-            if reclaim.is_none() {
-                let mut ids = Vec::with_capacity(objects.len());
-                let mut items = Vec::with_capacity(objects.len());
-                for obj in objects {
-                    let (id, bytes) = obj.into_parts();
-                    ids.push(id.clone());
-                    items.push((id, PayloadBytes::Owned(bytes)));
-                }
-                stage_direct_pack_payloads(self, self.store, items)?;
-                return Ok(ids);
-            }
-            let items: Vec<(ObjectId, &[u8])> = objects
-                .iter()
-                .map(|obj| (obj.id().clone(), obj.as_bytes()))
-                .collect();
-            stage_direct_pack_slice(self, self.store, &items)?;
             let mut ids = Vec::with_capacity(objects.len());
+            let mut items = Vec::with_capacity(objects.len());
             for obj in objects {
-                let (id, mut bytes) = obj.into_parts();
-                ids.push(id);
-                if let Some(bufs) = reclaim.as_deref_mut() {
-                    bytes.clear();
-                    bufs.push(bytes);
-                }
+                let (id, bytes) = obj.into_parts();
+                ids.push(id.clone());
+                items.push((id, PayloadBytes::Owned(bytes)));
             }
+            stage_direct_pack_payloads(self, self.store, items, reclaim.as_deref_mut())?;
             return Ok(ids);
         }
         let mut ids = Vec::with_capacity(objects.len());
