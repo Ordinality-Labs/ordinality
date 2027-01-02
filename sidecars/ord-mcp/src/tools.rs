@@ -19,6 +19,7 @@ mod evolution;
 mod file;
 mod history;
 mod inspect;
+mod rehearse_out;
 mod remote;
 mod resolve;
 mod stack;
@@ -332,7 +333,7 @@ pub(crate) fn catalog_for_policy(policy: CapabilityPolicy) -> Vec<ToolDefinition
         .filter(|tool| policy.allows(&tool.name, &tool.annotations))
         .map(|mut tool| {
             if policy.read_only {
-                inspect::project_read_only_tool(&mut tool);
+                rehearse_out::project_read_only_tool(&mut tool);
             }
             tool
         })
@@ -345,7 +346,7 @@ pub(crate) fn validate_rehearse_out_in_repo(
     raw_out: &str,
     command: &str,
 ) -> Result<(), ClientError> {
-    inspect::validate_rehearse_out_in_repo(repo_dir, raw_out, command)
+    rehearse_out::validate_rehearse_out_in_repo(repo_dir, raw_out, command)
 }
 
 /// Looks up a single tool definition by name.
