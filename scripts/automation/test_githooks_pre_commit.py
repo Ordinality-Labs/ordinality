@@ -18,23 +18,10 @@ try:
     from scripts.automation.githooks_visual_tools_test import PreCommitVisualToolsHooksMixin
     from scripts.automation.githooks_workflow_diff_test import PreCommitWorkflowDiffHooksMixin
     from scripts.automation.githooks_test_support import (
-        GitHooksTestBase,
-        NOOP_UNITTEST_FAIL_STUB, NOOP_UNITTEST_STUB,
-        NOREPLY_EMAIL,
-        PINNED_SHA,
-        ROOT,
-        assert_shared_deps_metadata,
-        cargo_stub_script,
-        git,
-        link_tool,
-        make_standalone_minimal_path,
-        posix_exit_stub, read_ref_sha,
-        setup_standalone_packages,
-        shell_path,
-        with_hook_git_env,
-        write_executable,
-        write_npm_stub,
-        write_sidecar_cargo_stub,
+        GitHooksTestBase, NOOP_UNITTEST_FAIL_STUB, NOOP_UNITTEST_STUB, NOREPLY_EMAIL, PINNED_SHA,
+        ROOT, assert_shared_deps_metadata, cargo_stub_script, fast_import_head, git, link_tool,
+        make_standalone_minimal_path, posix_exit_stub, read_ref_sha, setup_standalone_packages,
+        shell_path, with_hook_git_env, write_executable, write_npm_stub, write_sidecar_cargo_stub,
         write_text,
     )
 except ModuleNotFoundError:
@@ -45,23 +32,10 @@ except ModuleNotFoundError:
     from githooks_visual_tools_test import PreCommitVisualToolsHooksMixin
     from githooks_workflow_diff_test import PreCommitWorkflowDiffHooksMixin
     from githooks_test_support import (
-        GitHooksTestBase,
-        NOOP_UNITTEST_FAIL_STUB, NOOP_UNITTEST_STUB,
-        NOREPLY_EMAIL,
-        PINNED_SHA,
-        ROOT,
-        assert_shared_deps_metadata,
-        cargo_stub_script,
-        git,
-        link_tool,
-        make_standalone_minimal_path,
-        posix_exit_stub, read_ref_sha,
-        setup_standalone_packages,
-        shell_path,
-        with_hook_git_env,
-        write_executable,
-        write_npm_stub,
-        write_sidecar_cargo_stub,
+        GitHooksTestBase, NOOP_UNITTEST_FAIL_STUB, NOOP_UNITTEST_STUB, NOREPLY_EMAIL, PINNED_SHA,
+        ROOT, assert_shared_deps_metadata, cargo_stub_script, fast_import_head, git, link_tool,
+        make_standalone_minimal_path, posix_exit_stub, read_ref_sha, setup_standalone_packages,
+        shell_path, with_hook_git_env, write_executable, write_npm_stub, write_sidecar_cargo_stub,
         write_text,
     )
 
@@ -201,26 +175,25 @@ class PreCommitHooksTest(
         cargo_log = self.tmp_root / "cargo.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
 
-        write_text(
-            self.repo / "scripts" / "automation" / "test_required_checks.py",
-            "import unittest\n\n\nclass RequiredChecksStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
-        )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_workflow_concurrency.py",
-            "import unittest\n\n\nclass WorkflowConcurrencyStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
-        )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_other.py",
-            "import unittest\n\n\nclass OtherStub(unittest.TestCase):\n    def test_fails_when_run(self):\n        self.fail('should not run for privacy-guard.yml')\n",
-        )
-        git(
+        fast_import_head(
             self.repo,
-            "add",
-            "scripts/automation/test_required_checks.py",
-            "scripts/automation/test_workflow_concurrency.py",
-            "scripts/automation/test_other.py",
+            {
+                "scripts/automation/test_required_checks.py": (
+                    "import unittest\n\n\nclass RequiredChecksStub(unittest.TestCase):\n"
+                    "    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n"
+                ),
+                "scripts/automation/test_workflow_concurrency.py": (
+                    "import unittest\n\n\nclass WorkflowConcurrencyStub(unittest.TestCase):\n"
+                    "    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n"
+                ),
+                "scripts/automation/test_other.py": (
+                    "import unittest\n\n\nclass OtherStub(unittest.TestCase):\n"
+                    "    def test_fails_when_run(self):\n        self.fail('should not run for privacy-guard.yml')\n"
+                ),
+            },
+            "add targeted and failing stubs",
+            sync_index=True,
         )
-        git(self.repo, "commit", "-m", "add targeted and failing stubs")
 
         # Staged workflow edit runs only owning modules (not test_other) and passes.
         write_text(
@@ -250,16 +223,15 @@ class PreCommitHooksTest(
 
     def test_pre_commit_scopes_rustfmt_to_staged_rs_files_including_spaces(self):
         self.init_hook_repo()
-        write_text(
-            self.repo / "Cargo.toml",
-            '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2021"\n',
+        fast_import_head(
+            self.repo,
+            {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2021"\n',
+                "crates/sample/Cargo.toml": '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
+            },
+            "add workspace manifests",
+            sync_index=True,
         )
-        write_text(
-            self.repo / "crates" / "sample" / "Cargo.toml",
-            '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
-        )
-        git(self.repo, "add", "Cargo.toml", "crates/sample/Cargo.toml")
-        git(self.repo, "commit", "-m", "add workspace manifests")
 
         write_text(
             self.repo / "crates" / "sample" / "src" / "with space.rs",
@@ -293,12 +265,12 @@ class PreCommitHooksTest(
 
     def test_pre_commit_skips_formatting_when_rust_true_has_zero_staged_rs_files(self):
         self.init_hook_repo(real_staged_rustfmt=True)
-        write_text(
-            self.repo / "Cargo.toml",
-            '[workspace]\nmembers = []\n\n[workspace.package]\nedition = "2021"\n',
+        fast_import_head(
+            self.repo,
+            {"Cargo.toml": '[workspace]\nmembers = []\n\n[workspace.package]\nedition = "2021"\n'},
+            "add Cargo.toml",
+            sync_index=True,
         )
-        git(self.repo, "add", "Cargo.toml")
-        git(self.repo, "commit", "-m", "add Cargo.toml")
 
         write_text(
             self.repo / "Cargo.toml",
@@ -324,11 +296,19 @@ class PreCommitHooksTest(
 
     def test_pre_commit_mixed_crate_fixture_and_global_workspace_fallback(self):
         self.init_hook_repo()
-        for crate in ("pqvcs-cli", "pqvcs-server-sim"):
-            write_text(self.repo / "crates" / crate / "Cargo.toml", f'[package]\nname = "{crate}"\nversion = "0.1.0"\n')
-            write_text(self.repo / "crates" / crate / "src" / "lib.rs", "pub fn ok() {}\n")
-        git(self.repo, "add", "crates")
-        git(self.repo, "commit", "-m", "add stub crates")
+        fast_import_head(
+            self.repo,
+            {
+                f"crates/{crate}/Cargo.toml": f'[package]\nname = "{crate}"\nversion = "0.1.0"\n'
+                for crate in ("pqvcs-cli", "pqvcs-server-sim")
+            }
+            | {
+                f"crates/{crate}/src/lib.rs": "pub fn ok() {}\n"
+                for crate in ("pqvcs-cli", "pqvcs-server-sim")
+            },
+            "add stub crates",
+            sync_index=True,
+        )
 
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo_mixed.log"
@@ -355,10 +335,12 @@ class PreCommitHooksTest(
 
     def test_pre_commit_excludes_deleted_rs_files_from_rustfmt(self):
         self.init_hook_repo()
-        write_text(self.repo / "src" / "old.rs", "pub fn old() {}\n")
-        write_text(self.repo / "src" / "keep.rs", "pub fn keep() {}\n")
-        git(self.repo, "add", "src/old.rs", "src/keep.rs")
-        git(self.repo, "commit", "-m", "add rust files")
+        fast_import_head(
+            self.repo,
+            {"src/old.rs": "pub fn old() {}\n", "src/keep.rs": "pub fn keep() {}\n"},
+            "add rust files",
+            sync_index=True,
+        )
 
         # Deleted-only .rs file skips formatting with no missing-file error.
         git(self.repo, "rm", "src/old.rs")
@@ -392,9 +374,7 @@ class PreCommitHooksTest(
     def test_pre_commit_partial_staging_checks_index_content_not_worktree(self):
         real_rustfmt = shutil.which("rustfmt")
         self.init_hook_repo()
-        write_text(self.repo / "src" / "lib.rs", "pub fn init() {}\n")
-        git(self.repo, "add", "src/lib.rs")
-        git(self.repo, "commit", "-m", "initial rust")
+        fast_import_head(self.repo, {"src/lib.rs": "pub fn init() {}\n"}, "initial rust", sync_index=True)
 
         bin_dir = self.make_cargo_stubs(include_rustfmt=real_rustfmt is None)
         if real_rustfmt is not None:
@@ -595,16 +575,15 @@ class PreCommitHooksTest(
 
     def test_pre_commit_batches_multiple_staged_rs_files_and_remaps_temp_paths(self):
         self.init_hook_repo()
-        write_text(
-            self.repo / "Cargo.toml",
-            '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2021"\n',
+        fast_import_head(
+            self.repo,
+            {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2021"\n',
+                "crates/sample/Cargo.toml": '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
+            },
+            "add workspace manifests",
+            sync_index=True,
         )
-        write_text(
-            self.repo / "crates" / "sample" / "Cargo.toml",
-            '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
-        )
-        git(self.repo, "add", "Cargo.toml", "crates/sample/Cargo.toml")
-        git(self.repo, "commit", "-m", "add workspace manifests")
 
         staged_paths = [f"crates/sample/src/mod_{idx}.rs" for idx in range(6)]
         for idx, rel_path in enumerate(staged_paths):
@@ -693,16 +672,15 @@ class PreCommitHooksTest(
     )
     def test_pre_commit_chunks_rustfmt_command_lines_at_24000_chars(self):
         self.init_hook_repo()
-        write_text(
-            self.repo / "Cargo.toml",
-            '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2021"\n',
+        fast_import_head(
+            self.repo,
+            {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2021"\n',
+                "crates/sample/Cargo.toml": '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
+            },
+            "add workspace manifests",
+            sync_index=True,
         )
-        write_text(
-            self.repo / "crates" / "sample" / "Cargo.toml",
-            '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
-        )
-        git(self.repo, "add", "Cargo.toml", "crates/sample/Cargo.toml")
-        git(self.repo, "commit", "-m", "add workspace manifests")
 
         long_dir = "crates/sample/src/" + "/".join(
             ["segment_padding_for_windows_cmd_limit"] * 2
@@ -742,20 +720,16 @@ class PreCommitHooksTest(
 
     def test_pre_commit_manifest_discovery_ignores_gitignored_node_modules_and_venv(self):
         self.init_hook_repo()
-        write_text(
-            self.repo / ".gitignore",
-            "infra/pulumi/node_modules/\n.venv/\n",
+        fast_import_head(
+            self.repo,
+            {
+                ".gitignore": "infra/pulumi/node_modules/\n.venv/\n",
+                "Cargo.toml": '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2021"\n',
+                "crates/sample/Cargo.toml": '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
+            },
+            "add gitignore and workspace manifests",
+            sync_index=True,
         )
-        write_text(
-            self.repo / "Cargo.toml",
-            '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2021"\n',
-        )
-        write_text(
-            self.repo / "crates" / "sample" / "Cargo.toml",
-            '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
-        )
-        git(self.repo, "add", ".gitignore", "Cargo.toml", "crates/sample/Cargo.toml")
-        git(self.repo, "commit", "-m", "add gitignore and workspace manifests")
 
         # Populate gitignored node_modules and .venv with files that would trigger fail-open if traversed.
         write_text(
@@ -948,10 +922,15 @@ class PreCommitHooksTest(
 
     def test_pre_commit_skips_clippy_for_runtime_fixtures_and_runs_for_embedded(self):
         self.init_hook_repo()
-        write_text(self.repo / "crates" / "pqvcs-server-hosted-lifecycle" / "Cargo.toml", '[package]\nname = "pqvcs-server-hosted-lifecycle"\nversion = "0.1.0"\nedition = "2021"\n')
-        write_text(self.repo / "crates" / "pqvcs-cli" / "Cargo.toml", '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition = "2021"\n')
-        git(self.repo, "add", "crates")
-        git(self.repo, "commit", "-m", "add fixture target crates")
+        fast_import_head(
+            self.repo,
+            {
+                "crates/pqvcs-server-hosted-lifecycle/Cargo.toml": '[package]\nname = "pqvcs-server-hosted-lifecycle"\nversion = "0.1.0"\nedition = "2021"\n',
+                "crates/pqvcs-cli/Cargo.toml": '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition = "2021"\n',
+            },
+            "add fixture target crates",
+            sync_index=True,
+        )
         bin_dir = self.make_cargo_stubs()
         write_executable(bin_dir / "rustfmt", "#!/bin/sh\nexit 0\n")
         cargo_log = self.tmp_root / "fixture_pre_commit_cargo.log"

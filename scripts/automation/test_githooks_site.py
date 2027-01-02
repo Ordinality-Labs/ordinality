@@ -11,6 +11,8 @@ from pathlib import Path
 try:
     from scripts.automation.githooks_test_support import (
         GitHooksTestBase,
+        fast_import_branches,
+        fast_import_head,
         git,
         make_standalone_minimal_path,
         posix_key_log_stub,
@@ -22,6 +24,8 @@ try:
 except ModuleNotFoundError:
     from githooks_test_support import (
         GitHooksTestBase,
+        fast_import_branches,
+        fast_import_head,
         git,
         make_standalone_minimal_path,
         posix_key_log_stub,
@@ -32,86 +36,58 @@ except ModuleNotFoundError:
     )
 
 
-def _setup_site_files(repo: Path) -> None:
-    write_text(repo / "site" / "build.mjs", "console.log('built');\n")
-    write_text(repo / "site" / "smoke.mjs", "console.log('smoked');\n")
-    write_text(
-        repo / "site" / "site_audit.py",
-        posix_key_log_stub(
-            "HOOK_TEST_SITE_PY_LOG",
-            "site_audit",
-            with_args=True,
-            json_key="site_audit_json",
-            fail_env="HOOK_TEST_FAIL_SITE_PY",
-            stdout_if_arg=("--json", '{"ok": true}'),
-        ),
-    )
-    write_text(
-        repo / "site" / "run_tests.py",
-        posix_key_log_stub(
-            "HOOK_TEST_SITE_PY_LOG",
-            "site_run_tests",
-            fail_env="HOOK_TEST_FAIL_SITE_PY",
-        ),
-    )
-    write_text(
-        repo / "site" / "test_site_audit.py",
-        posix_unittest_key_log_stub(
-            "HOOK_TEST_SITE_PY_LOG",
-            "site_unittest",
-            fail_env="HOOK_TEST_FAIL_SITE_PY",
-            class_name="SiteStubTest",
-        ),
-    )
-    write_text(
-        repo / "docs" / "prototypes" / "prototype_audit.py",
-        posix_key_log_stub(
-            "HOOK_TEST_SITE_PY_LOG",
-            "prototype_audit",
-            with_args=True,
-            fail_env="HOOK_TEST_FAIL_SITE_PY",
-        ),
-    )
-    write_text(
-        repo / "scripts" / "cli_contract_audit.py",
-        posix_key_log_stub(
-            "HOOK_TEST_SITE_PY_LOG",
-            "cli_contract_audit",
-            fail_env="HOOK_TEST_FAIL_SITE_PY",
-        ),
-    )
-    write_text(
-        repo / "docs" / "prototypes" / "test_prototype_site_audit.py",
-        posix_unittest_key_log_stub(
-            "HOOK_TEST_SITE_PY_LOG",
-            "prototype_site_unittest",
-            fail_env="HOOK_TEST_FAIL_SITE_PY",
-            class_name="PrototypeSiteStubTest",
-        ),
-    )
-    write_text(
-        repo / "docs" / "prototypes" / "test_prototype_css_audit.py",
-        posix_unittest_key_log_stub(
-            "HOOK_TEST_SITE_PY_LOG",
-            "prototype_css_unittest",
-            fail_env="HOOK_TEST_FAIL_SITE_PY",
-            class_name="PrototypeCssStubTest",
-        ),
-    )
-    git(
+def _setup_site_files(repo: Path) -> str:
+    return fast_import_head(
         repo,
-        "add",
-        "site/build.mjs",
-        "site/smoke.mjs",
-        "site/site_audit.py",
-        "site/run_tests.py",
-        "site/test_site_audit.py",
-        "scripts/cli_contract_audit.py",
-        "docs/prototypes/prototype_audit.py",
-        "docs/prototypes/test_prototype_site_audit.py",
-        "docs/prototypes/test_prototype_css_audit.py",
+        {
+            "site/build.mjs": "console.log('built');\n",
+            "site/smoke.mjs": "console.log('smoked');\n",
+            "site/site_audit.py": posix_key_log_stub(
+                "HOOK_TEST_SITE_PY_LOG",
+                "site_audit",
+                with_args=True,
+                json_key="site_audit_json",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+                stdout_if_arg=("--json", '{"ok": true}'),
+            ),
+            "site/run_tests.py": posix_key_log_stub(
+                "HOOK_TEST_SITE_PY_LOG",
+                "site_run_tests",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+            ),
+            "site/test_site_audit.py": posix_unittest_key_log_stub(
+                "HOOK_TEST_SITE_PY_LOG",
+                "site_unittest",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+                class_name="SiteStubTest",
+            ),
+            "docs/prototypes/prototype_audit.py": posix_key_log_stub(
+                "HOOK_TEST_SITE_PY_LOG",
+                "prototype_audit",
+                with_args=True,
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+            ),
+            "scripts/cli_contract_audit.py": posix_key_log_stub(
+                "HOOK_TEST_SITE_PY_LOG",
+                "cli_contract_audit",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+            ),
+            "docs/prototypes/test_prototype_site_audit.py": posix_unittest_key_log_stub(
+                "HOOK_TEST_SITE_PY_LOG",
+                "prototype_site_unittest",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+                class_name="PrototypeSiteStubTest",
+            ),
+            "docs/prototypes/test_prototype_css_audit.py": posix_unittest_key_log_stub(
+                "HOOK_TEST_SITE_PY_LOG",
+                "prototype_css_unittest",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+                class_name="PrototypeCssStubTest",
+            ),
+        },
+        "add site scripts",
+        sync_index=True,
     )
-    git(repo, "commit", "-m", "add site scripts")
 
 
 def _write_node_stub(bin_dir: Path) -> None:
@@ -281,10 +257,10 @@ class SiteGitHooksTest(GitHooksTestBase):
 
     def test_pre_push_docs_only_fast_path_and_fail_closed(self) -> None:
         base_sha = self._use_site_template()
-        write_text(self.repo / "README.md", "# Ordinality\n\nDocs update.\n")
-        git(self.repo, "add", "README.md")
-        git(self.repo, "commit", "-m", "update README")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
+        head_sha = fast_import_branches(
+            self.repo,
+            [("readme-edit", base_sha, {"README.md": "# Ordinality\n\nDocs update.\n"}, "update README")],
+        )["readme-edit"]
 
         env, node_log, cargo_log, py_log = self._make_site_env()
         push_input = f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n"
@@ -307,10 +283,10 @@ class SiteGitHooksTest(GitHooksTestBase):
 
     def test_pre_push_site_path_runs_build_smoke_and_scoped_parity(self) -> None:
         base_sha = self._use_site_template()
-        write_text(self.repo / "site" / "build.mjs", "console.log('built v2');\n")
-        git(self.repo, "add", "site/build.mjs")
-        git(self.repo, "commit", "-m", "update site build")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
+        head_sha = fast_import_branches(
+            self.repo,
+            [("site-edit", base_sha, {"site/build.mjs": "console.log('built v2');\n"}, "update site build")],
+        )["site-edit"]
 
         env, node_log, cargo_log, py_log = self._make_site_env()
         push_input = f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n"
@@ -344,10 +320,10 @@ class SiteGitHooksTest(GitHooksTestBase):
 
     def test_pre_push_full_mode_runs_site_parity_checks_on_unrelated_change(self) -> None:
         base_sha = self._use_site_template()
-        write_text(self.repo / "docs" / "notes.md", "# Notes\n")
-        git(self.repo, "add", "docs/notes.md")
-        git(self.repo, "commit", "-m", "unrelated doc edit")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
+        head_sha = fast_import_branches(
+            self.repo,
+            [("docs-edit", base_sha, {"docs/notes.md": "# Notes\n"}, "unrelated doc edit")],
+        )["docs-edit"]
 
         env, node_log, _, py_log = self._make_site_env(ORD_FULL_PREPUSH="1")
         res = self.run_hook(
@@ -409,11 +385,13 @@ class SiteGitHooksTest(GitHooksTestBase):
         )
 
     def test_hooks_scope_cli_contract_and_prototype_css_audits(self) -> None:
-        base_sha = self._use_site_template()
-        write_executable(self.repo / "scripts" / "check.sh", "#!/usr/bin/env bash\nexit 0\n")
-        git(self.repo, "add", "scripts/check.sh")
-        git(self.repo, "commit", "-m", "stub check.sh")
-        stub_base = git(self.repo, "rev-parse", "HEAD")
+        self._use_site_template()
+        stub_base = fast_import_head(
+            self.repo,
+            {"scripts/check.sh": ("100755", "#!/usr/bin/env bash\nexit 0\n")},
+            "stub check.sh",
+            sync_index=True,
+        )
 
         # 1. Prototype HTML edit triggers both cli_contract_audit and prototype_css_unittest.
         write_text(self.repo / "docs" / "prototypes" / "index.html", "<!doctype html><title>p</title>\n")

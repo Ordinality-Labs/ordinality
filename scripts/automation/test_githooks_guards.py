@@ -10,45 +10,17 @@ import unittest
 
 try:
     from scripts.automation.githooks_test_support import (
-        BAD_EMAIL,
-        BAD_LINUX_HOME,
-        GitHooksTestBase,
-        LEGACY_BRAND,
-        LEGACY_DOT,
-        LEGACY_WORD,
-        NOREPLY_EMAIL,
-        PINNED_SHA,
-        ROOT,
-        ZERO_OID,
-        assert_shared_deps_metadata,
-        cargo_stub_script,
-        git,
-        link_tool,
-        posix_arg_log_stub,
-        shell_path,
-        write_executable,
-        write_text,
+        BAD_EMAIL, BAD_LINUX_HOME, GitHooksTestBase, LEGACY_BRAND, LEGACY_DOT, LEGACY_WORD,
+        NOREPLY_EMAIL, PINNED_SHA, ROOT, ZERO_OID, assert_shared_deps_metadata, cargo_stub_script,
+        fast_import_branches, fast_import_head, git, link_tool, posix_arg_log_stub, shell_path,
+        write_executable, write_text,
     )
 except ModuleNotFoundError:
     from githooks_test_support import (
-        BAD_EMAIL,
-        BAD_LINUX_HOME,
-        GitHooksTestBase,
-        LEGACY_BRAND,
-        LEGACY_DOT,
-        LEGACY_WORD,
-        NOREPLY_EMAIL,
-        PINNED_SHA,
-        ROOT,
-        ZERO_OID,
-        assert_shared_deps_metadata,
-        cargo_stub_script,
-        git,
-        link_tool,
-        posix_arg_log_stub,
-        shell_path,
-        write_executable,
-        write_text,
+        BAD_EMAIL, BAD_LINUX_HOME, GitHooksTestBase, LEGACY_BRAND, LEGACY_DOT, LEGACY_WORD,
+        NOREPLY_EMAIL, PINNED_SHA, ROOT, ZERO_OID, assert_shared_deps_metadata, cargo_stub_script,
+        fast_import_branches, fast_import_head, git, link_tool, posix_arg_log_stub, shell_path,
+        write_executable, write_text,
     )
 
 
@@ -286,12 +258,19 @@ class GitHooksGuardsTest(GitHooksTestBase):
         self.assertNotIn("privacy and hygiene guard", delete_res.stdout)
         self.assertFalse(check_log.exists())
 
-        # Docs-only branch with a local home path fails pre-push before early exit.
-        git(self.repo, "checkout", "-b", "docs-leak", base_sha)
-        write_text(self.repo / "docs" / "leak.md", f"leaked: {BAD_LINUX_HOME}\n")
-        git(self.repo, "add", "docs/leak.md")
-        git(self.repo, "commit", "-m", "docs leak")
-        leak_sha = git(self.repo, "rev-parse", "HEAD")
+        # Docs-only branch with a local home path fails pre-push before early exit,
+        # and multi-commit docs-only push with an earlier non-noreply email fails pre-push.
+        shas = fast_import_branches(
+            self.repo,
+            [
+                ("docs-leak", base_sha, {"docs/leak.md": f"leaked: {BAD_LINUX_HOME}\n"}, "docs leak"),
+                ("docs-multi-bad", base_sha, {"docs/one.md": "first doc\n"}, "earlier bad email", BAD_EMAIL),
+                ("docs-multi", "docs-multi-bad", {"docs/two.md": "second doc\n"}, "clean tip commit"),
+            ],
+        )
+        leak_sha = shas["docs-leak"]
+        bad_commit_sha = shas["docs-multi-bad"]
+        tip_sha = shas["docs-multi"]
 
         leak_res = self.run_hook(
             ".githooks/pre-push",
@@ -303,27 +282,6 @@ class GitHooksGuardsTest(GitHooksTestBase):
         self.assertIn("local home path in docs/leak.md:", leak_res.stderr)
         self.assertIn("FAILED [pre-push]: privacy and hygiene guard", leak_res.stderr)
         self.assertFalse(check_log.exists())
-
-        # Multi-commit docs-only push where an earlier commit has a non-noreply email
-        # and HEAD has a valid noreply email must fail pre-push.
-        git(self.repo, "checkout", "-b", "docs-multi", base_sha)
-        write_text(self.repo / "docs" / "one.md", "first doc\n")
-        git(self.repo, "add", "docs/one.md")
-        bad_author_env = env.copy()
-        bad_author_env["GIT_AUTHOR_EMAIL"] = BAD_EMAIL
-        bad_author_env["GIT_COMMITTER_EMAIL"] = BAD_EMAIL
-        subprocess.run(
-            ["git", "-C", str(self.repo), "commit", "-m", "earlier bad email"],
-            check=True,
-            capture_output=True,
-            env=bad_author_env,
-        )
-        bad_commit_sha = git(self.repo, "rev-parse", "HEAD")
-
-        write_text(self.repo / "docs" / "two.md", "second doc\n")
-        git(self.repo, "add", "docs/two.md")
-        git(self.repo, "commit", "-m", "clean tip commit")
-        tip_sha = git(self.repo, "rev-parse", "HEAD")
 
         multi_res = self.run_hook(
             ".githooks/pre-push",
@@ -381,11 +339,10 @@ class GitHooksGuardsTest(GitHooksTestBase):
         self.assertIn("naming hygiene guard", clean_stage.stdout)
 
         # Committed legacy naming token fails pre-push on a docs-only branch.
-        git(self.repo, "checkout", "-b", "docs-naming-fail", base_sha)
-        write_text(self.repo / "docs" / "legacy-push.md", f"legacy token: {LEGACY_WORD}\n")
-        git(self.repo, "add", "docs/legacy-push.md")
-        git(self.repo, "commit", "-m", "legacy naming token")
-        bad_sha = git(self.repo, "rev-parse", "HEAD")
+        bad_sha = fast_import_branches(
+            self.repo,
+            [("docs-naming-fail", base_sha, {"docs/legacy-push.md": f"legacy token: {LEGACY_WORD}\n"}, "legacy naming token")],
+        )["docs-naming-fail"]
 
         check_log = self.tmp_root / "naming-check.log"
         push_env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
@@ -401,7 +358,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         self.assertFalse(check_log.exists())
 
     def test_pre_push_runs_strict_baseline_when_naming_guard_or_guard_git_changes(self):
-        self.init_hook_repo(cargo_env_fails=True, real_naming_guard=True)
+        base_sha = self.init_hook_repo(cargo_env_fails=True, real_naming_guard=True)
         bin_dir = self.make_cargo_stubs()
         args_log = self.tmp_root / "naming_args.log"
         check_log = self.tmp_root / "naming_full_check.log"
@@ -412,17 +369,65 @@ class GitHooksGuardsTest(GitHooksTestBase):
         )
 
         real_shim = (self.repo / "scripts" / "naming-guard.py").read_text(encoding="utf-8")
+        naming_guard_src = (self.repo / "scripts" / "naming_guard.py").read_text(encoding="utf-8")
+        guard_git_src = (self.repo / "scripts" / "guard_git.py").read_text(encoding="utf-8")
         arg_stub = posix_arg_log_stub("HOOK_TEST_NAMING_ARGS_LOG")
-        write_text(self.repo / "scripts" / "naming-guard.py", arg_stub)
-        git(
+        shas = fast_import_branches(
             self.repo,
-            "add",
-            "scripts/naming-guard.py",
-            "scripts/naming_guard.py",
-            "scripts/guard_git.py",
+            [
+                (
+                    "stub-base",
+                    base_sha,
+                    {
+                        "scripts/naming-guard.py": arg_stub,
+                        "scripts/naming_guard.py": naming_guard_src,
+                        "scripts/guard_git.py": guard_git_src,
+                    },
+                    "install naming arg stub",
+                ),
+                ("stub-doc", "stub-base", {"docs/stub-doc.md": "clean doc\n"}, "unrelated doc edit"),
+                (
+                    "stub-ng",
+                    "stub-doc",
+                    {"scripts/naming_guard.py": naming_guard_src + "\n# touch for strict-baseline trigger\n"},
+                    "touch scripts/naming_guard.py",
+                ),
+                (
+                    "stub-gg",
+                    "stub-doc",
+                    {"scripts/guard_git.py": guard_git_src + "\n# touch for strict-baseline trigger\n"},
+                    "touch scripts/guard_git.py",
+                ),
+                (
+                    "real-base",
+                    "stub-doc",
+                    {
+                        "scripts/naming-guard.py": real_shim,
+                        "docs/untouched.md": "clean untouched doc\n",
+                        "scripts/naming-guard-baseline.json": '{"schema_version": 1, "brand_exemptions": {}, "files": {"docs/untouched.md": 1}}\n',
+                    },
+                    "install real naming guard with stale baseline",
+                ),
+                ("real-doc", "real-base", {"docs/unrelated.md": "clean unrelated doc\n"}, "unrelated doc change"),
+                (
+                    "real-ng",
+                    "real-doc",
+                    {"scripts/naming_guard.py": naming_guard_src + "\n# touch for real strict-baseline scan\n"},
+                    "modify scripts/naming_guard.py",
+                ),
+                (
+                    "real-gg",
+                    "real-doc",
+                    {"scripts/guard_git.py": guard_git_src + "\n# touch for real strict-baseline scan\n"},
+                    "modify scripts/guard_git.py",
+                ),
+            ],
         )
-        git(self.repo, "commit", "-m", "install naming arg stub")
-        stub_base = git(self.repo, "rev-parse", "HEAD")
+        stub_base = shas["stub-base"]
+        stub_doc_sha = shas["stub-doc"]
+        real_base = shas["real-base"]
+        real_doc_sha = shas["real-doc"]
+        write_text(self.repo / "scripts" / "naming-guard.py", arg_stub)
 
         def run_stub_args(new_sha: str, old_sha: str) -> list[str]:
             res = self.run_hook(
@@ -437,24 +442,15 @@ class GitHooksGuardsTest(GitHooksTestBase):
             return lines
 
         # Unrelated doc edit uses diff-scoped --rev-range.
-        write_text(self.repo / "docs" / "stub-doc.md", "clean doc\n")
-        git(self.repo, "add", "docs/stub-doc.md")
-        git(self.repo, "commit", "-m", "unrelated doc edit")
-        stub_doc_sha = git(self.repo, "rev-parse", "HEAD")
         self.assertEqual(
             run_stub_args(stub_doc_sha, stub_base),
             [f'["--rev-range", "{stub_base}..{stub_doc_sha}"]'],
         )
 
         # Editing scripts/naming_guard.py or scripts/guard_git.py triggers --strict-baseline.
-        for rel_path in ("scripts/naming_guard.py", "scripts/guard_git.py"):
+        for rel_path, branch_key in (("scripts/naming_guard.py", "stub-ng"), ("scripts/guard_git.py", "stub-gg")):
             with self.subTest(stub_trigger=rel_path):
-                git(self.repo, "reset", "--hard", stub_doc_sha)
-                with open(self.repo / rel_path, "a", encoding="utf-8", newline="\n") as handle:
-                    handle.write("\n# touch for strict-baseline trigger\n")
-                git(self.repo, "add", rel_path)
-                git(self.repo, "commit", "-m", f"touch {rel_path}")
-                edited_sha = git(self.repo, "rev-parse", "HEAD")
+                edited_sha = shas[branch_key]
                 self.assertEqual(
                     run_stub_args(edited_sha, stub_doc_sha),
                     [f'["--strict-baseline", "--rev-range", "{stub_doc_sha}..{edited_sha}"]'],
@@ -463,27 +459,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         # End-to-end with real naming-guard.py: stale baseline entry on an untouched file
         # is ignored on unrelated doc edits (--rev-range) but fails pre-push when
         # scripts/naming_guard.py or scripts/guard_git.py changes (--strict-baseline).
-        git(self.repo, "reset", "--hard", stub_doc_sha)
         write_text(self.repo / "scripts" / "naming-guard.py", real_shim)
-        write_text(self.repo / "docs" / "untouched.md", "clean untouched doc\n")
-        write_text(
-            self.repo / "scripts" / "naming-guard-baseline.json",
-            '{"schema_version": 1, "brand_exemptions": {}, "files": {"docs/untouched.md": 1}}\n',
-        )
-        git(
-            self.repo,
-            "add",
-            "scripts/naming-guard.py",
-            "docs/untouched.md",
-            "scripts/naming-guard-baseline.json",
-        )
-        git(self.repo, "commit", "-m", "install real naming guard with stale baseline")
-        real_base = git(self.repo, "rev-parse", "HEAD")
-
-        write_text(self.repo / "docs" / "unrelated.md", "clean unrelated doc\n")
-        git(self.repo, "add", "docs/unrelated.md")
-        git(self.repo, "commit", "-m", "unrelated doc change")
-        real_doc_sha = git(self.repo, "rev-parse", "HEAD")
         doc_push = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -493,14 +469,9 @@ class GitHooksGuardsTest(GitHooksTestBase):
         self.assertEqual(doc_push.returncode, 0, doc_push.stdout + doc_push.stderr)
         self.assertIn("Naming guard passed (1 changed files checked).", doc_push.stdout)
 
-        for rel_path in ("scripts/naming_guard.py", "scripts/guard_git.py"):
+        for rel_path, branch_key in (("scripts/naming_guard.py", "real-ng"), ("scripts/guard_git.py", "real-gg")):
             with self.subTest(real_trigger=rel_path):
-                git(self.repo, "reset", "--hard", real_doc_sha)
-                with open(self.repo / rel_path, "a", encoding="utf-8", newline="\n") as handle:
-                    handle.write("\n# touch for real strict-baseline scan\n")
-                git(self.repo, "add", rel_path)
-                git(self.repo, "commit", "-m", f"modify {rel_path}")
-                edited_sha = git(self.repo, "rev-parse", "HEAD")
+                edited_sha = shas[branch_key]
                 strict_fail = self.run_hook(
                     ".githooks/pre-push",
                     env,
@@ -518,9 +489,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         cargo_log = self.tmp_root / "cargo.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
 
-        write_text(self.repo / "docs" / "guide.md", "initial documentation\n")
-        git(self.repo, "add", "docs/guide.md")
-        git(self.repo, "commit", "-m", "add guide")
+        fast_import_head(self.repo, {"docs/guide.md": "initial documentation\n"}, "add guide", sync_index=True)
 
         def assert_scoped_commit(*commit_args):
             res = subprocess.run(
@@ -694,11 +663,20 @@ class GitHooksGuardsTest(GitHooksTestBase):
     def test_hooks_use_parallel_runner_when_present(self):
         base_sha = self.init_hook_repo(cargo_env_fails=True, real_automation_runner=True)
         runner_path = self.repo / "scripts" / "automation" / "run_tests.py"
-        with open(runner_path, "a", encoding="utf-8", newline="\n") as handle:
-            handle.write("\n# touch for hook push diff\n")
-        git(self.repo, "add", "scripts/automation/run_tests.py")
-        git(self.repo, "commit", "-m", "add parallel runner")
-        pass_sha = git(self.repo, "rev-parse", "HEAD")
+        runner_text = runner_path.read_text(encoding="utf-8") + "\n# touch for hook push diff\n"
+        broken_test = (
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n"
+            "    def test_broken(self):\n        self.assertEqual(1, 2)\n"
+        )
+        shas = fast_import_branches(
+            self.repo,
+            [
+                ("pass-run", base_sha, {"scripts/automation/run_tests.py": runner_text}, "add parallel runner"),
+                ("fail-run", "pass-run", {"scripts/automation/test_sample.py": broken_test}, "break automation test"),
+            ],
+        )
+        pass_sha = shas["pass-run"]
+        fail_sha = shas["fail-run"]
 
         bin_dir = self.make_cargo_stubs()
         write_executable(
@@ -724,13 +702,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         self.assertFalse(check_log.exists())
 
         # Failing test under run_tests.py must exit non-zero and print FAIL details.
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_broken(self):\n        self.assertEqual(1, 2)\n",
-        )
-        git(self.repo, "add", "scripts/automation/test_sample.py")
-        git(self.repo, "commit", "-m", "break automation test")
-        fail_sha = git(self.repo, "rev-parse", "HEAD")
+        write_text(self.repo / "scripts" / "automation" / "test_sample.py", broken_test)
 
         failed_push = self.run_hook(
             ".githooks/pre-push",
@@ -817,25 +789,23 @@ class GitHooksGuardsTest(GitHooksTestBase):
             write_executable(bin_dir / "uname", f"#!/bin/sh\nprintf '{value}\\n'\n")
             write_text(self.tmp_root / "uname_value", f"{value}\n")
 
-        def commit_file(rel_path, content, executable=False):
-            target = self.repo / rel_path
-            if executable:
-                write_executable(target, content)
-            else:
-                write_text(target, content)
-            git(self.repo, "add", rel_path)
-            git(self.repo, "commit", "-m", f"edit {rel_path}")
-            return git(self.repo, "rev-parse", "HEAD")
-
-        ps1_sha = commit_file("scripts/check.ps1", "# windows check edit\n")
-        sh_sha = commit_file(
-            "scripts/check.sh",
-            "#!/usr/bin/env bash\nprintf 'sh:%s\\n' \"$*\" >> \"$HOOK_TEST_CHECK_LOG\"\n",
-            executable=True,
+        check_sh_content = "#!/usr/bin/env bash\nprintf 'sh:%s\\n' \"$*\" >> \"$HOOK_TEST_CHECK_LOG\"\n"
+        write_executable(self.repo / "scripts" / "check.sh", check_sh_content)
+        shas = fast_import_branches(
+            self.repo,
+            [
+                ("ps1", base_sha, {"scripts/check.ps1": "# windows check edit\n"}, "edit scripts/check.ps1"),
+                ("sh", "ps1", {"scripts/check.sh": ("100755", check_sh_content)}, "edit scripts/check.sh"),
+                ("rustfmt", "sh", {"rustfmt.toml": "max_width = 100\n"}, "edit rustfmt.toml"),
+                ("clippy", "rustfmt", {"clippy.toml": "too-many-arguments-threshold = 8\n"}, "edit clippy.toml"),
+                ("notice", "clippy", {"NOTICE": "Third-party notice edit\n"}, "edit NOTICE"),
+            ],
         )
-        rustfmt_sha = commit_file("rustfmt.toml", "max_width = 100\n")
-        clippy_sha = commit_file("clippy.toml", "too-many-arguments-threshold = 8\n")
-        notice_sha = commit_file("NOTICE", "Third-party notice edit\n")
+        ps1_sha = shas["ps1"]
+        sh_sha = shas["sh"]
+        rustfmt_sha = shas["rustfmt"]
+        clippy_sha = shas["clippy"]
+        notice_sha = shas["notice"]
 
         cases = [
             ("Linux", ps1_sha, base_sha, None, ("automation unit tests", "skipping full check suite")),
