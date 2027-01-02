@@ -592,6 +592,6 @@ if (masthead && typeof window !== 'undefined' && typeof window.getComputedStyle 
     }).observe(masthead);
   } else {
     scheduleSync();
+    window.addEventListener?.('resize', scheduleSync);
   }
-  window.addEventListener?.('resize', scheduleSync);
 }
