@@ -118,10 +118,14 @@ def _parse_workspace_members_fast(raw: str) -> list[str] | None:
     return members
 
 
-def parse_workspace_crates(repo_root: str | os.PathLike[str]) -> list[str]:
+def parse_workspace_crates(
+    repo_root: str | os.PathLike[str], *, cargo_toml_out: list[str] | None = None
+) -> list[str]:
     """Parse all workspace member crate names from root `Cargo.toml`."""
     with open(os.path.join(os.fspath(repo_root), "Cargo.toml"), encoding="utf-8") as fh:
         raw = fh.read()
+    if cargo_toml_out is not None:
+        cargo_toml_out.append(raw)
     members = _parse_workspace_members_fast(raw)
     if members is None:
         try:
@@ -174,11 +178,14 @@ def check_context_doc_drift(
     repo_root: str | os.PathLike[str], expected_hashes: dict[str, dict[str, Any]] | None = None, *,
     workspace_crates: list[str] | None = None, actual_hashes: dict[str, dict[str, Any]] | None = None,
     doc_texts: dict[str, str] | None = None,
+    default_members: list[str] | None = None,
+    cargo_toml_text: str | None = None,
 ) -> list[str]:
     """Verify `docs/agent-context/architecture.md` crate coverage, doc links/paths, and hashes."""
     return _import_doc_drift().check_context_doc_drift(
         repo_root, expected_hashes=expected_hashes, workspace_crates=workspace_crates, actual_hashes=actual_hashes,
-        doc_texts=doc_texts, parse_crates_fn=parse_workspace_crates, parse_sidecars_fn=parse_workspace_sidecars,
+        doc_texts=doc_texts, default_members=default_members, cargo_toml_text=cargo_toml_text,
+        parse_crates_fn=parse_workspace_crates, parse_sidecars_fn=parse_workspace_sidecars,
         collect_doc_hashes_fn=collect_doc_hashes,
     )
 
@@ -521,12 +528,17 @@ def build_snapshot(
                 root, ord_bin, resolve_ord_fn=resolve_ord_binary, cleanup_procs_fn=_cleanup_procs
             )
             ord_started = True
-        crates = parse_workspace_crates(root)
+        cargo_toml_buf: list[str] | None = [] if check_doc_drift else None
+        crates = parse_workspace_crates(root, cargo_toml_out=cargo_toml_buf)
+        cargo_toml_text = cargo_toml_buf[0] if cargo_toml_buf else None
         doc_texts: dict[str, str] | None = {} if check_doc_drift else None
         doc_hashes = collect_doc_hashes(root, doc_texts_out=doc_texts)
         top_docs = _collect_top_docs(root)
         doc_drift_errors = (
-            check_context_doc_drift(root, expected_hashes=doc_hashes, workspace_crates=crates, actual_hashes=doc_hashes, doc_texts=doc_texts)
+            check_context_doc_drift(
+                root, expected_hashes=doc_hashes, workspace_crates=crates, actual_hashes=doc_hashes,
+                doc_texts=doc_texts, cargo_toml_text=cargo_toml_text,
+            )
             if check_doc_drift else []
         )
         ord_cli = (

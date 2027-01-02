@@ -728,7 +728,7 @@ class StitchSnapshotTest(unittest.TestCase):
         probe = (
             "import sys; "
             "import scripts.automation.stitch_snapshot; "
-            "loaded = [m for m in ('argparse', 'shutil', 'tomllib', 'typing', 'hashlib', 'json', 'datetime', 'subprocess', 'pathlib') if m in sys.modules]; "
+            "loaded = [m for m in ('argparse', 'shutil', 'tomllib', 'typing', 'hashlib', 're', 'json', 'datetime', 'subprocess', 'pathlib') if m in sys.modules]; "
             "print(','.join(loaded))"
         )
         proc = subprocess.run(
