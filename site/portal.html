@@ -15,12 +15,32 @@
 
 <section class="wrap band" id="license-portal" data-billing-mode="{{billing_mode}}" data-billing-api="{{billing_api}}">
   <div id="portal-preview-gate" class="card preview-gate" data-billing-preview{{preview_gate_hidden}}>
-    <div class="micro">Preview contact mode &middot; Online portal offline</div>
-    <h2>Online License Portal sign-in is disabled during preview mode</h2>
-    <p class="fine">Self-serve portal authentication and Stripe Customer Portal sessions are currently disabled while Ordinality is in early developer preview. To evaluate the appliance locally without waiting on a signed license, run <code>pqvcs-appliance bootstrap --local-evaluation-pilot</code>. For signed Pilot, Team, or Enterprise <code>license.txt</code> files, renewals, or seat changes, email <a href="mailto:enterprise@ordinality.dev?subject=Ordinality%20License%20Portal%20Request">enterprise@ordinality.dev</a>.</p>
-    <div class="form-actions">
-      <a class="btn" href="mailto:enterprise@ordinality.dev?subject=Ordinality%20License%20Portal%20Request">Email enterprise@ordinality.dev</a>
-      <a class="btn outline" href="#offline-license-install">Jump to offline install commands</a>
+    <div class="portal-preview-copy">
+      <div class="micro">Preview contact mode &middot; Online portal offline</div>
+      <h2>Online License Portal sign-in is disabled during preview mode</h2>
+      <p class="fine">Self-serve portal authentication and Stripe Customer Portal sessions are currently disabled while Ordinality is in early developer preview. Signed Pilot, Team, or Enterprise <code>license.txt</code> files, renewals, or seat changes are issued via <a href="mailto:enterprise@ordinality.dev?subject=Ordinality%20License%20Portal%20Request">enterprise@ordinality.dev</a>.</p>
+      <div class="form-actions">
+        <a class="btn" href="mailto:enterprise@ordinality.dev?subject=Ordinality%20License%20Portal%20Request">Email enterprise@ordinality.dev</a>
+        <a class="btn outline" href="#offline-license-install">Jump to offline install commands</a>
+      </div>
+    </div>
+
+    <div class="portal-preview-eval">
+      <div class="micro">Local evaluation &middot; No signed license needed</div>
+      <h3>Quick offline bootstrap</h3>
+      <div class="snippet">
+        <div class="row"><span class="micro">Local evaluation pilot</span><button class="copy" type="button" aria-label="Copy local evaluation pilot command" hidden>Copy</button></div>
+        <pre><code>pqvcs-appliance bootstrap --local-evaluation-pilot</code></pre>
+        <span class="sr-only" role="status" aria-live="polite"></span>
+      </div>
+      <div class="portal-preview-options">
+        <h4>Available during preview</h4>
+        <ul class="portal-preview-list">
+          <li>Run local evaluation pilot without waiting on a signed license</li>
+          <li>Request signed Pilot, Team, or Enterprise <code>license.txt</code> files by email</li>
+          <li>Install and hot-reload signed licenses offline with zero downtime</li>
+        </ul>
+      </div>
     </div>
   </div>
 

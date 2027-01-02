@@ -235,6 +235,7 @@ p a:not(.textlink):not(.btn):hover, .inline:hover { color: var(--cobalt-hover) }
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
+  max-width: 100%;
   min-height: 2.75rem;
   padding: var(--space-3) var(--space-5);
   border-radius: var(--radius-md);
@@ -242,6 +243,8 @@ p a:not(.textlink):not(.btn):hover, .inline:hover { color: var(--cobalt-hover) }
   background: var(--cobalt);
   color: var(--panel);
   font: 600 .875rem/1.25 var(--font-sans);
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 .btn:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--cobalt-hover); border-color: var(--cobalt-hover) }
 .btn.outline {

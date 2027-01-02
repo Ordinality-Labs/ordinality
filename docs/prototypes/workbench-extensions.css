@@ -368,7 +368,10 @@
     font-weight: 700;
     color: var(--ink);
     white-space: nowrap;
-    flex-shrink: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 0 1 auto;
   }
 
   .workbench-context-sep {
