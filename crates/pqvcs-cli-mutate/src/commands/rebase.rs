@@ -32,16 +32,16 @@ use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
-use crate::revset;
 use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 pub(crate) use pqvcs_cli_engine::commands::integrate::replay_revision_with_cache;
 use pqvcs_cli_engine::commands::integrate::{
-    after_snapshot, dedup_preserving_order, descendants_of_any_in_repo_cached,
-    descendants_of_target_in_repo_cached as target_descendants, ensure_no_existing_conflicts,
-    format_conflict_summary, format_dry_run_conflicts, load_change, load_change_cached,
-    load_current_view, resolve_revisions, resolve_single, rev_prefix, topo_sort_cached,
+    after_snapshot, ancestors_excluding_in_repo_cached, dedup_preserving_order,
+    descendants_of_any_in_repo_cached, descendants_of_target_in_repo_cached as target_descendants,
+    ensure_no_existing_conflicts, format_conflict_summary, format_dry_run_conflicts, load_change,
+    load_change_cached, load_current_view, resolve_revisions, resolve_single, rev_prefix,
+    topo_sort_cached,
 };
 use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, ResolutionCache};
 
@@ -53,7 +53,7 @@ pub(super) struct RebasePlan {
     new_wc_tree: ObjectId,
     next_view: View,
     created: Vec<ObjectId>,
-    rebased_count: usize,
+    pub(super) rebased_count: usize,
     conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
     auto_resolved_paths: Vec<Vec<u8>>,
 }
@@ -313,7 +313,7 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     })
 }
 
-fn compute_rebase(
+pub(super) fn compute_rebase(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
@@ -483,14 +483,13 @@ fn compute_rebase(
     } else {
         let branch_expr = args.branch.as_deref().unwrap_or("@");
         let branch_rev = resolve_single(repo, store, idx, view, branch_expr)?;
-        let dest_ancestors =
-            revset::ancestors_of_cached(store, destinations.clone(), &mut changes)?;
-        let branch_ancestors =
-            revset::ancestors_of_cached(store, [branch_rev.clone()], &mut changes)?;
-        let branch_only: HashSet<ObjectId> = branch_ancestors
-            .difference(&dest_ancestors)
-            .cloned()
-            .collect();
+        let branch_only = ancestors_excluding_in_repo_cached(
+            repo,
+            store,
+            [&branch_rev],
+            &destinations,
+            &mut changes,
+        )?;
         if branch_only.is_empty() {
             return Ok(None);
         }

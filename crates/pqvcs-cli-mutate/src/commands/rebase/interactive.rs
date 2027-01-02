@@ -45,7 +45,6 @@ use crate::error::CliError;
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
-use crate::revset;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
@@ -311,6 +310,7 @@ fn discover_linear_stack(
     let active_wc = repo.workspace_working_copy(view)?.clone();
     let mut cache = TreeCache::new(store);
     cache.load_local_stats(repo);
+    cache.load_commit_graph(repo);
 
     if args.destination.len() > 1 {
         return Err(CliError::Integrate(
@@ -438,10 +438,7 @@ fn discover_linear_stack(
         } else {
             (tip, None)
         };
-        let dest_ancestors = revset::ancestors_of_with(store, vec![dest_id.clone()])?;
-        let tip_ancestors = revset::ancestors_of_with(store, [effective_tip])?;
-        let branch_only: HashSet<ObjectId> =
-            tip_ancestors.difference(&dest_ancestors).cloned().collect();
+        let branch_only = cache.ancestors_excluding([&effective_tip], [&dest_id])?;
         let order = topo_sort(store, &branch_only)?;
         for rev_id in &order {
             let change = load_change(store, rev_id)?;
