@@ -646,24 +646,25 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
     def test_check_yml_wires_windows_and_macos_visual_tools(self) -> None:
         text = CHECK_YML.read_text(encoding="utf-8")
 
-        for build_job, artifact_name, bin_path, is_batch in (
-            ("windows_build", "windows-ord-binary", "target/debug/ord.exe", True),
-            ("windows_pr_core_build", "windows-ord-binary", "target/debug/ord.exe", False),
-            ("macos_build", "macos-ord-binary", "target/debug/ord", True),
-            ("macos_pr_core_build", "macos-ord-binary", "target/debug/ord", False),
+        macos_pr_core_script = (ROOT / "scripts" / "macos-pr-core-build.sh").read_text(encoding="utf-8")
+        for build_job, artifact_name, bin_path, upload_mode in (
+            ("windows_build", "windows-ord-binary", "target/debug/ord.exe", "batch_inline"),
+            ("windows_pr_core_build", "windows-ord-binary", "target/debug/ord.exe", "batch_manifest_file"),
+            ("macos_build", "macos-ord-binary", "target/debug/ord", "batch_inline"),
+            ("macos_pr_core_build", "macos-ord-binary", "${target_dir}/debug/ord", "batch_manifest_file"),
         ):
             with self.subTest(builder=build_job):
                 builder_body = extract_job_body(text, build_job)
-                if is_batch:
-                    self.assertIn("uses: ./actions/batch-upload-artifacts", builder_body)
+                self.assertIn("uses: ./actions/batch-upload-artifacts", builder_body)
+                if upload_mode == "batch_inline":
                     self.assertIn(f'"name": "{artifact_name}"', builder_body)
                     self.assertIn(f'"paths": ["{bin_path}"]', builder_body)
                     self.assertIn('"retentionDays": 1', builder_body)
                 else:
-                    self.assertIn(f"name: {artifact_name}", builder_body)
-                    self.assertIn(f"path: {bin_path}", builder_body)
-                    self.assertIn("retention-days: 1", builder_body)
-                    self.assertIn("if-no-files-found: error", builder_body)
+                    self.assertIn("manifest-file:", builder_body)
+                    self.assertIn("INCLUDE_ORD_BINARY: ${{ (needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true') && 'true' || 'false' }}", builder_body)
+                    source_text = macos_pr_core_script if build_job == "macos_pr_core_build" else builder_body
+                    self.assertIn(f"{artifact_name}={bin_path}", source_text)
 
         for linux_ui_job in ("linux_ord_tui", "linux_vscode_extension"):
             with self.subTest(job=linux_ui_job):

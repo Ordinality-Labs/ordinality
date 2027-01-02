@@ -376,7 +376,7 @@ class CiScopeWorkflowContractsTest(
                     "sign_action": "false", "verify_proof_action": "false", "verify_provenance_action": "false",
                     "ord_tui": "false", "ord_mcp": "false", "vscode_extension": "false", "neovim_plugin": "false", "appliance_container": "false",
                     "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false", "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
-                    "windows_pr_core": "false", "macos_pr_core": "false", "macos_clippy": "false", "cli_smoke": "false", "linux_test_packages": "pqvcs-bench", "linux_shard_matrix": "[1]", "linux_shard_count": "1",
+                    "windows_pr_core": "false", "macos_pr_core": "false", "macos_clippy": "false", "cli_smoke": "false", "linux_test_packages": "pqvcs-bench", "linux_shard_matrix": "[1]", "linux_shard_count": "1", "windows_pr_core_packages": "all", "windows_pr_core_shard_matrix": "[1,2,3,4,5,6]", "windows_pr_core_shard_count": "6", "macos_pr_core_packages": "all", "macos_pr_core_shard_matrix": "[1,2]", "macos_pr_core_shard_count": "2",
                 },
             )
 
@@ -674,7 +674,7 @@ class CiScopeWorkflowContractsTest(
             "scripts/prune-target-cache.py",
             "scripts/prune_target_cache.py",
             "scripts/prune_target_cache_units.py",
-            "scripts/check_sh/ci_modes.sh", "scripts/check_ps1/sharding.ps1",
+            "scripts/check_sh/ci_modes.sh", "scripts/check_ps1/sharding.ps1", "scripts/macos-pr-core-build.sh",
             "scripts/cargo-env.sh",
             "scripts/cargo-tee-active-units.sh",
             "scripts/cargo-tee-active-units.cmd",
@@ -839,7 +839,7 @@ class CiScopeWorkflowContractsTest(
         jobs_section = workflow_text.split("\njobs:\n", 1)[1]
         full_outputs = expected_check_outputs(True, True)
         dynamic_matrix_values = {
-            "linux_shard_matrix": [1, 2, 3, 4], "linux_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
+            "linux_shard_matrix": [1, 2, 3, 4], "linux_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]), "windows_pr_core_shard_matrix": [1, 2, 3, 4, 5, 6], "macos_pr_core_shard_matrix": [1, 2],
             "macos_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
             "windows_secondary_lanes": json.loads(full_outputs["windows_secondary_lanes"]),
         }
