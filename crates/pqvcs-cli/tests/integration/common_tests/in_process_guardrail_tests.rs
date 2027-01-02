@@ -197,10 +197,46 @@ fn discover_suite_sources(integration_dir: &Path, entry_file: &str) -> BTreeMap<
     sources
 }
 
+const CORE_ENTRY_FILES: &[&str] = &["cli_core_integration.rs", "cli_core_ops_integration.rs"];
+const WORKFLOW_ENTRY_FILES: &[&str] = &[
+    "cli_workflow_integration.rs",
+    "cli_workflow_ops_integration.rs",
+];
+const SHARED_HELPER_MODS: &[&str] = &["in_process_runner", "m9_schema", "unix_pty"];
+
+fn discover_suites_sources(
+    integration_dir: &Path,
+    entry_files: &[&str],
+) -> BTreeMap<String, String> {
+    let mut seen_mods = BTreeSet::new();
+    let mut sources = BTreeMap::new();
+    for &entry_file in entry_files {
+        let entry = fs::read_to_string(integration_dir.join(entry_file))
+            .unwrap_or_else(|e| panic!("read {entry_file}: {e}"));
+        for line in entry.lines() {
+            let trimmed = line.split("//").next().unwrap_or(line).trim();
+            if let Some(rest) = trimmed.strip_prefix("mod ")
+                && let Some(mod_name) = rest.strip_suffix(';')
+            {
+                let mod_name = mod_name.trim();
+                if mod_name == "common_tests" || SHARED_HELPER_MODS.contains(&mod_name) {
+                    continue;
+                }
+                assert!(
+                    seen_mods.insert(mod_name.to_owned()),
+                    "duplicate test module `{mod_name}` declared across {entry_files:?}"
+                );
+            }
+        }
+        sources.extend(discover_suite_sources(integration_dir, entry_file));
+    }
+    sources
+}
+
 #[test]
 fn cli_core_integration_subprocess_calls_are_explicitly_allowlisted() {
     let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
-    let sources = discover_suite_sources(&integration_dir, "cli_core_integration.rs");
+    let sources = discover_suites_sources(&integration_dir, CORE_ENTRY_FILES);
     assert!(
         sources.len() >= 30,
         "expected at least 30 cli_core_integration module files, found {}",
@@ -222,7 +258,7 @@ fn cli_core_integration_subprocess_calls_are_explicitly_allowlisted() {
 #[test]
 fn cli_workflow_integration_subprocess_calls_are_explicitly_allowlisted() {
     let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
-    let sources = discover_suite_sources(&integration_dir, "cli_workflow_integration.rs");
+    let sources = discover_suites_sources(&integration_dir, WORKFLOW_ENTRY_FILES);
     assert!(
         sources.len() >= 30,
         "expected at least 30 cli_workflow_integration module files, found {}",
@@ -332,39 +368,39 @@ fn fault_integration_subprocess_calls_are_explicitly_allowlisted() {
 #[test]
 fn ord_harness_new_calls_are_explicitly_allowlisted() {
     let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
-    for (suite_name, entry_file, allowlist_name, allowlist) in [
+    for (suite_name, entry_files, allowlist_name, allowlist) in [
         (
             "cli_core_integration",
-            "cli_core_integration.rs",
+            CORE_ENTRY_FILES,
             "CORE_ORD_HARNESS_NEW_ALLOWLIST",
             CORE_ORD_HARNESS_NEW_ALLOWLIST,
         ),
         (
             "cli_workflow_integration",
-            "cli_workflow_integration.rs",
+            WORKFLOW_ENTRY_FILES,
             "WORKFLOW_ORD_HARNESS_NEW_ALLOWLIST",
             WORKFLOW_ORD_HARNESS_NEW_ALLOWLIST,
         ),
         (
             "cli_git_integration",
-            "cli_git_integration.rs",
+            &["cli_git_integration.rs"][..],
             "GIT_ORD_HARNESS_NEW_ALLOWLIST",
             GIT_ORD_HARNESS_NEW_ALLOWLIST,
         ),
         (
             "cli_verify_prop_integration",
-            "cli_verify_prop_integration.rs",
+            &["cli_verify_prop_integration.rs"][..],
             "VERIFY_PROP_ORD_HARNESS_NEW_ALLOWLIST",
             VERIFY_PROP_ORD_HARNESS_NEW_ALLOWLIST,
         ),
         (
             "backend_integration",
-            "backend_integration.rs",
+            &["backend_integration.rs"][..],
             "BACKEND_ORD_HARNESS_NEW_ALLOWLIST",
             BACKEND_ORD_HARNESS_NEW_ALLOWLIST,
         ),
     ] {
-        let sources = discover_suite_sources(&integration_dir, entry_file);
+        let sources = discover_suites_sources(&integration_dir, entry_files);
         let guidance =
             format!("Use `OrdHarness::shared`, or add a justified entry to {allowlist_name}.");
         if let Err(err) = check_sources_for_patterns(
@@ -384,39 +420,39 @@ fn ord_harness_new_calls_are_explicitly_allowlisted() {
 #[test]
 fn process_local_repo_template_calls_are_explicitly_allowlisted() {
     let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
-    for (suite_name, entry_file, allowlist_name, allowlist) in [
+    for (suite_name, entry_files, allowlist_name, allowlist) in [
         (
             "cli_core_integration",
-            "cli_core_integration.rs",
+            CORE_ENTRY_FILES,
             "CORE_REPO_TEMPLATE_ALLOWLIST",
             CORE_REPO_TEMPLATE_ALLOWLIST,
         ),
         (
             "cli_workflow_integration",
-            "cli_workflow_integration.rs",
+            WORKFLOW_ENTRY_FILES,
             "WORKFLOW_REPO_TEMPLATE_ALLOWLIST",
             WORKFLOW_REPO_TEMPLATE_ALLOWLIST,
         ),
         (
             "cli_git_integration",
-            "cli_git_integration.rs",
+            &["cli_git_integration.rs"][..],
             "GIT_REPO_TEMPLATE_ALLOWLIST",
             GIT_REPO_TEMPLATE_ALLOWLIST,
         ),
         (
             "cli_verify_prop_integration",
-            "cli_verify_prop_integration.rs",
+            &["cli_verify_prop_integration.rs"][..],
             "VERIFY_PROP_REPO_TEMPLATE_ALLOWLIST",
             VERIFY_PROP_REPO_TEMPLATE_ALLOWLIST,
         ),
         (
             "backend_integration",
-            "backend_integration.rs",
+            &["backend_integration.rs"][..],
             "BACKEND_REPO_TEMPLATE_ALLOWLIST",
             BACKEND_REPO_TEMPLATE_ALLOWLIST,
         ),
     ] {
-        let sources = discover_suite_sources(&integration_dir, entry_file);
+        let sources = discover_suites_sources(&integration_dir, entry_files);
         let guidance = format!(
             "Use `RepoTemplate::cached` / `RepoTemplate::cached_with_metadata` / `colocated_with_save_repo`, or add a justified entry to {allowlist_name}."
         );
@@ -439,7 +475,12 @@ fn python3_subprocess_calls_are_explicitly_allowlisted() {
     let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
     for (suite_name, entry_file) in [
         ("cli_core_integration", "cli_core_integration.rs"),
+        ("cli_core_ops_integration", "cli_core_ops_integration.rs"),
         ("cli_workflow_integration", "cli_workflow_integration.rs"),
+        (
+            "cli_workflow_ops_integration",
+            "cli_workflow_ops_integration.rs",
+        ),
         (
             "cli_verify_prop_integration",
             "cli_verify_prop_integration.rs",

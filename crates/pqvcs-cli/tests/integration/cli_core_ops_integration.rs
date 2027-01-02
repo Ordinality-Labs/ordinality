@@ -1,0 +1,44 @@
+//! Core CLI key, metadata, preferences, save, tag, and workspace integration tests for `pqvcs-cli`.
+
+mod cli_init;
+mod cli_key;
+mod cli_key_backup_and_hosted_diag;
+mod cli_key_manifest;
+mod cli_key_prefix;
+mod cli_local_metadata_unification;
+mod cli_local_metadata_workspace_root;
+mod cli_lock_timeout;
+mod cli_log_export;
+mod cli_log_json_schema;
+mod cli_log_template_presets;
+mod cli_log_who;
+mod cli_message_composer;
+mod cli_op_abandon;
+mod cli_output_styling;
+mod cli_path_resolution;
+mod cli_preferences;
+mod cli_preferences_conditional;
+mod cli_preferences_perf;
+mod cli_preferences_ui_diff;
+mod cli_presentation;
+mod cli_rebase_state_recovery;
+mod cli_recovery_bugreport;
+mod cli_save;
+mod cli_save_amend_replay;
+#[cfg(unix)]
+mod cli_save_editor;
+mod cli_status;
+mod cli_tag;
+mod cli_tag_describe_shortlog;
+mod cli_tag_objects;
+mod cli_tree_conflict_cache;
+mod cli_typed_errors;
+mod cli_usage;
+mod cli_workspace;
+mod cli_workspace_isolation;
+mod cli_workspace_mutations;
+mod cli_workspace_safety;
+mod common_tests;
+mod golden_wc_state;
+mod in_process_runner;
+mod m9_schema;
