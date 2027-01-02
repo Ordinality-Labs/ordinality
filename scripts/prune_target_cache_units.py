@@ -387,6 +387,30 @@ def _entry_timestamps(entry: os.DirEntry[str], *, is_dir: bool) -> tuple[float, 
     return st.st_mtime, max(st.st_atime, st.st_mtime)
 
 
+def is_debug_artifact(name: str, *, is_dir: bool) -> bool:
+    """Return True for `.pdb`/`.dwp` debug files or `.dSYM` debug directories."""
+    lowered = name.lower()
+    if is_dir:
+        return lowered.endswith(".dsym")
+    return lowered.endswith((".pdb", ".dwp"))
+
+
+def is_strippable_deps_artifact(entry: Path | os.DirEntry[str], *, is_dir: bool) -> bool:
+    """Return True for non-reusable linked test/bin executables and debug artifacts in `deps/`.
+
+    Preserves `.rlib`, `.rmeta`, proc-macro dynamic libraries (`.so`, `.dylib`, `.dll`,
+    `.dll.lib`, `.dll.exp`), static libraries (`.a`, `.lib`), and `.d` dep-info files.
+    """
+    if is_debug_artifact(entry.name, is_dir=is_dir):
+        return True
+    if is_dir:
+        return False
+    lowered = entry.name.lower()
+    if lowered.endswith(".exe"):
+        return True
+    return bool(_TRAILING_HASH_RE.search(lowered))
+
+
 def prune_profile_top_level_artifacts(
     profile_dir: Path,
     *,
@@ -397,6 +421,7 @@ def prune_profile_top_level_artifacts(
     stats: Any,
     remove_file_fn: Callable[..., None],
     remove_tree_fn: Callable[..., None],
+    strip_test_artifacts: bool = False,
     dry_run: bool = False,
 ) -> None:
     """Prune stale top-level binaries, `.dSYM` bundles, `.d` files, and `examples/` artifacts."""
@@ -432,6 +457,10 @@ def prune_profile_top_level_artifacts(
                 elif not entry.is_file(follow_symlinks=False):
                     continue
             except OSError:
+                continue
+
+            if strip_test_artifacts and is_debug_artifact(entry.name, is_dir=is_dir):
+                (remove_tree_fn if is_dir else remove_file_fn)(Path(entry.path), stats, dry_run=dry_run)
                 continue
 
             if use_cargo_units:
@@ -695,57 +724,24 @@ def check_duration_refresh(
     """Evaluate elapsed build seconds from `marker_path` and emit `duration_refresh` (fail-open)."""
     build_start, _atime_supported = load_marker(marker_path)
     if build_start is None:
-        print(
-            f"prune-target-cache: marker unavailable at {marker_path}; defaulting duration_refresh=false.",
-            file=sys.stderr,
-        )
-        write_duration_refresh_github_output(
-            github_output,
-            elapsed_seconds=0.0,
-            min_duration_seconds=min_duration_seconds,
-            allow_refresh=False,
-        )
+        print(f"prune-target-cache: marker unavailable at {marker_path}; defaulting duration_refresh=false.", file=sys.stderr)
+        write_duration_refresh_github_output(github_output, elapsed_seconds=0.0, min_duration_seconds=min_duration_seconds, allow_refresh=False)
         return 0
 
     current_time = time.time() if now is None else now
     if not math.isfinite(current_time):
-        print(
-            "prune-target-cache: warning: non-finite current time; defaulting duration_refresh=false.",
-            file=sys.stderr,
-        )
-        write_duration_refresh_github_output(
-            github_output,
-            elapsed_seconds=0.0,
-            min_duration_seconds=min_duration_seconds,
-            allow_refresh=False,
-        )
+        print("prune-target-cache: warning: non-finite current time; defaulting duration_refresh=false.", file=sys.stderr)
+        write_duration_refresh_github_output(github_output, elapsed_seconds=0.0, min_duration_seconds=min_duration_seconds, allow_refresh=False)
         return 0
 
     elapsed = current_time - build_start
     if elapsed < 0.0:
-        print(
-            f"prune-target-cache: warning: negative elapsed duration ({elapsed:.2f}s) from {marker_path}; "
-            "defaulting duration_refresh=false.",
-            file=sys.stderr,
-        )
-        write_duration_refresh_github_output(
-            github_output,
-            elapsed_seconds=0.0,
-            min_duration_seconds=min_duration_seconds,
-            allow_refresh=False,
-        )
+        print(f"prune-target-cache: warning: negative elapsed duration ({elapsed:.2f}s) from {marker_path}; defaulting duration_refresh=false.", file=sys.stderr)
+        write_duration_refresh_github_output(github_output, elapsed_seconds=0.0, min_duration_seconds=min_duration_seconds, allow_refresh=False)
         return 0
 
-    duration_refresh = write_duration_refresh_github_output(
-        github_output,
-        elapsed_seconds=elapsed,
-        min_duration_seconds=min_duration_seconds,
-        allow_refresh=True,
-    )
-    print(
-        f"prune-target-cache: elapsed {elapsed:.2f}s since build_start "
-        f"(threshold={min_duration_seconds:g}s, duration_refresh={'true' if duration_refresh else 'false'})"
-    )
+    duration_refresh = write_duration_refresh_github_output(github_output, elapsed_seconds=elapsed, min_duration_seconds=min_duration_seconds, allow_refresh=True)
+    print(f"prune-target-cache: elapsed {elapsed:.2f}s since build_start (threshold={min_duration_seconds:g}s, duration_refresh={'true' if duration_refresh else 'false'})")
     return 0
 
 
@@ -754,6 +750,8 @@ def validate_cli_args(parser: Any, args: Any) -> None:
         parser.error("--skip-atime-rewind requires --prepare")
     if args.dry_run and (args.prepare or args.restore_mtimes or args.check_duration):
         parser.error("--dry-run cannot be combined with --prepare, --restore-mtimes, or --check-duration")
+    if getattr(args, "strip_test_artifacts", False) and (args.prepare or args.restore_mtimes or args.check_duration):
+        parser.error("--strip-test-artifacts cannot be combined with --prepare, --restore-mtimes, or --check-duration")
     if args.check_duration and (args.prepare or args.restore_mtimes):
         parser.error("--check-duration cannot be combined with --prepare or --restore-mtimes")
     if args.check_duration and args.marker is None:

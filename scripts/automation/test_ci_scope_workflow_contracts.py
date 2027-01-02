@@ -673,7 +673,7 @@ class CiScopeWorkflowContractsTest(
             "actions/configure-windows-lld-link/action.yml",
             "scripts/prune-target-cache.py",
             "scripts/prune_target_cache.py",
-            "scripts/prune_target_cache_units.py",
+            "scripts/prune_target_cache_units.py", "scripts/ci-target-rebuilt.py",
             "scripts/check_sh/ci_modes.sh", "scripts/check_ps1/sharding.ps1",
             "scripts/cargo-env.sh",
             "scripts/cargo-tee-active-units.sh",
