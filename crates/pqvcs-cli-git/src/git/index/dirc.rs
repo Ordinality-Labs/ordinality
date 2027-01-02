@@ -27,7 +27,7 @@ pub(super) use rebuild::build_replacement_entries;
 pub use rebuild::build_replacement_index;
 
 /// Maximum directory nesting depth handled in process before falling back to Git.
-const MAX_TREE_DEPTH: usize = 256;
+pub(crate) const MAX_TREE_DEPTH: usize = 256;
 
 #[cfg(debug_assertions)]
 std::thread_local! {
@@ -89,7 +89,7 @@ pub struct StatFields {
 }
 
 impl StatFields {
-    pub(super) const ZERO: Self = Self {
+    pub(crate) const ZERO: Self = Self {
         ctime_sec: 0,
         ctime_nsec: 0,
         mtime_sec: 0,
@@ -644,7 +644,7 @@ pub fn parse_dirc(format: ObjectFormat, buf: &[u8]) -> Option<ParsedDirc<'_>> {
 /// `target_version == Some(4)`, DIRC version 3 when any entry sets
 /// `skip_worktree`, and DIRC version 2 otherwise. Entries are sorted in raw
 /// path byte order.
-pub(super) fn serialize_dirc_with_checksum(
+pub(crate) fn serialize_dirc_with_checksum(
     format: ObjectFormat,
     entries: &[DircEntry],
     target_version: Option<u32>,
@@ -844,7 +844,7 @@ struct TreeNode {
     dirs: BTreeMap<Vec<u8>, TreeNode>,
 }
 
-fn is_valid_index_leaf_mode(mode: u32) -> bool {
+pub(crate) fn is_valid_index_leaf_mode(mode: u32) -> bool {
     matches!(mode, 0o100644 | 0o100755 | 0o120000 | 0o160000)
 }
 

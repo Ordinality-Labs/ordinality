@@ -20,6 +20,7 @@
 //! - configurable timeout enforcement via `hook_timeout_seconds` (`0` disables).
 
 mod exec;
+mod resolver;
 #[cfg(any(windows, debug_assertions))]
 #[doc(hidden)]
 pub mod shebang;
@@ -28,7 +29,6 @@ mod staged;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use crate::git::binary::{Git, GitHooksPath};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Config;
 
@@ -41,13 +41,11 @@ pub use self::exec::{
     windows_hook_candidates, TempHookCmdWrapper,
 };
 use self::exec::{
-    has_any_hook_candidate, hook_failed, resolve_hook_executable, run_hook_file, run_shell_command,
-    TempHookMessageFile,
+    has_any_hook_candidate, resolve_hook_executable, run_hook_file, run_shell_command,
 };
+pub use self::resolver::GitHookResolver;
+use self::resolver::{detect_git_hooks_impl, detect_git_hooks_in_impl};
 pub use self::staged::{PreSaveChanges, StagedEntryUpdate};
-use self::staged::{
-    SyntheticGitIndex, TempChangedFilesManifest, GIT_INDEX_FILE_ENV, HOOK_CHANGED_FILES_FILE_ENV,
-};
 
 /// Colocated Git hooks bridged by Ordinality.
 pub(crate) const BRIDGED_GIT_HOOKS: &[&str] =
@@ -298,93 +296,13 @@ pub fn run_pre_save_with_changes(
     signer_kind: SignerKind,
     changes: Option<&PreSaveChanges>,
 ) -> Result<(), CliError> {
-    let stage = HookStage::PreSave;
-    let native_hook = if stage.tracked_allowed(config) {
-        let native_base = stage.native_base_path(repo_root);
-        resolve_hook_executable(&native_base, stage.as_str(), stage.native_label(), false)?
-    } else {
-        warn_skipped_tracked_hook(repo_root, config, stage);
-        None
-    };
-    let git_hook = if config.git_pre_commit_enabled() && colocated {
-        resolve_git_hook(repo_root, "pre-commit")?
-    } else {
-        None
-    };
-
-    if native_hook.is_none() && config.pre_save_hook.is_none() && git_hook.is_none() {
-        return Ok(());
-    }
-
-    let manifest = match changes {
-        Some(changes) => Some(TempChangedFilesManifest::write(
-            &changes.changed_paths,
-            stage.as_str(),
-            stage.native_label(),
-        )?),
-        None => None,
-    };
-
-    let mut base_env: Vec<(&str, &OsStr)> = Vec::new();
-    if let Some(ref manifest) = manifest {
-        base_env.push((HOOK_CHANGED_FILES_FILE_ENV, manifest.path().as_os_str()));
-    }
-
-    if let Some(hook_path) = native_hook {
-        run_hook_file(
-            repo_root,
-            &hook_path,
-            stage.as_str(),
-            stage.native_label(),
-            signer_kind,
-            &[],
-            &base_env,
-            config.hook_timeout(),
-        )?;
-    }
-
-    if let Some(command) = &config.pre_save_hook {
-        run_shell_command(
-            repo_root,
-            command,
-            stage.as_str(),
-            stage.config_label(),
-            signer_kind,
-            &[],
-            &base_env,
-            config.hook_timeout(),
-        )?;
-    }
-
-    if let Some(git_hook) = git_hook {
-        let label = format!("git pre-commit ({})", git_hook.display());
-        let synthetic_index = match changes {
-            Some(changes) => Some(SyntheticGitIndex::build(
-                repo_root,
-                &changes.staged_updates,
-                stage.as_str(),
-                &label,
-            )?),
-            None => None,
-        };
-        let index_path = synthetic_index.as_ref().map(SyntheticGitIndex::path);
-        let mut git_env = base_env;
-        if let Some(ref index_path) = index_path {
-            git_env.push((GIT_INDEX_FILE_ENV, index_path.as_os_str()));
-        }
-        run_hook_file(
-            repo_root,
-            &git_hook,
-            stage.as_str(),
-            &label,
-            signer_kind,
-            &[],
-            &git_env,
-            config.hook_timeout(),
-        )?;
-    }
-
-    Ok(())
+    GitHookResolver::new().run_pre_save_with_changes(
+        repo_root,
+        config,
+        colocated,
+        signer_kind,
+        changes,
+    )
 }
 
 /// Runs the colocated Git `prepare-commit-msg` hook when enabled in `config`.
@@ -400,30 +318,14 @@ pub fn run_prepare_commit_msg(
     message: &str,
     source: Option<&str>,
 ) -> Result<String, CliError> {
-    if !config.git_prepare_commit_msg_enabled() || !colocated {
-        return Ok(message.to_owned());
-    }
-    let Some(git_hook) = resolve_git_hook(repo_root, "prepare-commit-msg")? else {
-        return Ok(message.to_owned());
-    };
-    let stage = "prepare-commit-msg";
-    let label = format!("git prepare-commit-msg ({})", git_hook.display());
-    let temp = TempHookMessageFile::write(message, stage, &label)?;
-    let mut extra_args: Vec<OsString> = vec![temp.path().as_os_str().to_os_string()];
-    if let Some(src) = source {
-        extra_args.push(OsString::from(src));
-    }
-    run_hook_file(
+    GitHookResolver::new().run_prepare_commit_msg(
         repo_root,
-        &git_hook,
-        stage,
-        &label,
+        config,
+        colocated,
         signer_kind,
-        &extra_args,
-        &[(HOOK_COMMIT_MSG_FILE_ENV, temp.path().as_os_str())],
-        config.hook_timeout(),
-    )?;
-    temp.read_back(stage, &label)
+        message,
+        source,
+    )
 }
 
 /// Runs all active `commit-msg` hooks in deterministic order:
@@ -444,69 +346,7 @@ pub fn run_commit_msg(
     signer_kind: SignerKind,
     message: &str,
 ) -> Result<String, CliError> {
-    let stage = HookStage::CommitMsg;
-    let native_hook = if stage.tracked_allowed(config) {
-        let native_base = stage.native_base_path(repo_root);
-        resolve_hook_executable(&native_base, stage.as_str(), stage.native_label(), false)?
-    } else {
-        warn_skipped_tracked_hook(repo_root, config, stage);
-        None
-    };
-    let git_hook = if config.git_commit_msg_enabled() && colocated {
-        resolve_git_hook(repo_root, "commit-msg")?
-    } else {
-        None
-    };
-
-    if native_hook.is_none() && config.commit_msg_hook.is_none() && git_hook.is_none() {
-        return Ok(message.to_owned());
-    }
-
-    let temp = TempHookMessageFile::write(message, stage.as_str(), stage.native_label())?;
-    let extra_args = [temp.path().as_os_str().to_os_string()];
-    let extra_env = [(HOOK_COMMIT_MSG_FILE_ENV, temp.path().as_os_str())];
-
-    if let Some(hook_path) = native_hook {
-        run_hook_file(
-            repo_root,
-            &hook_path,
-            stage.as_str(),
-            stage.native_label(),
-            signer_kind,
-            &extra_args,
-            &extra_env,
-            config.hook_timeout(),
-        )?;
-    }
-
-    if let Some(command) = &config.commit_msg_hook {
-        run_shell_command(
-            repo_root,
-            command,
-            stage.as_str(),
-            stage.config_label(),
-            signer_kind,
-            &extra_args,
-            &extra_env,
-            config.hook_timeout(),
-        )?;
-    }
-
-    if let Some(git_hook) = git_hook {
-        let label = format!("git commit-msg ({})", git_hook.display());
-        run_hook_file(
-            repo_root,
-            &git_hook,
-            stage.as_str(),
-            &label,
-            signer_kind,
-            &extra_args,
-            &extra_env,
-            config.hook_timeout(),
-        )?;
-    }
-
-    temp.read_back(stage.as_str(), stage.native_label())
+    GitHookResolver::new().run_commit_msg(repo_root, config, colocated, signer_kind, message)
 }
 
 /// Runs all active `post-save` hooks in deterministic order:
@@ -578,62 +418,14 @@ pub fn run_pre_push(
 /// Validates that any active Git hook named `hook_name` is a regular,
 /// non-symlinked file with no symlinked parent components.
 pub fn validate_git_hook(repo_root: &Path, hook_name: &str) -> Result<(), CliError> {
-    if let Some(hook_path) = resolve_git_hook(repo_root, hook_name)? {
-        let label = format!("git {hook_name} ({})", hook_path.display());
-        verify_no_symlink_components(repo_root, &hook_path, hook_name, &label)?;
-    }
-    Ok(())
+    GitHookResolver::new().validate_git_hook(repo_root, hook_name)
 }
 
 /// Best-effort check whether an executable regular Git hook named `hook_name`
 /// exists in the repository's active hooks directory (`core.hooksPath` or
 /// `.git/hooks`).
 pub fn has_git_hook(repo_root: &Path, hook_name: &str) -> bool {
-    matches!(resolve_git_hook(repo_root, hook_name), Ok(Some(_)))
-}
-
-/// Returns `true` when a cached `core.hooksPath` value still contains Git
-/// path-interpolation syntax (`~`, `~user/`, `%(prefix)/`, etc.) that
-/// [`crate::git::config`]'s `expand_tilde_path` does not resolve.
-fn hooks_path_needs_git_expansion(path: &Path) -> bool {
-    let bytes = path.as_os_str().as_encoded_bytes();
-    bytes.starts_with(b"~") || bytes.starts_with(b"%(prefix)/") || bytes.starts_with(b"%(prefix)\\")
-}
-
-/// Result of mapping a cached `GitConfig.hooks_path` to a hooks directory.
-enum CachedHooksDir {
-    /// Concrete hooks directory resolved in-process from warm `config-cache`.
-    Dir(PathBuf),
-    /// `core.hooksPath` is explicitly empty (Git hooks disabled).
-    Disabled,
-    /// `core.hooksPath` requires full Git path expansion (`git config --path`).
-    NeedsGitExpansion,
-}
-
-fn resolve_cached_hooks_dir(git: &Git, hooks_path: Option<&Path>) -> CachedHooksDir {
-    match hooks_path {
-        None => CachedHooksDir::Dir(git.hooks_dir()),
-        Some(path) if path.as_os_str().is_empty() => CachedHooksDir::Disabled,
-        Some(path) if hooks_path_needs_git_expansion(path) => CachedHooksDir::NeedsGitExpansion,
-        Some(path) if path.is_absolute() => CachedHooksDir::Dir(path.to_path_buf()),
-        Some(path) => CachedHooksDir::Dir(git.work_tree().join(path)),
-    }
-}
-
-fn detect_git_hooks_via_git(repo_root: &Path) -> Vec<&'static str> {
-    let Ok(git) = Git::find(repo_root) else {
-        return Vec::new();
-    };
-    detect_git_hooks_from_git(&git)
-}
-
-fn detect_git_hooks_from_git(git: &Git) -> Vec<&'static str> {
-    let hooks_dir = match git.read_hooks_path() {
-        Ok(GitHooksPath::Unset) => git.hooks_dir(),
-        Ok(GitHooksPath::Disabled) | Err(_) => return Vec::new(),
-        Ok(GitHooksPath::Custom(path)) => path,
-    };
-    detect_git_hooks_in_dir(&hooks_dir)
+    GitHookResolver::new().has_git_hook(repo_root, hook_name)
 }
 
 /// Best-effort detection of executable regular Git hooks in the repository's
@@ -643,17 +435,7 @@ fn detect_git_hooks_from_git(git: &Git) -> Vec<&'static str> {
 /// fails initialization or colocation if Git is unavailable or a hook
 /// directory cannot be read.
 pub fn detect_git_hooks(repo_root: &Path) -> Vec<&'static str> {
-    match crate::git::config::read_cache_valid_at(repo_root) {
-        Ok(Some((git, config))) => {
-            match resolve_cached_hooks_dir(&git, config.hooks_path.as_deref()) {
-                CachedHooksDir::Dir(hooks_dir) => detect_git_hooks_in_dir(&hooks_dir),
-                CachedHooksDir::Disabled => Vec::new(),
-                CachedHooksDir::NeedsGitExpansion => detect_git_hooks_from_git(&git),
-            }
-        }
-        Ok(None) => detect_git_hooks_via_git(repo_root),
-        Err(_) => Vec::new(),
-    }
+    detect_git_hooks_impl(repo_root)
 }
 
 /// Best-effort detection of executable regular Git hooks using an already
@@ -665,27 +447,7 @@ pub fn detect_git_hooks_in(
     common_dir: &Path,
     configured_hooks_path: Option<&Path>,
 ) -> Vec<&'static str> {
-    let hooks_dir = match configured_hooks_path {
-        None => common_dir.join("hooks"),
-        Some(path) if path.as_os_str().is_empty() => return Vec::new(),
-        Some(path) if hooks_path_needs_git_expansion(path) => {
-            return detect_git_hooks_via_git(repo_root);
-        }
-        Some(path) if path.is_absolute() => path.to_path_buf(),
-        Some(path) => repo_root.join(path),
-    };
-    detect_git_hooks_in_dir(&hooks_dir)
-}
-
-fn detect_git_hooks_in_dir(hooks_dir: &Path) -> Vec<&'static str> {
-    let mut found = Vec::new();
-    for &hook_name in BRIDGED_GIT_HOOKS {
-        let candidate = hooks_dir.join(hook_name);
-        if let Ok(Some(_)) = resolve_hook_executable(&candidate, hook_name, hook_name, true) {
-            found.push(hook_name);
-        }
-    }
-    found
+    detect_git_hooks_in_impl(repo_root, common_dir, configured_hooks_path)
 }
 
 /// Resolves the active Git hook named `hook_name` for a colocated repository,
@@ -694,29 +456,7 @@ fn detect_git_hooks_in_dir(hooks_dir: &Path) -> Vec<&'static str> {
 /// Consults `.ord/git/config-cache` read-only before falling back to
 /// [`Git::find`] and [`Git::read_hooks_path`].
 pub fn resolve_git_hook(repo_root: &Path, hook_name: &str) -> Result<Option<PathBuf>, CliError> {
-    let label = format!("git {hook_name}");
-    let hooks_dir = match crate::git::config::read_cache_valid_at(repo_root)? {
-        Some((git, config)) => match resolve_cached_hooks_dir(&git, config.hooks_path.as_deref()) {
-            CachedHooksDir::Dir(dir) => dir,
-            CachedHooksDir::Disabled => return Ok(None),
-            CachedHooksDir::NeedsGitExpansion => match git.read_hooks_path()? {
-                GitHooksPath::Unset => git.hooks_dir(),
-                GitHooksPath::Disabled => return Ok(None),
-                GitHooksPath::Custom(path) => path,
-            },
-        },
-        None => {
-            let git = Git::find(repo_root)
-                .map_err(|unavailable| hook_failed(hook_name, &label, unavailable.0.to_owned()))?;
-            match git.read_hooks_path()? {
-                GitHooksPath::Unset => git.hooks_dir(),
-                GitHooksPath::Disabled => return Ok(None),
-                GitHooksPath::Custom(path) => path,
-            }
-        }
-    };
-    let candidate = hooks_dir.join(hook_name);
-    resolve_hook_executable(&candidate, hook_name, &label, true)
+    GitHookResolver::new().resolve_git_hook(repo_root, hook_name)
 }
 
 /// Resolves the active Git `pre-commit` hook path for a colocated repository,

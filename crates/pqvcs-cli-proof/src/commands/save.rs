@@ -329,7 +329,8 @@ fn save_with_terminal_and_input(
                 let draft_path = editor::write_draft_message(&repo_dir, &prompted)?;
                 (prompted, DraftRecoveryGuard::new(draft_path), false)
             } else {
-                let prepared_template = crate::hooks::run_prepare_commit_msg(
+                let mut hook_resolver = crate::hooks::GitHookResolver::new();
+                let prepared_template = hook_resolver.run_prepare_commit_msg(
                     &repo_root,
                     &config,
                     colocated,
@@ -341,11 +342,11 @@ fn save_with_terminal_and_input(
                     &editor::prompt_message_with(&editor_spec, &prepared_template)?,
                     &trailers,
                 );
-                let draft_path = editor::write_draft_message(&repo_dir, &prompted)?;
-                let draft_guard = DraftRecoveryGuard::new(draft_path);
+                let draft_guard =
+                    DraftRecoveryGuard::new(editor::write_draft_message(&repo_dir, &prompted)?);
                 let hooks_ran = crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)?;
                 if hooks_ran {
-                    crate::hooks::run_pre_save_with_changes(
+                    hook_resolver.run_pre_save_with_changes(
                         &repo_root,
                         &config,
                         colocated,
@@ -359,7 +360,7 @@ fn save_with_terminal_and_input(
                         crate::hooks::HookStage::PreSave,
                     );
                 }
-                let final_message = crate::hooks::run_commit_msg(
+                let final_message = hook_resolver.run_commit_msg(
                     &repo_root,
                     &config,
                     colocated,
@@ -371,7 +372,6 @@ fn save_with_terminal_and_input(
                 }
                 (final_message, draft_guard, hooks_ran)
             };
-            let pre_editor_scan = (!hooks_ran).then_some(pre_scan);
             let repo = ctx.open_repo(LockMode::Write)?;
             (
                 Some(final_message),
@@ -379,7 +379,7 @@ fn save_with_terminal_and_input(
                 repo,
                 Some(draft_guard),
                 signer_kind,
-                pre_editor_scan,
+                (!hooks_ran).then_some(pre_scan),
                 verified_key_store,
             )
         } else {
@@ -433,11 +433,11 @@ fn save_with_terminal_and_input(
                         hunk_selection.as_ref(),
                         colocated,
                     )?;
-                    let repo_root = repo.root().to_path_buf();
-                    let config = repo.config().clone();
+                    let (repo_root, config) = (repo.root().to_path_buf(), repo.config().clone());
                     // Drop `repo` and its write lock before running any hook subprocess.
                     drop(repo);
-                    crate::hooks::run_pre_save_with_changes(
+                    let mut hook_resolver = crate::hooks::GitHookResolver::new();
+                    hook_resolver.run_pre_save_with_changes(
                         &repo_root,
                         &config,
                         colocated,
@@ -447,7 +447,7 @@ fn save_with_terminal_and_input(
                     hooks_ran = true;
                     let initial = resolved_message.as_deref().unwrap_or("");
                     let source = resolved_message.as_deref().map(|_| "message");
-                    let prepared = crate::hooks::run_prepare_commit_msg(
+                    let prepared = hook_resolver.run_prepare_commit_msg(
                         &repo_root,
                         &config,
                         colocated,
@@ -455,7 +455,7 @@ fn save_with_terminal_and_input(
                         initial,
                         source,
                     )?;
-                    let final_msg = crate::hooks::run_commit_msg(
+                    let final_msg = hook_resolver.run_commit_msg(
                         &repo_root,
                         &config,
                         colocated,

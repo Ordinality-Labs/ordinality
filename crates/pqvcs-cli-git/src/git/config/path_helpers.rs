@@ -4,8 +4,35 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::CliError;
 
+use super::super::binary::{Git, GitHooksPath};
 use super::parse::{ascii_lower, parse_bool};
-use super::ConfigEntry;
+use super::{ConfigEntry, GitConfig};
+
+/// Returns `true` when a `core.hooksPath` value still contains Git
+/// path-interpolation syntax (`~`, `~user/`, `%(prefix)/`, or `%(prefix)\`)
+/// that [`expand_tilde_path`] does not resolve.
+pub(crate) fn hooks_path_needs_git_expansion(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    bytes.starts_with(b"~") || bytes.starts_with(b"%(prefix)/") || bytes.starts_with(b"%(prefix)\\")
+}
+
+/// Resolves interpolated `core.hooksPath` values once via
+/// `git config --path -z --get core.hooksPath` (without repeating discovery).
+pub(super) fn resolve_interpolated_hooks_path(git: &Git, config: &mut GitConfig) {
+    let needs_expansion = config
+        .hooks_path
+        .as_deref()
+        .is_some_and(hooks_path_needs_git_expansion);
+    if !needs_expansion {
+        return;
+    }
+    match git.read_hooks_path_without_discovery() {
+        Ok(GitHooksPath::Unset) => config.hooks_path = None,
+        Ok(GitHooksPath::Disabled) => config.hooks_path = Some(PathBuf::new()),
+        Ok(GitHooksPath::Custom(path)) => config.hooks_path = Some(path),
+        Err(_) => {}
+    }
+}
 
 /// Matches `git config --show-origin` `file:` origins against the repository's
 /// local `<common_dir>/config` file.
