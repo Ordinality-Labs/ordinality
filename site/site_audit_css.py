@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 
 
@@ -352,9 +351,7 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
 
 def audit_control_states_completeness(site_dir: Path) -> list[str]:
     prototype_dir = site_dir.parent / "docs" / "prototypes"
-    if str(prototype_dir) not in sys.path:
-        sys.path.insert(0, str(prototype_dir))
-    from prototype_control_states_audit import audit_control_states  # type: ignore[import-not-found]
+    from docs.prototypes.prototype_control_states_audit import audit_control_states
 
     report = audit_control_states(prototype_dir=prototype_dir, site_dir=site_dir)
     return list(report["errors"])
@@ -368,9 +365,7 @@ def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
         return [f"control border contrast check: missing {tokens_path}"]
     if not site_css_path.exists():
         return [f"control border contrast check: missing {site_css_path}"]
-    if str(prototype_dir) not in sys.path:
-        sys.path.insert(0, str(prototype_dir))
-    from prototype_border_contrast_audit import audit_control_border_contrast  # type: ignore[import-not-found]
+    from docs.prototypes.prototype_border_contrast_audit import audit_control_border_contrast
 
     css_sources = {"site/site.css": site_css_path.read_text(encoding="utf-8")}
     for extra_css in ("site-sandbox.css", "site-pages.css", "site-chart.css", "site-portal.css"):
