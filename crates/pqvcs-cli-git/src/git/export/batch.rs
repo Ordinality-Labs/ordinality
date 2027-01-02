@@ -7,10 +7,13 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::{CachedTrees, SnapshotTreeState, TreeCache};
 use pqvcs_cli_core::CliError;
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitObjectType};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::tag::Tag;
+use pqvcs_kernel::KernelError;
 
 use super::super::attributes::AttributesLoader;
 use super::super::binary::Git;
@@ -22,6 +25,7 @@ use super::super::mapping::Mapping;
 use super::super::objects::{CatFile, LooseWriter};
 use super::super::refs::{self, GitState};
 use super::super::tag as git_tag;
+use super::super::tag_oid_cache::{TagOidCache, TagOidEntry};
 use super::super::tree_summary_cache::TreeSummaryCache;
 use super::{
     load_from, plan_refs_with_tags, planned, ExportReport, ExportStatHints, Exporter, Objects,
@@ -204,42 +208,112 @@ pub(crate) fn stage_export_with_batch(
             .or_insert_with(|| Ok(git.clone()));
     }
     let mut tag_git_oids: BTreeMap<Vec<u8>, GitId> = BTreeMap::new();
-    for (tag_name, tag_obj_id) in view.tag_objects() {
-        let Some(target_rev) = view.tag(tag_name) else {
-            continue;
-        };
-        if working_copies.contains(target_rev) {
-            continue;
-        }
-        let Ok(commit_git_id) = planned(&exporter.resolved, target_rev)? else {
-            continue;
-        };
-        let tag_obj: Tag = load_from(batch, tag_obj_id)?;
-        let raw_body = match tag_obj.git_tag_body.as_deref() {
-            Some(body)
-                if git_tag::parse_git_tag_body(cfg.object_format, body)
-                    .is_ok_and(|parsed| parsed.object == *commit_git_id) =>
-            {
-                body.to_vec()
+    let mut tag_oid_cache = if view.tag_objects().is_empty() {
+        None
+    } else {
+        Some(TagOidCache::load(repo))
+    };
+    if let Some(tag_oid_cache) = tag_oid_cache.as_mut() {
+        let mut needs_load: Vec<(&[u8], &ObjectId, Vec<u8>, &GitId)> = Vec::new();
+        for (tag_name, tag_obj_id) in view.tag_objects() {
+            let Some(target_rev) = view.tag(tag_name) else {
+                continue;
+            };
+            if working_copies.contains(target_rev) {
+                continue;
             }
-            _ => git_tag::build_unsigned_git_tag_body(
-                commit_git_id,
-                tag_name,
-                &tag_obj.tagger,
-                tag_obj.time,
-                &tag_obj.message,
-            ),
-        };
-        let tag_git_id =
-            pqvcs_kernel::git::git_object_id(cfg.object_format, GitObjectType::Tag, &raw_body);
-        let ref_name = ref_for_tag(tag_name);
-        if report.observed.raw_tag_oids.get(&ref_name) != Some(&tag_git_id) {
-            exporter
-                .objects
-                .writer
-                .write(GitObjectType::Tag, &raw_body)?;
+            let Ok(commit_git_id) = planned(&exporter.resolved, target_rev)? else {
+                continue;
+            };
+            let ref_name = ref_for_tag(tag_name);
+            if let Some(cached) = tag_oid_cache.get(tag_obj_id, cfg.object_format)
+                && cached.has_git_tag_body
+                && cached.raw_target_commit.as_ref() == Some(commit_git_id)
+                && let Some(raw_tag_git_id) = cached.raw_tag_git_id.as_ref()
+                && report.observed.raw_tag_oids.get(&ref_name) == Some(raw_tag_git_id)
+            {
+                tag_git_oids.insert(ref_name, raw_tag_git_id.clone());
+                continue;
+            }
+            needs_load.push((tag_name.as_slice(), tag_obj_id, ref_name, commit_git_id));
         }
-        tag_git_oids.insert(ref_name, tag_git_id);
+        if !needs_load.is_empty() {
+            let mut seen_ids: HashSet<&ObjectId> = HashSet::with_capacity(needs_load.len());
+            let mut unique_ids: Vec<&ObjectId> = Vec::with_capacity(needs_load.len());
+            for &(_, tag_obj_id, _, _) in &needs_load {
+                if seen_ids.insert(tag_obj_id) {
+                    unique_ids.push(tag_obj_id);
+                }
+            }
+            #[cfg(debug_assertions)]
+            super::super::tag_oid_cache::record_export_tag_batch_read(unique_ids.len());
+            let blobs = batch.get_batch(&unique_ids)?;
+            let mut loaded_tags: HashMap<&ObjectId, Tag> = HashMap::with_capacity(unique_ids.len());
+            for (tag_obj_id, bytes) in unique_ids.into_iter().zip(blobs) {
+                let tag_obj = Tag::decode(&bytes).map_err(KernelError::from)?;
+                loaded_tags.insert(tag_obj_id, tag_obj);
+            }
+            for (tag_name, tag_obj_id, ref_name, commit_git_id) in needs_load {
+                let Some(tag_obj) = loaded_tags.get(tag_obj_id) else {
+                    return Err(CliError::GitData("missing loaded Tag object during export"));
+                };
+                if let Some(body) = tag_obj.git_tag_body.as_deref() {
+                    let parsed_target = git_tag::parse_git_tag_body(cfg.object_format, body)
+                        .ok()
+                        .map(|parsed| parsed.object);
+                    let raw_tag_git_id = pqvcs_kernel::git::git_object_id(
+                        cfg.object_format,
+                        GitObjectType::Tag,
+                        body,
+                    );
+                    tag_oid_cache.insert(
+                        tag_obj_id.clone(),
+                        cfg.object_format,
+                        TagOidEntry {
+                            has_git_tag_body: true,
+                            raw_tag_git_id: Some(raw_tag_git_id.clone()),
+                            raw_target_commit: parsed_target.clone(),
+                        },
+                    );
+                    if parsed_target.as_ref() == Some(commit_git_id) {
+                        if report.observed.raw_tag_oids.get(&ref_name) != Some(&raw_tag_git_id) {
+                            exporter.objects.writer.write(GitObjectType::Tag, body)?;
+                        }
+                        tag_git_oids.insert(ref_name, raw_tag_git_id);
+                        continue;
+                    }
+                } else {
+                    tag_oid_cache.insert(
+                        tag_obj_id.clone(),
+                        cfg.object_format,
+                        TagOidEntry {
+                            has_git_tag_body: false,
+                            raw_tag_git_id: None,
+                            raw_target_commit: None,
+                        },
+                    );
+                }
+                let raw_body = git_tag::build_unsigned_git_tag_body(
+                    commit_git_id,
+                    tag_name,
+                    &tag_obj.tagger,
+                    tag_obj.time,
+                    &tag_obj.message,
+                );
+                let tag_git_id = pqvcs_kernel::git::git_object_id(
+                    cfg.object_format,
+                    GitObjectType::Tag,
+                    &raw_body,
+                );
+                if report.observed.raw_tag_oids.get(&ref_name) != Some(&tag_git_id) {
+                    exporter
+                        .objects
+                        .writer
+                        .write(GitObjectType::Tag, &raw_body)?;
+                }
+                tag_git_oids.insert(ref_name, tag_git_id);
+            }
+        }
     }
     plan_refs_with_tags(
         repo,
@@ -265,6 +339,9 @@ pub(crate) fn stage_export_with_batch(
     tree_summary_cache.merge_git_budget_cache(&exporter.budget_cache);
     tree_summary_cache.merge_attrs_loader(&exporter.attrs_loader);
     tree_summary_cache.save_best_effort(repo);
+    if let Some(tag_oid_cache) = tag_oid_cache.as_mut() {
+        tag_oid_cache.save_best_effort(repo);
+    }
     report
         .warnings
         .extend(std::mem::take(&mut exporter.warnings));
