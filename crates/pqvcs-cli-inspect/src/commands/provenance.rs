@@ -792,14 +792,10 @@ pub fn render_markdown(report: &ProvenanceReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::{render_text_styled, BTreeSet, KeyId, RevisionInfo, Style, ADVISORY_NOTE};
+    use pqvcs_cli_runtime::run_context::OutputBuffer;
     use pqvcs_kernel::log::ReadReport;
 
     fn sample_report() -> super::ProvenanceReport {
-        let human_key = KeyId::from_slice(&[0x11; 48]).unwrap();
-        let agent_key = KeyId::from_slice(&[0x22; 48]).unwrap();
-        let human_files = BTreeSet::from([b"src/main.rs".to_vec()]);
-        let mut agent_files = BTreeSet::new();
-        agent_files.insert(b"docs/[evil](http://x)_*`a`.md".to_vec());
         super::ProvenanceReport {
             revset: "main..@".to_owned(),
             verification: super::VerifySummary {
@@ -815,7 +811,7 @@ mod tests {
             },
             warnings: Vec::new(),
             human_signers: vec![super::HumanGroup {
-                key_id: human_key,
+                key_id: KeyId::from_slice(&[0x11; 48]).unwrap(),
                 is_you: true,
                 label: None,
                 trusted: false,
@@ -828,11 +824,11 @@ mod tests {
                     revision_id: "sha384:abcdef012345".to_owned(),
                     description: b"human edit\n<script>".to_vec(),
                 }],
-                changed_files: human_files,
+                changed_files: BTreeSet::from([b"src/main.rs".to_vec()]),
             }],
             agent_runs: vec![super::AgentGroup {
                 run_id: vec![0xaa; 16],
-                key_id: agent_key,
+                key_id: KeyId::from_slice(&[0x22; 48]).unwrap(),
                 workload: Some(b"local:bot_*[1]".to_vec()),
                 delegator: super::DelegatorTrust::default(),
                 revisions: vec![RevisionInfo {
@@ -842,7 +838,7 @@ mod tests {
                     revision_id: "sha384:012345abcdef".to_owned(),
                     description: b"agent `edit`".to_vec(),
                 }],
-                changed_files: agent_files,
+                changed_files: BTreeSet::from([b"docs/[evil](http://x)_*`a`.md".to_vec()]),
             }],
         }
     }
@@ -858,7 +854,6 @@ mod tests {
     #[test]
     fn render_text_markdown_and_json_include_all_sections_and_escaping() {
         let report = sample_report();
-
         let text = render_text_styled(&report, Style::plain());
         assert!(text.contains("Provenance for main..@ (2 revisions: 1 human, 1 agent)"));
         assert!(
@@ -869,7 +864,6 @@ mod tests {
         assert!(text.contains("run aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
         assert!(text.contains("human edit\\x0a<script>"));
         assert!(text.contains("local:bot_*[1]"));
-
         let md = super::render_markdown(&report);
         assert!(md.contains("## Provenance Summary (main..@)"));
         assert!(md.contains("### Human Signers"));
@@ -878,10 +872,14 @@ mod tests {
         assert!(md.contains("human edit\\x0a\\<script\\>"));
         assert!(md.contains("docs/\\[evil\\](http://x)\\_\\*\\`a\\`.md"));
         assert!(md.contains("local:bot\\_\\*\\[1\\]"));
-
-        let envelope = super::json::success_stream("provenance", 1024, |w| {
+        let buf = OutputBuffer::new();
+        let ctx = super::RunContext::without_directory(crate::term::Presentation::plain())
+            .with_output_buffers(buf.clone(), OutputBuffer::new());
+        super::json::print_success_stream(&ctx, "provenance", |w| {
             w.object(|obj| super::write_report_json(obj, &report));
-        });
+        })
+        .unwrap();
+        let envelope = String::from_utf8(buf.take_bytes()).unwrap();
         assert!(envelope.starts_with(
             "{\"schema\":\"ordinality.cli.v1\",\"command\":\"provenance\",\"ok\":true,\"data\":{"
         ));
@@ -906,7 +904,6 @@ mod tests {
         assert!(colored.contains("\x1b[1;35mkmnopqrs\x1b[0m"));
         assert!(colored.contains("\x1b[35msrc/main.rs\x1b[0m"));
         assert!(colored.contains("\x1b[36maaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x1b[0m"));
-
         let md = super::render_markdown(&report);
         assert!(!md.contains('\x1b'));
     }

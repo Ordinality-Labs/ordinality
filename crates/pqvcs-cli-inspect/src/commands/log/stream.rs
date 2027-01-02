@@ -24,9 +24,11 @@ use super::super::rev_order::{
     ensure_change_cached, resolve_effective_parents, topo_sort_revisions,
 };
 use super::super::tree_path::TreeEntry;
+use super::super::RunContext;
+use super::emit::emit_empty_revisions;
 use super::follow::FollowState;
 use super::line_range::LineRangeState;
-use super::{empty_revisions_output, matches_paths, Listing, LogFormat, RevisionQuery};
+use super::{matches_paths, Listing, LogFormat, RevisionQuery};
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::wc::tree::TreeCache;
@@ -40,20 +42,28 @@ pub(super) struct StreamDecorations<'a> {
 }
 
 impl<S: ObjectStore> Listing<'_, S> {
-    /// Streams revisions matching `query` into `emit` chunk by chunk.
-    ///
-    /// Forward text queries (`!json && format == Text && !reverse`) use the
-    /// lazy revset frontier and incremental [`GraphRenderer`] whenever the
-    /// revset is forward-walkable, stopping immediately if `emit` returns
-    /// `Ok(false)` (e.g. `BrokenPipe` when quitting a pager or piping to `head`).
-    /// Forward JSON and non-text export formats (`Dot`, `Mermaid`, `Html`)
-    /// collect at most `query.limit` revisions from the same lazy frontier and
-    /// reconstruct `effective_parents` strictly over the visited prefix before
-    /// rendering. Reverse queries and reverse-graph revsets fall back to the
-    /// eager batch path and emit the complete rendered string.
+    /// Streams revisions matching `query` into `emit` chunk by chunk, or
+    /// directly as JSON into `ctx` via [`Self::stream_revisions_json`].
+    pub(super) fn stream_revisions_json(
+        &mut self,
+        query: &RevisionQuery<'_>,
+        ctx: &RunContext,
+    ) -> Result<(), CliError> {
+        self.stream_revisions_inner(query, Some(ctx), &mut |_| Ok(true))
+    }
+
     pub(super) fn stream_revisions(
         &mut self,
         query: &RevisionQuery<'_>,
+        emit: &mut impl FnMut(&str) -> Result<bool, CliError>,
+    ) -> Result<(), CliError> {
+        self.stream_revisions_inner(query, None, emit)
+    }
+
+    fn stream_revisions_inner(
+        &mut self,
+        query: &RevisionQuery<'_>,
+        json_ctx: Option<&RunContext>,
         emit: &mut impl FnMut(&str) -> Result<bool, CliError>,
     ) -> Result<(), CliError> {
         let view = self.view()?;
@@ -64,11 +74,7 @@ impl<S: ObjectStore> Listing<'_, S> {
 
         if !query.reverse {
             if query.limit == 0 && query.revision.is_none() {
-                let out = empty_revisions_output(query);
-                if !out.is_empty() {
-                    let _ = emit(&out)?;
-                }
-                return Ok(());
+                return emit_empty_revisions(query, json_ctx, emit);
             }
             let (repo, store, idx) = (self.repo, self.store, self.idx);
             let plan = plan_log_stream(
@@ -83,11 +89,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                 &mut changes,
             )?;
             if query.limit == 0 {
-                let out = empty_revisions_output(query);
-                if !out.is_empty() {
-                    let _ = emit(&out)?;
-                }
-                return Ok(());
+                return emit_empty_revisions(query, json_ctx, emit);
             }
             match plan {
                 LogStreamPlan::Lazy(stream) => {
@@ -105,16 +107,19 @@ impl<S: ObjectStore> Listing<'_, S> {
                         view.as_ref(),
                         query,
                         &mut changes,
+                        json_ctx,
                         emit,
                     );
                 }
                 LogStreamPlan::Eager(selected) => {
-                    let rendered =
-                        self.finish_eager_selection(selected, view.as_ref(), query, &mut changes)?;
-                    if !rendered.is_empty() {
-                        let _ = emit(&rendered)?;
-                    }
-                    return Ok(());
+                    return self.finish_eager_selection(
+                        selected,
+                        view.as_ref(),
+                        query,
+                        &mut changes,
+                        json_ctx,
+                        emit,
+                    );
                 }
             }
         }
@@ -152,21 +157,11 @@ impl<S: ObjectStore> Listing<'_, S> {
                     let active_wc = self.repo.workspace_working_copy(view)?.clone();
                     revset::ancestors_of_cached(store, [active_wc], &mut changes)?
                 }
-                None => {
-                    let out = empty_revisions_output(query);
-                    if !out.is_empty() {
-                        let _ = emit(&out)?;
-                    }
-                    return Ok(());
-                }
+                None => return emit_empty_revisions(query, json_ctx, emit),
             }
         };
 
-        let rendered = self.finish_eager_selection(selected, view.as_ref(), query, &mut changes)?;
-        if !rendered.is_empty() {
-            let _ = emit(&rendered)?;
-        }
-        Ok(())
+        self.finish_eager_selection(selected, view.as_ref(), query, &mut changes, json_ctx, emit)
     }
 
     fn run_lazy_stream(
@@ -401,12 +396,14 @@ impl<S: ObjectStore> Listing<'_, S> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_lazy_bounded_render(
         &mut self,
         mut stream: LazyRevsetStream<'_>,
         view: Option<&View>,
         query: &RevisionQuery<'_>,
         changes: &mut HashMap<ObjectId, Change>,
+        json_ctx: Option<&RunContext>,
         emit: &mut impl FnMut(&str) -> Result<bool, CliError>,
     ) -> Result<(), CliError> {
         let grep_needle = query.grep.map(str::to_lowercase);
@@ -486,18 +483,14 @@ impl<S: ObjectStore> Listing<'_, S> {
         }
 
         if ordered.is_empty() {
-            let out = empty_revisions_output(query);
-            if !out.is_empty() {
-                let _ = emit(&out)?;
-            }
-            return Ok(());
+            return emit_empty_revisions(query, json_ctx, emit);
         }
 
         let effective_parents =
             resolve_bounded_effective_parents(&ordered, changes, &skipped_parents);
         let follow_info = follow_state.map(FollowState::into_info_map);
         let line_range_info = line_range_state.map(LineRangeState::into_info_map);
-        let rendered = self.render_revisions(
+        self.emit_rendered_revisions(
             &ordered,
             &effective_parents,
             changes,
@@ -505,11 +498,9 @@ impl<S: ObjectStore> Listing<'_, S> {
             query,
             follow_info.as_ref(),
             line_range_info.as_ref(),
-        )?;
-        if !rendered.is_empty() {
-            let _ = emit(&rendered)?;
-        }
-        Ok(())
+            json_ctx,
+            emit,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -598,15 +589,17 @@ impl<S: ObjectStore> Listing<'_, S> {
         Ok(true)
     }
 
-    fn finish_eager_selection(
+    pub(super) fn finish_eager_selection(
         &mut self,
         mut selected: HashSet<ObjectId>,
         view: Option<&View>,
         query: &RevisionQuery<'_>,
         changes: &mut HashMap<ObjectId, Change>,
-    ) -> Result<String, CliError> {
+        json_ctx: Option<&RunContext>,
+        emit: &mut impl FnMut(&str) -> Result<bool, CliError>,
+    ) -> Result<(), CliError> {
         if query.limit == 0 || selected.is_empty() {
-            return Ok(empty_revisions_output(query));
+            return emit_empty_revisions(query, json_ctx, emit);
         }
 
         for id in &selected {
@@ -625,7 +618,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             );
             let mut tree_cache = TreeCache::new(self.store);
             let Some(initial_path) = query.paths.first() else {
-                return Ok(empty_revisions_output(query));
+                return emit_empty_revisions(query, json_ctx, emit);
             };
             let mut follow_state = FollowState::new(
                 initial_path.clone(),
@@ -781,7 +774,7 @@ impl<S: ObjectStore> Listing<'_, S> {
         }
 
         if selected.is_empty() {
-            return Ok(empty_revisions_output(query));
+            return emit_empty_revisions(query, json_ctx, emit);
         }
 
         let effective_parents = resolve_effective_parents(self.store, &selected, None, changes)?;
@@ -797,7 +790,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             ordered.reverse();
         }
 
-        self.render_revisions(
+        self.emit_rendered_revisions(
             &ordered,
             &effective_parents,
             changes,
@@ -805,6 +798,8 @@ impl<S: ObjectStore> Listing<'_, S> {
             query,
             follow_info.as_ref(),
             line_range_info.as_ref(),
+            json_ctx,
+            emit,
         )
     }
 }

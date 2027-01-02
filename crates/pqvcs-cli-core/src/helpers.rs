@@ -433,14 +433,21 @@ pub fn corrupt(position: usize) -> CliError {
     .into()
 }
 
+#[derive(Debug, Clone, Copy)]
+enum StderrColorState {
+    Resolved(bool),
+    Deferred(fn() -> bool),
+}
+
 thread_local! {
-    static STDERR_COLOR: Cell<bool> = const { Cell::new(false) };
+    static STDERR_COLOR: Cell<StderrColorState> = const { Cell::new(StderrColorState::Resolved(false)) };
 }
 
 /// RAII guard restoring the previous thread-local standard error color setting.
 #[derive(Debug)]
-struct StderrColorGuard {
-    previous: bool,
+#[must_use]
+pub struct StderrColorGuard {
+    previous: StderrColorState,
 }
 
 impl Drop for StderrColorGuard {
@@ -451,14 +458,30 @@ impl Drop for StderrColorGuard {
 
 /// Enables or disables styled standard error output on the current thread until
 /// the returned guard is dropped.
-pub fn set_stderr_color_guard(enabled: bool) -> impl Drop {
-    let previous = STDERR_COLOR.with(|flag| flag.replace(enabled));
+pub fn set_stderr_color_guard(enabled: bool) -> StderrColorGuard {
+    let previous = STDERR_COLOR.with(|flag| flag.replace(StderrColorState::Resolved(enabled)));
+    StderrColorGuard { previous }
+}
+
+/// Installs a lazy resolver for styled standard error output on the current
+/// thread until the returned guard is dropped. The resolver is called at most
+/// once on the first error/warning emission and its result is cached for
+/// subsequent writes within this guard's scope.
+pub fn set_stderr_color_resolver_guard(resolver: fn() -> bool) -> StderrColorGuard {
+    let previous = STDERR_COLOR.with(|flag| flag.replace(StderrColorState::Deferred(resolver)));
     StderrColorGuard { previous }
 }
 
 /// Returns whether styled standard error output is currently enabled on this thread.
 fn stderr_color_enabled() -> bool {
-    STDERR_COLOR.with(Cell::get)
+    STDERR_COLOR.with(|flag| match flag.get() {
+        StderrColorState::Resolved(enabled) => enabled,
+        StderrColorState::Deferred(resolver) => {
+            let enabled = resolver();
+            flag.set(StderrColorState::Resolved(enabled));
+            enabled
+        }
+    })
 }
 
 /// Formats an `ord: <text>` error line, highlighting the `ord:` prefix in bold
@@ -756,5 +779,7 @@ pub fn os_str_from_bytes(bytes: &[u8]) -> Option<&OsStr> {
 mod os_str_tests;
 #[cfg(test)]
 mod remove_tests;
+#[cfg(test)]
+mod stderr_color_tests;
 #[cfg(test)]
 mod tests;

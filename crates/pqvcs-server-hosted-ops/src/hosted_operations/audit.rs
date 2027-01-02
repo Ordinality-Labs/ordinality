@@ -395,21 +395,27 @@ impl AuditChain {
         self.last_time_ms
     }
 
-    /// Prepares the next canonical event without mutating the chain.
-    pub fn prepare_event(&self, fact: AuditEventFact) -> Result<AuditEvent, HostedOperationsError> {
+    fn validate_event_continuity(
+        &self,
+        fact: &AuditEventFact,
+    ) -> Result<(), HostedOperationsError> {
         if fact.scope_digest != self.scope_digest {
             return Err(HostedOperationsError::InvalidInput("audit scope mismatch"));
         }
         if self.event_count > 0 && fact.time_ms < self.last_time_ms {
             return Err(HostedOperationsError::InvalidInput("audit time regression"));
         }
-        AuditEvent::new(fact, self.head_digest)
+        Ok(())
     }
 
-    /// Accepts an event after the atomic durable committer reports success.
-    pub fn accept_committed(&mut self, event: AuditEvent) -> Result<(), HostedOperationsError> {
-        let expected = self.prepare_event(event.fact)?;
-        if expected.digest != event.digest || expected.payload != event.payload {
+    /// Advances the chain state with an already-prepared and hash-verified event.
+    ///
+    /// Callers must ensure `event.payload` and `event.digest` were canonically
+    /// derived from `event.fact` and `event.prior_event_digest`.
+    fn accept_verified(&mut self, event: &AuditEvent) -> Result<(), HostedOperationsError> {
+        self.validate_event_continuity(&event.fact)?;
+        event.fact.validate()?;
+        if event.prior_event_digest != self.head_digest {
             return Err(HostedOperationsError::AuditChainMismatchAfterCommit);
         }
         if self.event_count >= MAX_AUDIT_EVENTS_PER_SCOPE {
@@ -422,6 +428,21 @@ impl AuditChain {
             .checked_add(1)
             .ok_or(HostedOperationsError::CapacityExceeded("audit event count"))?;
         Ok(())
+    }
+
+    /// Prepares the next canonical event without mutating the chain.
+    pub fn prepare_event(&self, fact: AuditEventFact) -> Result<AuditEvent, HostedOperationsError> {
+        self.validate_event_continuity(&fact)?;
+        AuditEvent::new(fact, self.head_digest)
+    }
+
+    /// Accepts an event after the atomic durable committer reports success.
+    pub fn accept_committed(&mut self, event: AuditEvent) -> Result<(), HostedOperationsError> {
+        let expected = self.prepare_event(event.fact)?;
+        if expected.digest != event.digest || expected.payload != event.payload {
+            return Err(HostedOperationsError::AuditChainMismatchAfterCommit);
+        }
+        self.accept_verified(&event)
     }
 
     /// Replays canonical events from genesis and returns the verified chain state.
@@ -438,7 +459,7 @@ impl AuditChain {
                     "audit event recomputation",
                 ));
             }
-            chain.accept_committed(event.clone())?;
+            chain.accept_verified(event)?;
         }
         Ok(chain)
     }
@@ -688,7 +709,7 @@ pub fn commit_scoped_mutation<C: AuditAtomicCommitter + ?Sized>(
     }
     let event = chain.prepare_event(fact)?;
     let receipt = committer.commit_mutation_with_audit(&mutation, &event)?;
-    chain.accept_committed(event.clone())?;
+    chain.accept_verified(&event)?;
     Ok(CommittedAuditMutation {
         audit_event: event,
         receipt,

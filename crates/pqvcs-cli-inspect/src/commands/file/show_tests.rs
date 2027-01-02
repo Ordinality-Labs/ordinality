@@ -1,6 +1,28 @@
 //! Unit tests for `ord file show --json` encoding and base64 helpers.
 
-use super::show::{encode_base64, encode_show_json};
+use super::show::{encode_base64, write_show_json};
+use crate::commands::RunContext;
+use crate::json;
+use crate::term::Presentation;
+
+fn encode_show_json(
+    rev_hex: &str,
+    path_str: &str,
+    total_size: u64,
+    captured: &[u8],
+    truncated: bool,
+) -> String {
+    let buf = pqvcs_cli_runtime::run_context::OutputBuffer::new();
+    let ctx = RunContext::without_directory(Presentation::plain()).with_output_buffers(
+        buf.clone(),
+        pqvcs_cli_runtime::run_context::OutputBuffer::new(),
+    );
+    json::print_success_stream(&ctx, "file show", |w| {
+        write_show_json(w, rev_hex, path_str, total_size, captured, truncated);
+    })
+    .unwrap();
+    String::from_utf8(buf.take_bytes()).unwrap()
+}
 
 #[test]
 fn base64_matches_rfc4648_test_vectors() {
@@ -47,4 +69,15 @@ fn encode_show_json_trims_incomplete_trailing_utf8_sequence_when_truncated() {
     assert!(out.contains("\"size\":6"), "unexpected: {out}");
     assert!(out.contains("\"returned_bytes\":2"), "unexpected: {out}");
     assert!(out.contains("\"truncated\":true"), "unexpected: {out}");
+}
+
+#[test]
+fn write_show_json_streams_multi_chunk_base64_identically_to_encode_base64() {
+    // Exceeds the 3072-byte streaming chunk boundary with non-multiple-of-3 tail.
+    let payload: Vec<u8> = (0..7001usize).map(|i| (i % 251) as u8).collect();
+    let expected_b64 = encode_base64(&payload);
+    let out = encode_show_json("deadbeef", "bin/large.bin", 7001, &payload, false);
+    assert!(out.contains("\"encoding\":\"base64\""));
+    assert!(out.contains("\"returned_bytes\":7001"));
+    assert!(out.contains(&format!("\"content\":\"{expected_b64}\"")));
 }
