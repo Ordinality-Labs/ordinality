@@ -272,8 +272,8 @@ pub const DEFAULT_MAX_CACHED_BLOB_BYTES: usize = 1024 * 1024;
 pub(super) enum SubtreeConflictSummary {
     /// Subtree contains at least one [`EntryKind::Conflict`] entry.
     Conflicted,
-    /// Full subtree is conflict-free with aggregated [`TreeStats`].
-    Clean(TreeStats),
+    /// Full subtree is conflict-free, optionally with aggregated [`TreeStats`].
+    Clean(Option<TreeStats>),
 }
 
 /// Caches decoded [`Tree`] objects across structural diffs and path lookups so

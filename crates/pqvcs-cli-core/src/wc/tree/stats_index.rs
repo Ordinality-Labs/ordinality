@@ -439,7 +439,7 @@ impl<'a> TreeCache<'a> {
     pub fn seed_clean_subtree(&mut self, id: ObjectId, stats: TreeStats) {
         self.stats.insert(id.clone(), Some(stats));
         self.conflict_summaries
-            .insert(id, SubtreeConflictSummary::Clean(stats));
+            .insert(id, SubtreeConflictSummary::Clean(Some(stats)));
     }
 
     /// Returns the cached [`SubtreeConflictState`] of a directory target.
@@ -469,9 +469,7 @@ impl<'a> TreeCache<'a> {
     ) {
         match conflict {
             SubtreeConflictState::Clean => {
-                if let Some(s) = stats {
-                    self.record_clean_subtree(id, s);
-                }
+                self.record_conflict_summary(id, SubtreeConflictSummary::Clean(stats));
             }
             SubtreeConflictState::Conflicted => {
                 if let Some(s) = stats {
@@ -493,21 +491,32 @@ impl<'a> TreeCache<'a> {
         summary: SubtreeConflictSummary,
     ) {
         match summary {
-            SubtreeConflictSummary::Clean(stats) => {
+            SubtreeConflictSummary::Clean(Some(stats)) => {
                 let existing_stats = self.stats.entries.get(&id).and_then(|&(v, _)| v);
                 let merged_stats = existing_stats.map_or(stats, |prev| prev.merge_same_tree(stats));
                 let already_clean = matches!(
                     self.conflict_summaries.entries.get(&id),
-                    Some(&(SubtreeConflictSummary::Clean(prev), _)) if prev == merged_stats
+                    Some(&(SubtreeConflictSummary::Clean(Some(prev)), _)) if prev == merged_stats
                 );
-                let stats_changed = existing_stats != Some(merged_stats);
-                if !already_clean || stats_changed {
+                if !already_clean || existing_stats != Some(merged_stats) {
                     self.dirty_stats_keys.insert(id.clone());
                 }
                 self.stats.insert(id.clone(), Some(merged_stats));
                 self.conflict_summaries
-                    .insert(id, SubtreeConflictSummary::Clean(merged_stats));
+                    .insert(id, SubtreeConflictSummary::Clean(Some(merged_stats)));
                 return;
+            }
+            SubtreeConflictSummary::Clean(None) => {
+                if let Some(s) = self.stats.entries.get(&id).and_then(|&(v, _)| v) {
+                    return self
+                        .record_conflict_summary(id, SubtreeConflictSummary::Clean(Some(s)));
+                }
+                if matches!(
+                    self.conflict_summaries.entries.get(&id),
+                    Some(&(SubtreeConflictSummary::Clean(Some(_)), _))
+                ) {
+                    return;
+                }
             }
             SubtreeConflictSummary::Conflicted => {
                 let already_conflicted = matches!(
@@ -527,7 +536,7 @@ impl<'a> TreeCache<'a> {
     /// Records a newly verified conflict-free subtree and its [`TreeStats`] in
     /// the conflict summary cache, marking local stats dirty for persistence.
     pub fn record_clean_subtree(&mut self, id: ObjectId, stats: TreeStats) {
-        self.insert_conflict_summary(id, SubtreeConflictSummary::Clean(stats));
+        self.insert_conflict_summary(id, SubtreeConflictSummary::Clean(Some(stats)));
     }
 
     /// Records that the subtree rooted at `id` contains at least one conflict.
@@ -538,7 +547,7 @@ impl<'a> TreeCache<'a> {
     /// Returns cached [`TreeStats`] if `id` is already known to be conflict-free.
     pub fn cached_clean_subtree_stats(&mut self, id: &ObjectId) -> Option<TreeStats> {
         match self.conflict_summary(id) {
-            Some(SubtreeConflictSummary::Clean(stats)) => Some(stats),
+            Some(SubtreeConflictSummary::Clean(stats)) => stats,
             _ => None,
         }
     }
@@ -563,10 +572,17 @@ impl<'a> TreeCache<'a> {
             (Some(existing), Some(new_stats)) => Some(existing.merge_same_tree(new_stats)),
             (_, other) => other,
         };
-        if let Some(new_stats) = merged
-            && self.stats.entries.get(&id).and_then(|&(v, _)| v) != Some(new_stats)
-        {
-            self.dirty_stats_keys.insert(id.clone());
+        if let Some(new_stats) = merged {
+            if self.stats.entries.get(&id).and_then(|&(v, _)| v) != Some(new_stats) {
+                self.dirty_stats_keys.insert(id.clone());
+            }
+            if matches!(
+                self.conflict_summaries.entries.get(&id),
+                Some(&(SubtreeConflictSummary::Clean(None), _))
+            ) {
+                self.conflict_summaries
+                    .insert(id.clone(), SubtreeConflictSummary::Clean(Some(new_stats)));
+            }
         }
         self.stats.insert(id, merged);
     }
@@ -656,7 +672,7 @@ impl<'a> TreeCache<'a> {
         match merged_conflict {
             ConflictState::Clean => {
                 self.conflict_summaries
-                    .insert(id, SubtreeConflictSummary::Clean(merged_stats));
+                    .insert(id, SubtreeConflictSummary::Clean(Some(merged_stats)));
             }
             ConflictState::Conflicted => {
                 self.conflict_summaries
@@ -683,8 +699,10 @@ impl<'a> TreeCache<'a> {
             self.stats.insert(id.clone(), Some(record.stats));
             match record.conflict {
                 ConflictState::Clean => {
-                    self.conflict_summaries
-                        .insert(id.clone(), SubtreeConflictSummary::Clean(record.stats));
+                    self.conflict_summaries.insert(
+                        id.clone(),
+                        SubtreeConflictSummary::Clean(Some(record.stats)),
+                    );
                 }
                 ConflictState::Conflicted => {
                     self.conflict_summaries
@@ -713,7 +731,7 @@ impl<'a> TreeCache<'a> {
                         None => ConflictState::Unknown,
                     };
                     Some((tick, id.clone(), TreeStatsRecord { stats, conflict }))
-                } else if let Some(&(SubtreeConflictSummary::Clean(stats), tick)) =
+                } else if let Some(&(SubtreeConflictSummary::Clean(Some(stats)), tick)) =
                     self.conflict_summaries.entries.get(id)
                 {
                     Some((

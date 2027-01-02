@@ -7,9 +7,10 @@ use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
 use crate::wc::state::{Entry, FlatEntries};
 
+use super::stats_index::SubtreeConflictState;
 use super::{
-    validate_ord_tree_budget_cached, ConflictState, EmptyDirs, TreeCache, TreePatch, TreeStats,
-    TreeStatsIndex,
+    validate_ord_tree_budget_cached, ConflictState, EmptyDirs, TreeBudget, TreeCache, TreePatch,
+    TreeStats, TreeStatsIndex, MAX_DEPTH,
 };
 
 fn put_tree(store: &dyn ObjectStore, entries: Vec<TreeEntry>) -> ObjectId {
@@ -380,4 +381,261 @@ fn splice_and_splice_into_propagate_clean_conflicted_and_empty_root_summaries() 
     let records = empty_cache2.take_dirty_records();
     assert_eq!(records.len(), 1);
     assert_eq!(records.first().map(|(id, _)| id), Some(&empty_root2));
+}
+
+#[test]
+fn delta_patch_and_splice_record_clean_none_when_intermediate_stats_missing() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let sub_tree = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"a.txt".to_vec(),
+            kind: EntryKind::File,
+            target: file_id(b"a"),
+        }],
+    );
+    let mid_tree = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"sub".to_vec(),
+            kind: EntryKind::Directory,
+            target: sub_tree,
+        }],
+    );
+    let root = put_tree(
+        &store,
+        vec![
+            TreeEntry {
+                name: b"mid".to_vec(),
+                kind: EntryKind::Directory,
+                target: mid_tree,
+            },
+            TreeEntry {
+                name: b"top.txt".to_vec(),
+                kind: EntryKind::File,
+                target: file_id(b"top"),
+            },
+        ],
+    );
+
+    let mut oracle = TreeCache::new(&store);
+    validate_ord_tree_budget_cached(&mut oracle, &root, b"").unwrap();
+    let root_stats = oracle.cached_root_stats(&root).unwrap();
+
+    // 1. patch_tree delta mode with clean root stats but missing intermediate `mid` stats.
+    let mut patch_cache = TreeCache::new(&store);
+    patch_cache.seed_clean_subtree(root.clone(), root_stats);
+    let mut changes = BTreeMap::new();
+    changes.insert(
+        b"mid/sub/b.txt".to_vec(),
+        Some(Entry {
+            kind: EntryKind::File,
+            target: file_id(b"b"),
+        }),
+    );
+    let patched_root = patch_cache.patch_tree(&store, &root, &changes).unwrap();
+    let patched_tree = patch_cache.load(&patched_root).unwrap();
+    let new_mid_id = patched_tree.get(b"mid").unwrap().target.clone();
+    assert!(patch_cache.cached_root_stats(&new_mid_id).is_none());
+    assert!(patch_cache
+        .cached_clean_subtree_stats(&new_mid_id)
+        .is_none());
+    assert_eq!(
+        patch_cache.conflict_state_of_dir(&new_mid_id, true),
+        SubtreeConflictState::Clean
+    );
+
+    // Follow-up delta mutation on a root whose own conflict state is Unknown still
+    // recognizes `new_mid_id`'s Clean(None) summary and preserves Clean on the new `mid`.
+    let patched_root_stats = patch_cache.cached_root_stats(&patched_root).unwrap();
+    let mut follow_cache = TreeCache::new(&store);
+    follow_cache.seed_stats(patched_root.clone(), patched_root_stats);
+    follow_cache.record_stats_and_conflict(new_mid_id, None, SubtreeConflictState::Clean);
+    let mut changes2 = BTreeMap::new();
+    changes2.insert(
+        b"mid/sub/c.txt".to_vec(),
+        Some(Entry {
+            kind: EntryKind::File,
+            target: file_id(b"c"),
+        }),
+    );
+    let patched_root2 = follow_cache
+        .patch_tree(&store, &patched_root, &changes2)
+        .unwrap();
+    let new_mid_id2 = follow_cache
+        .load(&patched_root2)
+        .unwrap()
+        .get(b"mid")
+        .unwrap()
+        .target
+        .clone();
+    assert_eq!(
+        follow_cache.conflict_state_of_dir(&new_mid_id2, true),
+        SubtreeConflictState::Clean
+    );
+
+    // 2. splice_into delta mode with clean root stats but missing intermediate `mid` stats.
+    let mut splice_cache = TreeCache::new(&store);
+    splice_cache.seed_clean_subtree(root.clone(), root_stats);
+    let spliced_root = splice_cache
+        .splice_into(
+            &store,
+            &root,
+            &[(
+                b"mid/sub/b.txt".to_vec(),
+                TreePatch::Set(Entry {
+                    kind: EntryKind::File,
+                    target: file_id(b"b"),
+                }),
+            )],
+        )
+        .unwrap();
+    let spliced_mid_id = splice_cache
+        .load(&spliced_root)
+        .unwrap()
+        .get(b"mid")
+        .unwrap()
+        .target
+        .clone();
+    assert!(splice_cache.cached_root_stats(&spliced_mid_id).is_none());
+    assert!(splice_cache
+        .cached_clean_subtree_stats(&spliced_mid_id)
+        .is_none());
+    assert_eq!(
+        splice_cache.conflict_state_of_dir(&spliced_mid_id, true),
+        SubtreeConflictState::Clean
+    );
+}
+
+#[test]
+fn clean_none_enforces_tree_budget_and_upgrades_in_conflict_inspectors() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let (_clean_child, clean_root, _, _) = build_clean_and_conflicted_fixtures(&store);
+
+    // Build an over-depth clean tree (depth == MAX_DEPTH) that must fail TreeBudget.
+    let mut deep_bomb = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"leaf.txt".to_vec(),
+            kind: EntryKind::File,
+            target: file_id(b"leaf"),
+        }],
+    );
+    for _ in 0..MAX_DEPTH {
+        deep_bomb = put_tree(
+            &store,
+            vec![TreeEntry {
+                name: b"d".to_vec(),
+                kind: EntryKind::Directory,
+                target: deep_bomb,
+            }],
+        );
+    }
+
+    // 1. has_conflict enforces TreeBudget on Clean(None) and upgrades valid Clean(None).
+    {
+        let mut cache = TreeCache::new(&store);
+        cache.record_stats_and_conflict(deep_bomb.clone(), None, SubtreeConflictState::Clean);
+        assert!(
+            cache.has_conflict(&deep_bomb).is_err(),
+            "has_conflict must enforce TreeBudget when summary is Clean(None)"
+        );
+
+        cache.record_stats_and_conflict(clean_root.clone(), None, SubtreeConflictState::Clean);
+        assert!(cache.cached_clean_subtree_stats(&clean_root).is_none());
+        assert!(!cache.has_conflict(&clean_root).unwrap());
+        assert!(
+            cache.cached_clean_subtree_stats(&clean_root).is_some(),
+            "has_conflict must upgrade Clean(None) to Clean(Some(stats))"
+        );
+    }
+
+    // 2. first_conflict_path enforces TreeBudget on Clean(None) and upgrades valid Clean(None).
+    {
+        let mut cache = TreeCache::new(&store);
+        cache.record_stats_and_conflict(deep_bomb.clone(), None, SubtreeConflictState::Clean);
+        assert!(
+            cache.first_conflict_path(&deep_bomb).is_err(),
+            "first_conflict_path must enforce TreeBudget when summary is Clean(None)"
+        );
+
+        cache.record_stats_and_conflict(clean_root.clone(), None, SubtreeConflictState::Clean);
+        assert!(cache.cached_clean_subtree_stats(&clean_root).is_none());
+        assert!(cache.first_conflict_path(&clean_root).unwrap().is_none());
+        assert!(
+            cache.cached_clean_subtree_stats(&clean_root).is_some(),
+            "first_conflict_path must upgrade Clean(None) to Clean(Some(stats))"
+        );
+    }
+
+    // 3. collect_conflict_paths enforces TreeBudget on Clean(None) and upgrades valid Clean(None).
+    {
+        let mut cache = TreeCache::new(&store);
+        cache.record_stats_and_conflict(deep_bomb.clone(), None, SubtreeConflictState::Clean);
+        let mut out = Vec::new();
+        assert!(
+            cache
+                .collect_conflict_paths(&deep_bomb, b"", 0, &mut TreeBudget::default(), &mut out)
+                .is_err(),
+            "collect_conflict_paths must enforce TreeBudget when summary is Clean(None)"
+        );
+
+        cache.record_stats_and_conflict(clean_root.clone(), None, SubtreeConflictState::Clean);
+        assert!(cache.cached_clean_subtree_stats(&clean_root).is_none());
+        cache
+            .collect_conflict_paths(&clean_root, b"", 0, &mut TreeBudget::default(), &mut out)
+            .unwrap();
+        assert!(out.is_empty());
+        assert!(
+            cache.cached_clean_subtree_stats(&clean_root).is_some(),
+            "collect_conflict_paths must upgrade Clean(None) to Clean(Some(stats))"
+        );
+    }
+}
+
+#[test]
+fn take_dirty_records_skips_clean_none_and_persists_once_stats_arrive() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let (_clean_child, clean_root, _, _) = build_clean_and_conflicted_fixtures(&store);
+
+    let mut cache = TreeCache::new(&store);
+    cache.record_stats_and_conflict(clean_root.clone(), None, SubtreeConflictState::Clean);
+    assert_eq!(
+        cache.conflict_state_of_dir(&clean_root, true),
+        SubtreeConflictState::Clean
+    );
+    assert!(
+        cache.take_dirty_records().is_empty(),
+        "Clean(None) must not be marked dirty or persisted"
+    );
+
+    let dir = std::env::temp_dir().join(format!(
+        "ord-clean-none-persist-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    cache.persist_local_stats_to(&dir);
+    assert!(
+        !dir.join(super::TREE_STATS_CACHE_FILE).exists(),
+        "persisting with only Clean(None) entries must not write tree-stats.cache"
+    );
+
+    // Upgrading via has_conflict computes verified TreeStats and marks the key dirty.
+    assert!(!cache.has_conflict(&clean_root).unwrap());
+    let upgraded_stats = cache.cached_clean_subtree_stats(&clean_root).unwrap();
+    let dirty = cache.take_dirty_records();
+    assert!(
+        dirty.iter().any(|(id, _)| id == &clean_root),
+        "upgrading Clean(None) to Clean(Some(stats)) must mark the key dirty"
+    );
+
+    cache.persist_local_stats_to(&dir);
+    let mut loaded = TreeStatsIndex::load_from(&dir.join(super::TREE_STATS_CACHE_FILE), 64);
+    assert_eq!(loaded.get(&clean_root), Some(upgraded_stats));
+    assert_eq!(
+        loaded.get_conflict_state(&clean_root),
+        Some(ConflictState::Clean)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
