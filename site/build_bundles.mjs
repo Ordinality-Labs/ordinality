@@ -21,12 +21,7 @@ const sha256CspHash = s => `'sha256-${createHash('sha256').update(s).digest('bas
 
 export const SITE_LAYER_ORDER = '@layer control-primitives, site-base, control-states, site-overrides;';
 
-const BASE_ROUTE_STYLE_SOURCES = [
-  'docs/prototypes/tokens.css',
-  'docs/prototypes/control-states.css',
-  'site/site.css',
-  'site/site-sandbox.css'
-];
+const BASE_CSS = ['docs/prototypes/tokens.css', 'docs/prototypes/control-states.css', 'site/site.css', 'site/site-sandbox.css'];
 const HTML_FILES = 'layout home workflow try pricing portal docs status 404'.split(' ');
 const JS_FILES = 'site site-widgets site-try-engine site-try site-pages site-billing'.split(' ');
 const RETAIN = 'btn tab pill-control icon-btn input-control is-active is-selected'.split(' ');
@@ -91,28 +86,16 @@ export function buildRouteStyles({ read, tokensCss, controlStatesCss, layout, wr
   };
   const def = compile(filterSandboxCss(sandbox, new Set()));
   const bill = compile(`${filterSandboxCss(sandbox, new Set(['css-pill']))}\n${portal}`);
-  const routeInlineStyles = new Map(), routeStyleHashes = {}, routeStyleSources = new Map();
-  for (const [r, [ex, src]] of Object.entries({
-    '/how-it-works/': [chart, 'site/site-chart.css'],
-    '/try/': [tryCss, 'site/site-try.css'],
-    '/docs/': [pages, 'site/site-pages.css'],
-    '/status/': [pages, 'site/site-pages.css']
-  })) {
+  const extras = { '/how-it-works/': [chart, 'chart'], '/try/': [tryCss, 'try'], '/docs/': [pages, 'pages'], '/status/': [pages, 'pages'] };
+  const routeInlineStyles = new Map(), routeStyleHashes = {};
+  for (const [r, [ex]] of Object.entries(extras)) {
     const c = compile(`${filterSandboxCss(sandbox, ROUTE_SANDBOX_CSS_TAGS[r])}\n${ex}`);
     routeInlineStyles.set(r, c.tag); routeStyleHashes[r] = c.hash;
-    routeStyleSources.set(r, [...BASE_ROUTE_STYLE_SOURCES, src]);
   }
+  const routeStyleSources = (r, b) => [...BASE_CSS, ...(b ? ['site/site-portal.css'] : extras[r] ? [`site/site-${extras[r][1]}.css`] : [])];
   const inlineScript = layout.match(/<script>([\s\S]*?)<\/script>/);
-  const cspHashes = {
-    styleHash: def.hash, billingStyleHash: bill.hash, routeStyleHashes,
-    ...(inlineScript ? { scriptHash: sha256CspHash(inlineScript[1]) } : {})
-  };
-  return {
-    fullSiteCss, siteCssInlined, defaultInlineStyles: def.tag, billingInlineStyles: bill.tag, routeInlineStyles, cspHashes,
-    defaultStyleSources: [...BASE_ROUTE_STYLE_SOURCES],
-    billingStyleSources: [...BASE_ROUTE_STYLE_SOURCES, 'site/site-portal.css'],
-    routeStyleSources
-  };
+  const cspHashes = { styleHash: def.hash, billingStyleHash: bill.hash, routeStyleHashes, ...(inlineScript ? { scriptHash: sha256CspHash(inlineScript[1]) } : {}) };
+  return { fullSiteCss, siteCssInlined, defaultInlineStyles: def.tag, billingInlineStyles: bill.tag, routeInlineStyles, cspHashes, routeStyleSources };
 }
 
 function routeCliFx(html, attr, fx, label) {
@@ -137,20 +120,20 @@ export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtur
   const statusFx = routeCliFx(read('status.html'), 'data-probe-cmd', tryFixtures, 'site/status.html');
   const siteJsWithoutEnvelope = [site, widgets, tryEng, tryJs, pages].join('\n')
     .replace(wm, () => JSON.stringify(workflowProofFixtures)).replace(fm, () => JSON.stringify(tryFixtures));
+  const tf = 'try-fixtures.generated.json';
   const specs = [
-    ['site', minifyJs(core, 'site.js'), ['site/site.js', 'site/site-widgets.js']],
-    ['site-workflow', minifyJs(wf, 'site-workflow.js'), ['site/site-widgets.js', 'site/site.js', 'site/workflow-proof-fixtures.generated.json']],
-    ['site-try', minifyJs(`${tryEng}\n${tryJs}`, 'site-try.js'), ['site/site-try-engine.js', 'site/site-try.js']],
-    ['site-docs', `${docsFx}${minifyJs(stripTagged(pages, 'status-only'), 'site-docs.js')}`, ['site/docs.html', 'site/try-fixtures.generated.json', 'site/site-pages.js']],
-    ['site-status', `${statusFx}${minifyJs(stripTagged(pages, 'docs-only'), 'site-status.js')}`, ['site/status.html', 'site/try-fixtures.generated.json', 'site/site-pages.js']],
-    ['site-cli-fixtures', `window.__ORD_CLI_FIXTURES__=${JSON.stringify(tryFixtures)};`, ['site/try-fixtures.generated.json']],
-    ['site-billing', minifyJs(billing, 'site-billing.js'), ['site/site-billing.js']]
-  ].map(([n, code, src]) => [`/assets/${n}.js`, code, src]);
-  const assetSources = new Map(specs.map(([p, , src]) => [p, src]));
+    ['site', minifyJs(core, 'site.js'), ['site.js', 'site-widgets.js']],
+    ['site-workflow', minifyJs(wf, 'site-workflow.js'), ['site-widgets.js', 'site.js', 'workflow-proof-fixtures.generated.json']],
+    ['site-try', minifyJs(`${tryEng}\n${tryJs}`, 'site-try.js'), ['site-try-engine.js', 'site-try.js']],
+    ['site-docs', `${docsFx}${minifyJs(stripTagged(pages, 'status-only'), 'site-docs.js')}`, ['docs.html', tf, 'site-pages.js']],
+    ['site-status', `${statusFx}${minifyJs(stripTagged(pages, 'docs-only'), 'site-status.js')}`, ['status.html', tf, 'site-pages.js']],
+    ['site-cli-fixtures', `window.__ORD_CLI_FIXTURES__=${JSON.stringify(tryFixtures)};`, [tf]],
+    ['site-billing', minifyJs(billing, 'site-billing.js'), ['site-billing.js']]
+  ];
+  const srcMap = new Map(specs.map(([n, , src]) => [`/assets/${n}.js`, src.map(f => `site/${f}`)]));
   return {
-    assets: specs.map(([p, code]) => [p, code]),
-    assetSources,
-    getRouteJsSources: (p, interactive, bill) => [...new Set(routeScriptUrls(p, interactive, bill).flatMap(u => assetSources.get(u) || []))],
+    assets: specs.map(([n, code]) => [`/assets/${n}.js`, code]),
+    getRouteJsSources: (p, i, b) => [...new Set(routeScriptUrls(p, i, b).flatMap(u => srcMap.get(u) || []))],
     siteJsWithoutEnvelope
   };
 }

@@ -81,7 +81,7 @@ const billingRoutes = new Set(['/pricing/', '/portal/']);
 const layout = read('layout.html');
 const tokensCss = read('../docs/prototypes/tokens.css');
 const controlStatesCss = read('../docs/prototypes/control-states.css');
-const { fullSiteCss: siteCss, siteCssInlined, defaultInlineStyles: inlineStyles, billingInlineStyles, routeInlineStyles, cspHashes, defaultStyleSources, billingStyleSources, routeStyleSources } = buildRouteStyles({
+const { fullSiteCss: siteCss, siteCssInlined, defaultInlineStyles: inlineStyles, billingInlineStyles, routeInlineStyles, cspHashes, routeStyleSources } = buildRouteStyles({
   read, tokensCss, controlStatesCss, layout,
   wrapInlineStyle: (siteCss, controlStatesCss) => `<style>${minifyCss(`@layer control-primitives, site-base, control-states, site-overrides;\n${tokensCss}\n${controlStatesCss}\n${siteCss}`)}</style>`
 });
@@ -142,41 +142,22 @@ addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-i
 addStaticBinary('/assets/ordinality-logo.png', 'image/png', readFileSync(file('ordinality-logo.png')), assetUrls);
 for (const card of socialCards) addStaticBinary(card.assetPath, 'image/jpeg', readFileSync(file(card.file)), assetUrls);
 
-const pageByPath = new Map(pages.map(page => [page[0], page]));
+const pageByPath = new Map(pages.map(p => [p[0], p]));
 const sitemapRoutes = [
   ...pages.map(([path]) => path),
   '/workbench/'
 ];
-function resolveRouteLastModSources(path) {
-  const sharedSources = ['site/layout.html', 'site/build_jsonld.mjs', 'site/social-cards.json', `site/${getSocialCard(path).file}`];
-  if (path === '/workbench/') {
-    return [...new Set([
-      ...sharedSources,
-      'site/build_workbench.mjs',
-      'site/workbench-masthead.css',
-      ...['index.html', 'cli-envelope.js', ...workbenchCoreCssFiles, ...Object.values(workbenchLazyCssChunks).flat(), ...workbenchCoreJsFiles, ...Object.values(workbenchLazyChunks).flat()].map(n => `docs/prototypes/${n}`)
-    ])];
-  }
+const resolveRouteLastModSources = path => {
+  const shared = ['site/layout.html', 'site/build_jsonld.mjs', 'site/social-cards.json', `site/${getSocialCard(path).file}`];
+  if (path === '/workbench/') return [...new Set([...shared, 'site/build_workbench.mjs', 'site/workbench-masthead.css', ...['index.html', 'cli-envelope.js', ...workbenchCoreCssFiles, ...Object.values(workbenchLazyCssChunks).flat(), ...workbenchCoreJsFiles, ...Object.values(workbenchLazyChunks).flat()].map(n => `docs/prototypes/${n}`)])];
   const page = pageByPath.get(path);
   if (!page) throw new Error(`Unknown sitemap route for lastmod resolution: ${path}`);
   const [, id, , , , , interactive] = page;
-  const isBilling = billingRoutes.has(path);
-  const styleSources = isBilling ? billingStyleSources : (routeStyleSources.get(path) || defaultStyleSources);
-  const jsSources = getRouteJsSources(path, interactive, isBilling);
-  return [...new Set([
-    `site/${id}.html`,
-    ...sharedSources,
-    ...styleSources,
-    ...jsSources,
-    ...(isBilling ? ['site/build_billing.mjs'] : [])
-  ])];
-}
-if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
-  guardShallowGitHistory(repoRoot);
-}
-const routeLastModByPath = new Map(
-  sitemapRoutes.map(path => [path, lastModDate(repoRoot, resolveRouteLastModSources(path))])
-);
+  const bill = billingRoutes.has(path);
+  return [...new Set([`site/${id}.html`, ...shared, ...routeStyleSources(path, bill), ...getRouteJsSources(path, interactive, bill), ...(bill ? ['site/build_billing.mjs'] : [])])];
+};
+if (process.env.ORD_SKIP_WORKER_WRITE !== '1') guardShallowGitHistory(repoRoot);
+const routeLastModByPath = new Map(sitemapRoutes.map(p => [p, lastModDate(repoRoot, resolveRouteLastModSources(p))]));
 
 function rewriteAssetRefs(html) {
   let out = html;
