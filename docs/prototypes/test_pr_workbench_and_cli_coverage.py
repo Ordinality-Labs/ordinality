@@ -99,8 +99,13 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertEqual(cov["stale_exclusions"], [])
         self.assertGreaterEqual(cov["total_commands"], 55)
         self.assertGreaterEqual(cov["total_families"], 18)
-        self.assertEqual(cov["family_covered_count"], 14)
+        self.assertEqual(cov["family_covered_count"], 15)
         self.assertGreaterEqual(cov["single_verb_total"], 37)
+        self.assertIn("bundle", cov["covered"])
+        self.assertEqual(
+            set(cov["subcommand_covered"]["bundle"]),
+            {"create", "verify", "list-refs", "import"},
+        )
         self.assertIn("pr", cov["covered"])
         self.assertIn("rehearse", cov["covered"])
         self.assertIn("git", cov["covered"])

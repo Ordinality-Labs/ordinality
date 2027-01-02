@@ -506,83 +506,211 @@
           </div>
         </div>
       </section>
-      <!-- VIEW 3: Offline Proofs Inspector (ord proof show / ord proof verify) -->
+      <!-- VIEW 3: Offline Proofs Inspector (ord proof show / ord proof verify / ord bundle) -->
       <section class="view-panel" id="view-offline-proofs" data-view-panel="offline-proofs" aria-label="Offline Proofs Inspector">
         <h1 class="sr-only">Offline Proofs Inspector</h1>
         <div class="workbench-container">
           <div class="proofs-grid wb-grid">
             <!-- Left Bundle Queue -->
-            <aside class="card" aria-label="Local Proof Bundles">
-              <div class="card-header">
-                <h2 class="panel-heading">Local .ocp Bundles</h2>
-                <span class="code-chip" id="proof-bundles-count">3</span>
+            <aside class="card" aria-label="Local Proof and History Bundles">
+              <div class="proof-mode-switcher-wrap">
+                <div class="proof-mode-switcher" id="offline-proofs-mode-switcher" role="group" aria-label="Offline transfer mode">
+                  <button type="button" class="proof-mode-btn is-active" id="proof-mode-ocp-btn" data-proof-mode="ocp" aria-pressed="true">Change Proofs (.ocp)</button>
+                  <button type="button" class="proof-mode-btn" id="proof-mode-ordb-btn" data-proof-mode="ordb" aria-pressed="false">History Bundles (.ordb)</button>
+                </div>
               </div>
-              <ul class="queue-list" id="proof-bundles-list"></ul>
-              <div class="card-section">
-                <div class="notice-bar">
-                  Local-first offline verification only. Evaluates canonical <code class="mono">.ocp</code> SHA-384 digests, ML-DSA-87 + ECDSA P-384 composite signatures, and local ACW scopes without network access.
+              <div class="proof-mode-pane proof-mode-pane-rail" id="proof-ocp-rail">
+                <div class="card-header">
+                  <h2 class="panel-heading">Local .ocp Bundles</h2>
+                  <span class="code-chip" id="proof-bundles-count">3</span>
+                </div>
+                <ul class="queue-list" id="proof-bundles-list"></ul>
+                <div class="card-section proof-rail-notice-wrap">
+                  <div class="notice-bar">
+                    Local-first offline verification only. Evaluates canonical <code class="mono">.ocp</code> SHA-384 digests, ML-DSA-87 + ECDSA P-384 composite signatures, and local ACW scopes without network access.
+                  </div>
+                </div>
+              </div>
+              <div class="proof-mode-pane proof-mode-pane-rail is-hidden" id="proof-ordb-rail">
+                <div class="card-header">
+                  <div class="ordb-rail-head-left">
+                    <h2 class="panel-heading">Local .ordb Bundles</h2>
+                    <span class="code-chip" id="ordb-bundles-count">3</span>
+                  </div>
+                  <button type="button" class="btn btn-sm" id="ordb-create-toggle-btn" aria-expanded="false" aria-controls="ordb-create-panel">+ Create</button>
+                </div>
+                <form class="ordb-create-panel is-hidden" id="ordb-create-panel" aria-label="Create signed .ordb history bundle">
+                  <div class="ordb-create-title-row">
+                    <h3 class="section-label">CREATE .ORDB BUNDLE</h3>
+                    <button type="button" class="link-btn" id="ordb-create-cancel-btn">Cancel</button>
+                  </div>
+                  <div class="ordb-field">
+                    <label class="ordb-field-label" for="ordb-create-revset">Revset</label>
+                    <input type="text" class="ordb-input" id="ordb-create-revset" value="main..feature" placeholder="main..feature">
+                  </div>
+                  <div class="ordb-field">
+                    <label class="ordb-field-label" for="ordb-create-output">Output (--output)</label>
+                    <input type="text" class="ordb-input" id="ordb-create-output" value="handoff-v2.5.ordb" placeholder="handoff-v2.5.ordb">
+                  </div>
+                  <div class="ordb-checkbox-row">
+                    <label class="ordb-checkbox-label"><input type="checkbox" id="ordb-create-no-refs"><span>--no-refs</span></label>
+                    <label class="ordb-checkbox-label"><input type="checkbox" id="ordb-create-no-tags"><span>--no-tags</span></label>
+                  </div>
+                  <div class="ordb-cmd-preview" id="ordb-create-cmd-preview">ord bundle create main..feature --output handoff-v2.5.ordb --json</div>
+                  <div class="ordb-action-row">
+                    <button type="submit" class="btn btn-sm btn-primary" id="ordb-create-submit-btn">Create Bundle</button>
+                  </div>
+                </form>
+                <ul class="queue-list" id="ordb-bundles-list"></ul>
+                <div class="card-section proof-rail-notice-wrap">
+                  <div class="notice-bar">
+                    Local-first <code class="mono">.ordb</code> bundle verification only. Evaluates SHA-384 payload digests, exporter signatures, and fail-closed key revocation without network access.
+                  </div>
                 </div>
               </div>
             </aside>
             <!-- Center Verification Table -->
             <section class="card" aria-label="Offline Verification Checks">
-              <div class="card-header">
-                <div class="file-header-left">
-                  <h2 class="panel-heading" id="proof-detail-title">pcc_8f2a9c41</h2>
-                  <div class="proof-cmd-row"><span class="code-chip" id="proof-detail-cmd" title="ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json</span><button type="button" class="btn btn-sm receipt-copy-btn" id="proof-copy-cmd-btn" aria-label="Copy verification command">Copy</button></div>
+              <div class="proof-mode-pane" id="proof-ocp-center">
+                <div class="card-header">
+                  <div class="file-header-left">
+                    <h2 class="panel-heading" id="proof-detail-title">pcc_8f2a9c41</h2>
+                    <div class="proof-cmd-row"><span class="code-chip" id="proof-detail-cmd" title="ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json</span><button type="button" class="btn btn-sm receipt-copy-btn" id="proof-copy-cmd-btn" aria-label="Copy verification command">Copy</button></div>
+                  </div>
+                  <span class="badge badge-ok badge-mono" id="proof-detail-verdict">ACCEPTED (EXIT 0)</span>
                 </div>
-                <span class="badge badge-ok badge-mono" id="proof-detail-verdict">ACCEPTED (EXIT 0)</span>
+                <div class="kv-table" id="proof-detail-meta"></div>
+                <!-- Fault & Tamper Simulator Toolbar -->
+                <section class="card-section fault-simulator-bar" id="proof-fault-simulator" aria-label="Fault and Tamper Simulator">
+                  <div class="fault-simulator-head">
+                    <h3 class="section-label">FAULT SIMULATOR</h3>
+                    <button type="button" class="link-btn" id="reset-faults-btn">Reset</button>
+                  </div>
+                  <div class="fault-chip-group" role="group" aria-label="Simulated verification faults">
+                    <button type="button" class="fault-chip" data-fault="digest" aria-pressed="false">Corrupt SHA-384 digest</button>
+                    <button type="button" class="fault-chip" data-fault="signer" aria-pressed="false">Untrusted signer</button>
+                    <button type="button" class="fault-chip" data-fault="scope" aria-pressed="false">Out-of-scope path</button>
+                    <button type="button" class="fault-chip" data-fault="parent" aria-pressed="false">Missing parent object</button>
+                  </div>
+                </section>
+                <section class="card-section warrant-tester-bar" id="warrant-scope-tester" aria-label="Warrant Scope Path Tester">
+                  <div class="warrant-tester-row">
+                    <label class="section-label" for="scope-path-input">WARRANT SCOPE TESTER</label>
+                    <input type="text" class="warrant-input" id="scope-path-input" placeholder="e.g. src/auth/token.rs" aria-describedby="scope-path-help">
+                    <button type="button" class="btn btn-sm" id="test-path-btn">Test Path</button>
+                  </div>
+                  <span class="sr-only" id="scope-path-help">Test file path against warrant scope</span>
+                  <div class="warrant-result" id="scope-test-result"></div>
+                </section>
+                <!-- Verification Checklist -->
+                <div class="card-section">
+                  <div class="card-header card-header-flush">
+                    <h3 class="section-label">VERIFICATION CHECKLIST</h3>
+                    <button type="button" class="btn btn-sm btn-primary" id="rerun-proof-verify-btn">Re-verify Offline</button>
+                  </div>
+                  <div id="proof-checks-list"></div>
+                  <div class="save-feedback" id="proof-verify-feedback"></div>
+                </div>
               </div>
-              <div class="kv-table" id="proof-detail-meta"></div>
-              <!-- Fault & Tamper Simulator Toolbar -->
-              <section class="card-section fault-simulator-bar" id="proof-fault-simulator" aria-label="Fault and Tamper Simulator">
-                <div class="fault-simulator-head">
-                  <h3 class="section-label">FAULT SIMULATOR</h3>
-                  <button type="button" class="link-btn" id="reset-faults-btn">Reset</button>
+              <div class="proof-mode-pane is-hidden" id="proof-ordb-center">
+                <div class="card-header">
+                  <div class="file-header-left">
+                    <h2 class="panel-heading mono" id="ordb-detail-title">release-v2.4.ordb</h2>
+                    <div class="proof-cmd-row">
+                      <span class="code-chip" id="ordb-detail-cmd" title="ord bundle verify release-v2.4.ordb --trusted-only --json">ord bundle verify release-v2.4.ordb --trusted-only --json</span>
+                      <button type="button" class="btn btn-sm receipt-copy-btn" id="ordb-copy-cmd-btn" aria-label="Copy bundle command">Copy</button>
+                    </div>
+                  </div>
+                  <span class="badge badge-ok badge-mono" id="ordb-detail-verdict">VERIFIED (EXIT 0)</span>
                 </div>
-                <div class="fault-chip-group" role="group" aria-label="Simulated verification faults">
-                  <button type="button" class="fault-chip" data-fault="digest" aria-pressed="false">Corrupt SHA-384 digest</button>
-                  <button type="button" class="fault-chip" data-fault="signer" aria-pressed="false">Untrusted signer</button>
-                  <button type="button" class="fault-chip" data-fault="scope" aria-pressed="false">Out-of-scope path</button>
-                  <button type="button" class="fault-chip" data-fault="parent" aria-pressed="false">Missing parent object</button>
-                </div>
-              </section>
-              <section class="card-section warrant-tester-bar" id="warrant-scope-tester" aria-label="Warrant Scope Path Tester">
-                <div class="warrant-tester-row">
-                  <label class="section-label" for="scope-path-input">WARRANT SCOPE TESTER</label>
-                  <input type="text" class="warrant-input" id="scope-path-input" placeholder="e.g. src/auth/token.rs" aria-describedby="scope-path-help">
-                  <button type="button" class="btn btn-sm" id="test-path-btn">Test Path</button>
-                </div>
-                <span class="sr-only" id="scope-path-help">Test file path against warrant scope</span>
-                <div class="warrant-result" id="scope-test-result"></div>
-              </section>
-              <!-- Verification Checklist -->
-              <div class="card-section">
-                <div class="card-header card-header-flush">
-                  <h3 class="section-label">VERIFICATION CHECKLIST</h3>
-                  <button type="button" class="btn btn-sm btn-primary" id="rerun-proof-verify-btn">Re-verify Offline</button>
-                </div>
-                <div id="proof-checks-list"></div>
-                <div class="save-feedback" id="proof-verify-feedback"></div>
+                <div class="kv-table" id="ordb-detail-meta"></div>
+                <section class="card-section" aria-label="Bundle Signer Roles">
+                  <h3 class="section-label">SIGNER ROLES</h3>
+                  <div class="ordb-signer-list" id="ordb-signers-list"></div>
+                </section>
+                <section class="card-section" aria-label="Bundle Trust Policy Flags">
+                  <h3 class="section-label">TRUST POLICY FLAGS</h3>
+                  <div class="ordb-flag-group" role="group" aria-label="Bundle trust policy flags">
+                    <button type="button" class="ordb-flag-btn is-active" id="ordb-flag-trusted-only" data-ordb-flag="trustedOnly" aria-pressed="true">--trusted-only</button>
+                    <button type="button" class="ordb-flag-btn" id="ordb-flag-local-trust-only" data-ordb-flag="localTrustOnly" aria-pressed="false">--local-trust-only</button>
+                    <button type="button" class="ordb-flag-btn" id="ordb-flag-allow-untrusted" data-ordb-flag="allowUntrusted" aria-pressed="false">--allow-untrusted</button>
+                  </div>
+                  <div class="ordb-policy-note" id="ordb-policy-note"></div>
+                </section>
+                <section class="card-section ordb-import-section" aria-label="Bundle Import and Ref Mapping">
+                  <h3 class="section-label">IMPORT &amp; REF MAPPING</h3>
+                  <div class="ordb-import-grid">
+                    <div class="ordb-field">
+                      <label class="ordb-field-label" for="ordb-prefix-input">Prefix (--prefix)</label>
+                      <input type="text" class="ordb-input" id="ordb-prefix-input" value="incoming/" placeholder="incoming/">
+                    </div>
+                    <div class="ordb-field">
+                      <label class="ordb-field-label" for="ordb-branch-input">Branch (--branch)</label>
+                      <input type="text" class="ordb-input" id="ordb-branch-input" value="" placeholder="(auto from refs)">
+                    </div>
+                  </div>
+                  <div class="ordb-field" id="ordb-revision-field">
+                    <label class="ordb-field-label" for="ordb-revision-select">Target tip (--revision, enabled when --branch targets a multi-tip bundle)</label>
+                    <select class="ordb-select" id="ordb-revision-select" disabled></select>
+                  </div>
+                  <div class="ordb-checkbox-row">
+                    <label class="ordb-checkbox-label"><input type="checkbox" id="ordb-import-no-tags"><span>--no-tags</span></label>
+                    <label class="ordb-checkbox-label"><input type="checkbox" id="ordb-import-force"><span>--force</span></label>
+                  </div>
+                  <div class="ordb-cmd-preview" id="ordb-import-cmd-preview">ord bundle import release-v2.4.ordb --prefix incoming/ --json</div>
+                  <div class="ordb-action-row">
+                    <button type="button" class="btn btn-sm btn-primary" id="ordb-simulate-import-btn">Simulate Import</button>
+                    <button type="button" class="btn btn-sm" id="ordb-reverify-btn">Re-verify Bundle</button>
+                  </div>
+                  <div class="save-feedback" id="ordb-action-feedback"></div>
+                </section>
               </div>
             </section>
 
-            <!-- Right Diagnostic JSON Projection (ord proof show --json) -->
-            <aside class="card" aria-label="Diagnostic Proof Projection">
-              <div class="card-header">
-                <h2 class="panel-heading">Diagnostic Projection</h2>
-                <span class="mono text-muted text-xs">ord proof show --json</span>
-              </div>
-              <div class="card-section">
-                <div class="diagnostic-banner" id="proof-diagnostic-banner">
-                  <span class="mono">diagnostic_only: true</span>
-                  <span>Unverified until <code class="mono">ord proof verify &lt;bundle&gt; --trust-anchors .ord/signers</code> runs</span>
+            <!-- Right Diagnostic JSON Projection (ord proof show --json / ord bundle list-refs --json) -->
+            <aside class="card" aria-label="Diagnostic Proof and Packaged Refs Projection">
+              <div class="proof-mode-pane" id="proof-ocp-right">
+                <div class="card-header">
+                  <h2 class="panel-heading">Diagnostic Projection</h2>
+                  <span class="mono text-muted text-xs">ord proof show --json</span>
                 </div>
-                <div class="json-viewer" id="proof-json-viewer" role="region" aria-label="Diagnostic JSON projection" tabindex="0"></div>
+                <div class="card-section">
+                  <div class="diagnostic-banner" id="proof-diagnostic-banner">
+                    <span class="mono">diagnostic_only: true</span>
+                    <span>Unverified until <code class="mono">ord proof verify &lt;bundle&gt; --trust-anchors .ord/signers</code> runs</span>
+                  </div>
+                  <div class="json-viewer" id="proof-json-viewer" role="region" aria-label="Diagnostic JSON projection" tabindex="0"></div>
+                </div>
+                <div class="card-footer">
+                  <span>pqvcs/change-proof/v1</span>
+                  <span class="mono">airgapped / offline</span>
+                </div>
               </div>
-              <div class="card-footer">
-                <span>pqvcs/change-proof/v1</span>
-                <span class="mono">airgapped / offline</span>
+              <div class="proof-mode-pane is-hidden" id="proof-ordb-right">
+                <div class="card-header">
+                  <div class="file-header-left">
+                    <h2 class="panel-heading">Packaged Refs &amp; JSON</h2>
+                    <span class="mono text-muted text-xs" id="ordb-right-cmd">ord bundle list-refs release-v2.4.ordb --json</span>
+                  </div>
+                  <div class="ordb-json-tabs" role="group" aria-label="Bundle JSON output mode">
+                    <button type="button" class="ordb-json-tab is-active" id="ordb-json-tab-list-refs" data-ordb-json="list-refs" aria-pressed="true">list-refs</button>
+                    <button type="button" class="ordb-json-tab" id="ordb-json-tab-verify" data-ordb-json="verify" aria-pressed="false">verify</button>
+                  </div>
+                </div>
+                <div class="ordb-refs-block">
+                  <h3 class="section-label">PACKAGED REFS</h3>
+                  <table class="ordb-refs-table" aria-label="Packaged bundle refs">
+                    <caption class="sr-only">Packaged bundle branches, tags, and tips</caption>
+                    <tbody id="ordb-refs-tbody"></tbody>
+                  </table>
+                </div>
+                <div class="card-section">
+                  <pre class="json-viewer" id="ordb-json-viewer" role="region" aria-label="Bundle JSON output" tabindex="0"></pre>
+                </div>
+                <div class="card-footer">
+                  <span id="ordb-footer-version">ordinality-bundle/v2</span>
+                  <span class="mono">airgapped / offline</span>
+                </div>
               </div>
             </aside>
           </div>
