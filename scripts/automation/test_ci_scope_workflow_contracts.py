@@ -196,7 +196,7 @@ class CiScopeWorkflowContractsTest(
             dry_run_body,
         )
 
-        # Live prune_target_caches job must remain push-to-main only, serialize on ref,
+        # Live prune_target_caches job must remain push-to-main only, isolate per run,
         # and guard against stale commits via --expected-head.
         live_prune_body = self._extract_check_workflow_job_body(
             workflow_text, "prune_target_caches"
@@ -205,7 +205,7 @@ class CiScopeWorkflowContractsTest(
             "if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
             live_prune_body,
         )
-        self.assertIn("group: prune-target-caches-${{ github.ref }}", live_prune_body)
+        self.assertIn("group: prune-target-caches-${{ github.run_id }}", live_prune_body)
         self.assertIn("cancel-in-progress: false", live_prune_body)
         self.assertIn("EXPECTED_HEAD: ${{ github.sha }}", live_prune_body)
         self.assertIn(

@@ -12,6 +12,13 @@ except ModuleNotFoundError:
     from harness_helpers import extract_indented_block, strip_yaml_scalar
 
 EXPECTED_PRUNE_CONCURRENCY_GROUP = "prune-target-caches-${{ github.ref }}"
+EXPECTED_PRUNE_ISOLATED_CONCURRENCY_GROUP = "prune-target-caches-${{ github.run_id }}"
+ISOLATED_PRUNE_WORKFLOWS = frozenset(
+    {
+        ".github/workflows/check.yml",
+        ".github/workflows/codeql.yml",
+    }
+)
 EXPECTED_PRUNE_CANCEL_IN_PROGRESS = "false"
 EXPECTED_PRUNE_HEAD_ENV = "${{ github.sha }}"
 EXPECTED_PRUNE_HEAD_FLAG = '--expected-head "$EXPECTED_HEAD"'
@@ -153,10 +160,15 @@ def validate_live_cache_pruner_jobs(rel_path: str, text: str) -> tuple[list[str]
                 continue
             job_has_live_pruner = True
             label = f"{rel_path}:{job_id}" + (f" ({step_name})" if step_name else "")
-            if group_val != EXPECTED_PRUNE_CONCURRENCY_GROUP:
+            expected_group = (
+                EXPECTED_PRUNE_ISOLATED_CONCURRENCY_GROUP
+                if rel_path in ISOLATED_PRUNE_WORKFLOWS
+                else EXPECTED_PRUNE_CONCURRENCY_GROUP
+            )
+            if group_val != expected_group:
                 violations.append(
                     f"{label}: live cache pruner must set concurrency.group to "
-                    f"{EXPECTED_PRUNE_CONCURRENCY_GROUP!r}, got {group_val!r}"
+                    f"{expected_group!r}, got {group_val!r}"
                 )
             if cancel_val != EXPECTED_PRUNE_CANCEL_IN_PROGRESS:
                 violations.append(

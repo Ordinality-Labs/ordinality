@@ -664,10 +664,11 @@ def check_revsets_help_paths(help_rs: Path, root: Path) -> list[str]:
 
 REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = (
     "doctor", "merge", "agent", "agent promote", "rebase", "next", "prev", "edit", "push", "apply",
-    "verify", "key import", "restore", "squash", "split", "who", "pr check", "pr create", "pr checkout", "diff", "log", "hosted unenroll", "hosted logout",
+    "verify", "key import", "restore", "squash", "split", "who", "pr check", "pr create", "pr checkout", "diff", "log", "hosted unenroll", "hosted logout", "proof create", "proof verify",
 )
 
 try:
+    from scripts.cli_docs_hosted_checks import check_agent_workflows_policy_precedence, check_command_section_standalone_flags, scope_subcommand_section
     from scripts.cli_docs_guide_checks import (
         check_agent_base_default, check_agent_exit_status_subcommands, check_agent_promote_drift_merge_docs,
         check_agent_readonly_lock_classification, check_agent_scope_violation_modes, check_agent_workflows_pref_keys,
@@ -677,6 +678,7 @@ try:
         check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity, check_ord_tui_cli_flags, extract_ord_tui_cli_flags, resolve_and_check_ord_tui_cli_flags,
     )
 except ModuleNotFoundError:
+    from cli_docs_hosted_checks import check_agent_workflows_policy_precedence, check_command_section_standalone_flags, scope_subcommand_section  # type: ignore[import-not-found,no-redef]
     from cli_docs_guide_checks import (  # type: ignore[import-not-found,no-redef]
         check_agent_base_default, check_agent_exit_status_subcommands, check_agent_promote_drift_merge_docs,
         check_agent_readonly_lock_classification, check_agent_scope_violation_modes, check_agent_workflows_pref_keys,
@@ -706,11 +708,7 @@ def check_reverse_primary_flags(
                 break
         if spec is None:
             continue
-        section_blob = "\n".join(cmd_sections[parts[0]])
-        if len(parts) > 1:
-            sub_m = re.search(rf"^-\s+`ord\s+{re.escape(cmd)}\b[^\n]*(?:\n(?:  |\t)[^\n]*)*", section_blob, re.MULTILINE)
-            if sub_m:
-                section_blob = sub_m.group(0)
+        section_blob = scope_subcommand_section(cmd, "\n".join(cmd_sections[parts[0]])) if len(parts) > 1 else "\n".join(cmd_sections[parts[0]])
         for flag in getattr(spec, "primary_longs", ()):
             if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", section_blob):
                 errors.append(f"Primary flag `{flag}` for `ord {cmd}` is missing from the `ord {cmd}` user guide documentation.")
@@ -736,11 +734,9 @@ def check_guide_detail_parity(root: Path, *, commands: Mapping[str, Any] | None 
         errors.extend(check_agent_workflows_shipped_flags(agent_workflows_md, commands))
         errors.extend(check_hosted_guide_subcommands_parity(root / "docs/guides/proofs-and-hosted.md", m2_readme, root / "crates/pqvcs-cli-hosted/src/hosted.rs", commands))
     errors.extend(check_agent_scope_violation_modes(agent_args_rs, agent_workflows_md))
-    errors.extend(check_agent_workflows_pref_keys(prefs_rs, root / "crates/pqvcs-cli-core/src/prefs/agent.rs", agent_workflows_md))
-    errors.extend(check_ord_mcp_guide_parity(root / "sidecars/ord-mcp/src/main.rs", root / "sidecars/ord-mcp/src/resources.rs", agent_workflows_md))
-    errors.extend(check_docs_editor_links_parity(root / "docs/index.md", root / "docs/README.md"))
-    errors.extend(check_context_min_max_bytes(inspect_cmds / "context.rs", m2_readme))
-    errors.extend(check_agent_base_default(agent_args_rs, m2_readme))
+    errors.extend(check_agent_workflows_pref_keys(prefs_rs, root / "crates/pqvcs-cli-core/src/prefs/agent.rs", agent_workflows_md) + check_agent_workflows_policy_precedence(root / "crates/pqvcs-cli-core/src/agent_policy.rs", root / "crates/pqvcs-cli-core/src/prefs/agent.rs", agent_workflows_md, commands=commands))
+    errors.extend(check_ord_mcp_guide_parity(root / "sidecars/ord-mcp/src/main.rs", root / "sidecars/ord-mcp/src/resources.rs", agent_workflows_md) + check_docs_editor_links_parity(root / "docs/index.md", root / "docs/README.md"))
+    errors.extend(check_context_min_max_bytes(inspect_cmds / "context.rs", m2_readme) + check_agent_base_default(agent_args_rs, m2_readme))
     errors.extend(check_agent_readonly_lock_classification(m2_readme, agent_dir / "close.rs", agent_dir / "review.rs"))
     errors.extend(check_hosted_diagnostics_docs_parity(inspect_cmds / "doctor/hosted.rs", inspect_cmds / "bugreport/hosted.rs", m2_readme, m3_readme) + check_agent_promote_drift_merge_docs(m2_readme, agent_workflows_md) + check_log_format_variants(inspect_cmds / "log/format.rs", m2_readme) + check_diff_exit_codes(inspect_cmds / "diff.rs", m2_readme))
     return errors
