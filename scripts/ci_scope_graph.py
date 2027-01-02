@@ -79,6 +79,7 @@ WINDOWS_PR_CORE_ROOTS = frozenset({
     "pqvcs-kernel", "pqvcs-kernel-store", "pqvcs-keystore", "pqvcs-sign-cli-schema", "pqvcs-sign",
     "pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli", "pqvcs-proof-verifier", "pqvcs-test-git-shim",
 })
+WINDOWS_STATIC_ROOTS = WINDOWS_PR_CORE_ROOTS | FIREWALL_PROVENANCE_CLIPPY_ROOTS
 MACOS_PR_CORE_ROOTS = frozenset({
     "pqvcs-path-guard", "pqvcs-kernel", "pqvcs-kernel-store", "pqvcs-keystore", "pqvcs-sign",
     "pqvcs-cli-core", "pqvcs-cli-bridge-api", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli",
@@ -344,10 +345,7 @@ def _load_workspace_graph_data(
             | VSCODE_EXTENSION_ROOTS
             | APPLIANCE_CONTAINER_ROOTS
             | SIGN_HTTPS_CLIPPY_ROOTS
-            | WINDOWS_PR_CORE_ROOTS
-            | MACOS_PR_CORE_ROOTS
-            | MACOS_CLIPPY_ROOTS
-            | CLI_SMOKE_ROOTS
+            | WINDOWS_PR_CORE_ROOTS | WINDOWS_STATIC_ROOTS | MACOS_PR_CORE_ROOTS | MACOS_CLIPPY_ROOTS | CLI_SMOKE_ROOTS
         )
     )
     missing_roots = sorted(required_roots - set(pkg_to_member_dir))
@@ -423,6 +421,7 @@ def _load_workspace_graph_data(
         "neovim_plugin": compute_closure(NEOVIM_PLUGIN_ROOTS, with_root_dev=False),
         "appliance_container": compute_closure(APPLIANCE_CONTAINER_ROOTS, with_root_dev=False),
         "windows_pr_core": compute_closure(WINDOWS_PR_CORE_ROOTS),
+        "windows_static": compute_closure(WINDOWS_STATIC_ROOTS),
         "macos_pr_core": compute_closure(MACOS_PR_CORE_ROOTS),
         "macos_clippy": compute_closure(MACOS_CLIPPY_ROOTS),
         "cli_smoke": compute_closure(CLI_SMOKE_ROOTS, with_root_dev=False),
@@ -549,7 +548,7 @@ def classify_appliance_container_for_graph(graph: WorkspaceGraph, paths: list[st
 
 
 def classify_cross_os_pr_lanes_for_graph(graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> dict[str, bool]:
-    return _classify_lanes_for_graph(graph, paths, ("windows_pr_core", "macos_pr_core", "macos_clippy", "cli_smoke"), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
+    return _classify_lanes_for_graph(graph, paths, ("windows_pr_core", "windows_static", "macos_pr_core", "macos_clippy", "cli_smoke"), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
 
 
 def resolve_lane_name(lane: str) -> str:
@@ -822,7 +821,7 @@ def main(argv: list[str] | None = None) -> int:
     visual_tool_lanes = classify_visual_tool_lanes_for_graph(graph, raw_paths, **kw)
     appliance_container = classify_appliance_container_for_graph(graph, raw_paths, **kw)
     cross_os_pr_lanes = classify_cross_os_pr_lanes_for_graph(graph, raw_paths, **kw)
-    for mapping, keys in ((lanes, ("fault", "no_default", "e5", "doctest")), (action_lanes, ("sign_action", "verify_proof_action", "verify_provenance_action")), (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension", "neovim_plugin")), (cross_os_pr_lanes, ("windows_pr_core", "macos_pr_core", "macos_clippy", "cli_smoke"))):
+    for mapping, keys in ((lanes, ("fault", "no_default", "e5", "doctest")), (action_lanes, ("sign_action", "verify_proof_action", "verify_provenance_action")), (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension", "neovim_plugin")), (cross_os_pr_lanes, ("windows_pr_core", "windows_static", "macos_pr_core", "macos_clippy", "cli_smoke"))):
         for key in keys: print(f"{key}={'true' if mapping[key] else 'false'}")
     print(f"appliance_container={'true' if appliance_container else 'false'}")
     static_clippy = compute_static_clippy_plan_for_graph(graph, raw_paths, **kw)
