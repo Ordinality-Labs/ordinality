@@ -201,6 +201,17 @@ def audit_status_and_honesty(site_dir: Path) -> list[str]:
         ("sidecars/ord-mcp/readme.md", "ord-mcp sidecar link"),
         ("ordinality.nvim", "ordinality.nvim capability mention"),
         ("editors/neovim/readme.md", "ordinality.nvim plugin link"),
+        ("actions/verify-proof/readme.md", "actions/verify-proof Action link"),
+        ("actions/verify-provenance/readme.md", "actions/verify-provenance Action link"),
+        ("examples/parallel-agents-demo/readme.md", "parallel-agents-demo link"),
+        ("tree/main/examples/ci", "examples/ci starter workflows link"),
+        ('data-caveat-id="agent-sandbox"', "agent OS sandboxing caveat entry"),
+        ("userns", "Linux userns sandbox prerequisite"),
+        ("bwrap", "Linux bwrap sandbox prerequisite"),
+        ("seatbelt", "macOS Seatbelt sandbox backend"),
+        ("appcontainer", "Windows AppContainer sandbox backend"),
+        ("--sandbox off", "explicit --sandbox off opt-out flag"),
+        ("--network", "agent --network control flag"),
     )
     for needle, label in required_status_markers:
         if needle not in status_text:
@@ -294,6 +305,12 @@ def audit_install_parity(site_dir: Path) -> list[str]:
         ("aws-lc-sys", "aws-lc-sys native prerequisite mention"),
         ("cmake", "cmake build prerequisite"),
         ("c compiler", "C compiler build prerequisite"),
+        ("userns", "Linux userns sandbox backend mention"),
+        ("bwrap", "Linux bwrap sandbox backend mention"),
+        ("seatbelt", "macOS Seatbelt sandbox backend mention"),
+        ("appcontainer", "Windows AppContainer sandbox backend mention"),
+        ("--sandbox", "agent --sandbox flag mention"),
+        ("--network", "agent --network flag mention"),
     )
     for needle, label in required_try_markers:
         if needle not in try_lower:
@@ -471,6 +488,15 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
         (f"{REPO_URL}/blob/main/sidecars/ord-mcp/README.md", "ord-mcp sidecar"),
         (f"{REPO_URL}/blob/main/editors/vscode/README.md", "ordinality-vscode extension"),
         (f"{REPO_URL}/blob/main/editors/neovim/README.md", "ordinality.nvim plugin"),
+        (f"{REPO_URL}/blob/main/actions/sign/README.md", "actions/sign GitHub Action"),
+        (f"{REPO_URL}/blob/main/actions/verify-proof/README.md", "actions/verify-proof GitHub Action"),
+        (f"{REPO_URL}/blob/main/actions/verify-provenance/README.md", "actions/verify-provenance GitHub Action"),
+        (f"{REPO_URL}/blob/main/examples/parallel-agents-demo/README.md", "parallel-agents-demo example"),
+        (f"{REPO_URL}/tree/main/examples/ci", "examples/ci starter workflows"),
+        (f"{REPO_URL}/blob/main/deploy/appliance/README.md", "self-hosted appliance guide"),
+        (f"{REPO_URL}/blob/main/deploy/helm/ordinality-appliance/README.md", "Kubernetes Helm chart guide"),
+        (f"{REPO_URL}/blob/main/LICENSE-COMMERCIAL", "commercial license terms"),
+        (f"{REPO_URL}/blob/main/SUPPORT.md", "support and contact paths"),
         (WALKTHROUGH_URL, "built-in browser walkthrough"),
     )
     for expected, label in required_hrefs:
@@ -504,6 +530,83 @@ def audit_pricing_parity(site_dir: Path) -> list[str]:
     ):
         if placeholder not in pricing_text:
             errors.append(f"site/pricing.html: missing {label} ({placeholder!r})")
+
+    required_enterprise_hrefs = (
+        (f"{REPO_URL}/blob/main/deploy/appliance/README.md", "self-hosted appliance guide"),
+        (f"{REPO_URL}/blob/main/deploy/helm/ordinality-appliance/README.md", "Kubernetes Helm chart guide"),
+        (f"{REPO_URL}/blob/main/LICENSE-COMMERCIAL", "commercial license terms"),
+        (f"{REPO_URL}/blob/main/SUPPORT.md", "support and contact paths"),
+    )
+    for page_name in ("pricing.html", "portal.html"):
+        page_path = site_dir / page_name
+        if not page_path.is_file():
+            errors.append(f"missing site/{page_name}")
+            continue
+        expanded = _expand_templates(page_path.read_text(encoding="utf-8"))
+        hrefs = set(re.findall(r'href="([^"]+)"', expanded))
+        for expected, label in required_enterprise_hrefs:
+            if expected not in hrefs:
+                errors.append(f"site/{page_name}: missing {label} link ({expected})")
+    return errors
+
+
+def audit_sandbox_and_metadata_parity(site_dir: Path) -> list[str]:
+    """Verify build.mjs route metadata / llms.txt entries and site-pages.js OS sandboxing summaries."""
+    errors: list[str] = []
+    build_path = site_dir / "build.mjs"
+    pages_js_path = site_dir / "site-pages.js"
+    if not build_path.is_file():
+        return ["missing site/build.mjs"]
+    if not pages_js_path.is_file():
+        return ["missing site/site-pages.js"]
+
+    build_text = build_path.read_text(encoding="utf-8")
+    for route in ("/docs/", "/status/"):
+        route_match = re.search(
+            rf"\['{re.escape(route)}',\s*'[^']+',\s*\"[^\"]+\",\s*\"([^\"]+)\"",
+            build_text,
+        )
+        if not route_match:
+            errors.append(f"site/build.mjs: could not find page metadata description for {route}")
+            continue
+        desc_lower = route_match.group(1).lower()
+        for keyword in ("ord-mcp", "editors/neovim", "ci verification actions"):
+            if keyword not in desc_lower:
+                errors.append(
+                    f"site/build.mjs: {route} meta description missing {keyword!r}"
+                )
+
+    for surface_path, label in (
+        ("actions/verify-proof/README.md", "actions/verify-proof llms.txt entry"),
+        ("actions/verify-provenance/README.md", "actions/verify-provenance llms.txt entry"),
+        ("examples/parallel-agents-demo/README.md", "parallel-agents-demo llms.txt entry"),
+        ("tree/main/examples/ci", "examples/ci llms.txt entry"),
+        ("deploy/appliance/README.md", "self-hosted appliance llms.txt entry"),
+        ("deploy/helm/ordinality-appliance/README.md", "Kubernetes Helm chart llms.txt entry"),
+        ("LICENSE-COMMERCIAL", "LICENSE-COMMERCIAL llms.txt entry"),
+        ("SUPPORT.md", "SUPPORT.md llms.txt entry"),
+    ):
+        if surface_path not in build_text:
+            errors.append(f"site/build.mjs: missing {label} ({surface_path!r})")
+
+    pages_js_text = pages_js_path.read_text(encoding="utf-8")
+    pages_js_lower = pages_js_text.lower()
+    for platform in ("macos", "linux", "windows"):
+        plat_match = re.search(rf"\b{platform}\s*:\s*\[([^\]]+)\]", pages_js_text)
+        if not plat_match or "agent-sandbox" not in plat_match.group(1):
+            errors.append(
+                f"site/site-pages.js: platformCaveats.{platform} must highlight 'agent-sandbox'"
+            )
+    for needle, label in (
+        ("seatbelt", "macOS Seatbelt readiness summary"),
+        ("userns", "Linux userns readiness summary"),
+        ("bwrap", "Linux bwrap readiness summary"),
+        ("appcontainer", "Windows AppContainer readiness summary"),
+        ("--sandbox off", "explicit --sandbox off opt-out in readiness summaries"),
+    ):
+        if needle not in pages_js_lower:
+            errors.append(f"site/site-pages.js: missing {label} ({needle!r})")
+
     return errors
 
 
@@ -515,6 +618,13 @@ def audit_portal_appliance_cli(site_dir: Path, repo_root: Path = REPO_ROOT) -> l
     from scripts.doc_honesty_appliance_cli import check_html_appliance_commands
 
     return check_html_appliance_commands(portal_path, "site/portal.html", repo_root)
+
+
+def audit_commercial_billing_parity(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify commercial docs match the billing mode configured in .github/workflows/site-deploy.yml."""
+    from scripts.doc_honesty_billing import check_commercial_billing_doc_parity
+
+    return check_commercial_billing_doc_parity(repo_root)
 
 
 def run_audit(
@@ -541,11 +651,13 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "workbench_handoff_links": audit_workbench_handoff_links(site_dir, repo_root),
         "pricing_parity": audit_pricing_parity(site_dir),
+        "sandbox_and_metadata_parity": audit_sandbox_and_metadata_parity(site_dir),
         "mobile_css": audit_mobile_css(site_dir),
         "css_layer_order": audit_css_layer_order(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
         "try_fixtures": audit_try_fixtures(site_dir),
         "appliance_cli_parity": audit_portal_appliance_cli(site_dir, repo_root),
+        "commercial_billing_parity": audit_commercial_billing_parity(repo_root),
     }
     if not skip_build:
         checks["cli_contract"] = audit_cli_contract(site_dir, repo_root)

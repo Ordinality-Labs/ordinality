@@ -33,7 +33,7 @@ import tempfile
 import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 try:
@@ -59,6 +59,9 @@ load_marker = _units.load_marker
 _validate_cli_args = _units.validate_cli_args
 _write_duration_refresh_github_output = _units.write_duration_refresh_github_output
 _write_restore_mtimes_github_output = _units.write_restore_mtimes_github_output
+_has_rebuilt_target_artifact = _units.has_rebuilt_target_artifact
+_write_should_save_github_output = _units.write_should_save_github_output
+_scandir_sorted = _units.scandir_sorted
 
 SOURCE_MTIMES_MANIFEST = ".ci-source-mtimes.json"
 SOURCE_MTIMES_VERSION = 1
@@ -95,6 +98,7 @@ class PruneStats:
     dirs_removed: int = 0
     bytes_freed: int = 0
     units_retained: int = 0
+    candidate_empty_dirs: set[Path] = field(default_factory=set)
 
 
 def probe_atime_support(directory: Path) -> bool:
@@ -181,11 +185,18 @@ def prepare(
     return 0
 
 
-def remove_file(path: Path, stats: PruneStats, *, dry_run: bool = False) -> None:
+def remove_file(
+    path: Path,
+    stats: PruneStats,
+    *,
+    dry_run: bool = False,
+    stat_result: os.stat_result | None = None,
+) -> None:
     try:
-        size = 0 if path.is_symlink() else path.stat().st_size
+        size = 0 if path.is_symlink() else (stat_result.st_size if stat_result is not None else path.stat().st_size)
         if not dry_run:
             path.unlink()
+            stats.candidate_empty_dirs.add(path.parent)
         stats.files_removed += 1
         stats.bytes_freed += size
     except OSError:
@@ -217,42 +228,22 @@ def remove_tree(path: Path, stats: PruneStats, *, dry_run: bool = False) -> None
                 stats.files_removed += 1
                 stats.bytes_freed += size
             except OSError:
-                # Best-effort fallback if a handle is briefly busy on Windows.
                 continue
         try:
             if not dry_run:
                 os.rmdir(current)
             stats.dirs_removed += 1
         except OSError:
-            # Best-effort fallback if a handle is briefly busy on Windows.
             pass
 
     _remove_dir(path)
+    if not dry_run:
+        stats.candidate_empty_dirs.add(path.parent)
 
 
 def discover_profile_dirs(target_dir: Path) -> list[Path]:
     """Find `<target>/<profile>` and `<target>/<triple>/<profile>` directories."""
-    profile_dirs: list[Path] = []
-    markers = ("build", ".fingerprint", "deps", "incremental")
-
-    def is_profile_dir(candidate: Path) -> bool:
-        return any((candidate / m).is_dir() for m in markers)
-
-    if not target_dir.is_dir():
-        return profile_dirs
-
-    for child in sorted(target_dir.iterdir()):
-        if not child.is_dir() or child.is_symlink():
-            continue
-        if child.name in NON_REUSABLE_TOP_DIRS:
-            continue
-        if is_profile_dir(child):
-            profile_dirs.append(child)
-        else:
-            for grandchild in sorted(child.iterdir()):
-                if grandchild.is_dir() and not grandchild.is_symlink() and is_profile_dir(grandchild):
-                    profile_dirs.append(grandchild)
-    return profile_dirs
+    return _units.discover_profile_dirs(target_dir, NON_REUSABLE_TOP_DIRS)
 
 
 def prune_modern_build_units(
@@ -276,24 +267,30 @@ def prune_modern_build_units(
         for pkg_name, fp_name in active_unhashed_targets:
             targets_by_pkg.setdefault(pkg_name, set()).add(fp_name)
 
-    for pkg_dir in sorted(build_dir.iterdir()):
-        if not pkg_dir.is_dir() or pkg_dir.is_symlink():
+    for pkg_entry in _scandir_sorted(build_dir):
+        try:
+            if not pkg_entry.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
             continue
         # Classic layout uses `<pkg>-<16hex>` directly under `build/`; skip here.
-        if CLASSIC_HASH_SUFFIX_RE.search(pkg_dir.name):
+        if CLASSIC_HASH_SUFFIX_RE.search(pkg_entry.name):
             continue
-
+        pkg_dir = Path(pkg_entry.path)
         unit_entries: list[tuple[Path, str]] = []
-        for unit_dir in sorted(pkg_dir.iterdir()):
-            if not unit_dir.is_dir() or unit_dir.is_symlink():
+        for unit_entry in _scandir_sorted(pkg_dir):
+            try:
+                if not unit_entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
                 continue
-            unit_hash = unit_dir.name.lower()
+            unit_hash = unit_entry.name.lower()
             if not HEX_HASH_RE.match(unit_hash):
                 continue
-            unit_entries.append((unit_dir, unit_hash))
+            unit_entries.append((Path(unit_entry.path), unit_hash))
 
         retained_unhashed: set[Path] = set()
-        pkg_targets = targets_by_pkg.get(pkg_dir.name)
+        pkg_targets = targets_by_pkg.get(pkg_entry.name)
         if use_cargo_units and pkg_targets:
             matches_by_target: dict[tuple[str, str], list[tuple[Path, float]]] = {}
             for unit_dir, _unit_hash in unit_entries:
@@ -303,23 +300,14 @@ def prune_modern_build_units(
                     continue
                 max_mtime = unit_timestamps(unit_dir)[0]
                 for fp_name in matched_fps:
-                    matches_by_target.setdefault((pkg_dir.name, fp_name), []).append(
-                        (unit_dir, max_mtime)
-                    )
-            retained_unhashed = _select_retained_unhashed_units(
-                matches_by_target,
-                mtime_cutoff=mtime_cutoff,
-            )
+                    matches_by_target.setdefault((pkg_entry.name, fp_name), []).append((unit_dir, max_mtime))
+            retained_unhashed = _select_retained_unhashed_units(matches_by_target, mtime_cutoff=mtime_cutoff)
 
         for unit_dir, unit_hash in unit_entries:
             if unit_dir in retained_unhashed or _is_dir_unit_retained(
-                unit_dir,
-                unit_hash,
-                active_unit_hashes=active_unit_hashes,
-                use_cargo_units=use_cargo_units,
-                use_atime=use_atime,
-                build_start=build_start,
-                mtime_cutoff=mtime_cutoff,
+                unit_dir, unit_hash, active_unit_hashes=active_unit_hashes,
+                use_cargo_units=use_cargo_units, use_atime=use_atime,
+                build_start=build_start, mtime_cutoff=mtime_cutoff,
             ):
                 stats.units_retained += 1
             else:
@@ -354,55 +342,50 @@ def prune_classic_units(
 
     if fp_dir.is_dir():
         fp_entries: list[tuple[Path, str, str]] = []
-        for entry in sorted(fp_dir.iterdir()):
-            if not entry.is_dir() or entry.is_symlink():
+        for entry in _scandir_sorted(fp_dir):
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
                 continue
             match = CLASSIC_HASH_SUFFIX_RE.search(entry.name.lower())
             if not match:
                 continue
-            pkg_name = entry.name[: match.start()]
-            unit_hash = match.group(1)
-            fp_entries.append((entry, pkg_name, unit_hash))
+            fp_entries.append((Path(entry.path), entry.name[: match.start()], match.group(1)))
 
         retained_unhashed: set[Path] = set()
         if use_cargo_units and targets_by_pkg:
             matches_by_target: dict[tuple[str, str], list[tuple[Path, float]]] = {}
-            for entry, pkg_name, _unit_hash in fp_entries:
+            for entry_path, pkg_name, _unit_hash in fp_entries:
                 pkg_targets = targets_by_pkg.get(pkg_name)
                 if not pkg_targets:
                     continue
-                matched_fps = [fp for fp in pkg_targets if (entry / fp).is_file()]
+                matched_fps = [fp for fp in pkg_targets if (entry_path / fp).is_file()]
                 if not matched_fps:
                     continue
-                max_mtime = unit_timestamps(entry)[0]
+                max_mtime = unit_timestamps(entry_path)[0]
                 for fp_name in matched_fps:
-                    matches_by_target.setdefault((pkg_name, fp_name), []).append(
-                        (entry, max_mtime)
-                    )
-            retained_unhashed = _select_retained_unhashed_units(
-                matches_by_target,
-                mtime_cutoff=mtime_cutoff,
-            )
+                    matches_by_target.setdefault((pkg_name, fp_name), []).append((entry_path, max_mtime))
+            retained_unhashed = _select_retained_unhashed_units(matches_by_target, mtime_cutoff=mtime_cutoff)
 
-        for entry, _pkg_name, unit_hash in fp_entries:
-            if entry in retained_unhashed or _is_dir_unit_retained(
-                entry,
-                unit_hash,
-                active_unit_hashes=active_unit_hashes,
-                use_cargo_units=use_cargo_units,
-                use_atime=use_atime,
-                build_start=build_start,
-                mtime_cutoff=mtime_cutoff,
+        for entry_path, _pkg_name, unit_hash in fp_entries:
+            if entry_path in retained_unhashed or _is_dir_unit_retained(
+                entry_path, unit_hash, active_unit_hashes=active_unit_hashes,
+                use_cargo_units=use_cargo_units, use_atime=use_atime,
+                build_start=build_start, mtime_cutoff=mtime_cutoff,
             ):
                 active_hashes.add(unit_hash)
                 stats.units_retained += 1
             else:
                 stale_hashes.add(unit_hash)
-                remove_tree(entry, stats, dry_run=dry_run)
+                remove_tree(entry_path, stats, dry_run=dry_run)
 
     if build_dir.is_dir():
-        for entry in sorted(build_dir.iterdir()):
-            if not entry.is_dir() or entry.is_symlink():
+        for entry in _scandir_sorted(build_dir):
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
                 continue
             match = CLASSIC_HASH_SUFFIX_RE.search(entry.name.lower())
             if not match:
@@ -410,33 +393,45 @@ def prune_classic_units(
             unit_hash = match.group(1)
             if unit_hash in active_hashes:
                 continue
+            entry_path = Path(entry.path)
             if not use_cargo_units and unit_hash in stale_hashes:
-                remove_tree(entry, stats, dry_run=dry_run)
+                remove_tree(entry_path, stats, dry_run=dry_run)
                 continue
             if _is_dir_unit_retained(
-                entry,
-                unit_hash,
-                active_unit_hashes=active_unit_hashes,
-                use_cargo_units=use_cargo_units,
-                use_atime=use_atime,
-                build_start=build_start,
-                mtime_cutoff=mtime_cutoff,
+                entry_path, unit_hash, active_unit_hashes=active_unit_hashes,
+                use_cargo_units=use_cargo_units, use_atime=use_atime,
+                build_start=build_start, mtime_cutoff=mtime_cutoff,
             ):
                 active_hashes.add(unit_hash)
                 stats.units_retained += 1
             else:
-                remove_tree(entry, stats, dry_run=dry_run)
+                remove_tree(entry_path, stats, dry_run=dry_run)
 
     if deps_dir.is_dir():
-        for entry in sorted(deps_dir.iterdir()):
-            if entry.is_symlink():
+        def _remove_deps_entry(dep_entry: os.DirEntry[str], dep_is_dir: bool) -> None:
+            dep_path = Path(dep_entry.path)
+            if dep_is_dir:
+                remove_tree(dep_path, stats, dry_run=dry_run)
+                return
+            try:
+                st = dep_entry.stat(follow_symlinks=False)
+            except OSError:
+                st = None
+            remove_file(dep_path, stats, dry_run=dry_run, stat_result=st)
+
+        for entry in _scandir_sorted(deps_dir):
+            try:
+                if entry.is_symlink():
+                    continue
+                is_dir = entry.is_dir(follow_symlinks=False)
+                if (is_dir and not entry.name.lower().endswith(".dsym")) or (
+                    not is_dir and not entry.is_file(follow_symlinks=False)
+                ):
+                    continue
+            except OSError:
                 continue
-            is_dir = entry.is_dir()
-            if (is_dir and not entry.name.lower().endswith(".dsym")) or (not is_dir and not entry.is_file()):
-                continue
-            remove_fn = remove_tree if is_dir else remove_file
             if strip_test_artifacts and _is_strippable_deps_artifact(entry, is_dir=is_dir):
-                remove_fn(entry, stats, dry_run=dry_run)
+                _remove_deps_entry(entry, is_dir)
                 continue
             match = CLASSIC_HASH_SUFFIX_RE.search(entry.name.lower())
             if not match:
@@ -445,43 +440,41 @@ def prune_classic_units(
             if unit_hash in active_hashes:
                 continue
             if not use_cargo_units and unit_hash in stale_hashes:
-                remove_fn(entry, stats, dry_run=dry_run)
+                _remove_deps_entry(entry, is_dir)
                 continue
-            retained = (_is_dir_unit_retained if is_dir else _is_file_unit_retained)(
-                entry,
-                unit_hash,
-                active_unit_hashes=active_unit_hashes,
-                use_cargo_units=use_cargo_units,
-                use_atime=use_atime,
-                build_start=build_start,
-                mtime_cutoff=mtime_cutoff,
-            )
+            if is_dir:
+                retained = _is_dir_unit_retained(
+                    Path(entry.path), unit_hash, active_unit_hashes=active_unit_hashes,
+                    use_cargo_units=use_cargo_units, use_atime=use_atime,
+                    build_start=build_start, mtime_cutoff=mtime_cutoff,
+                )
+            else:
+                retained = _is_file_unit_retained(
+                    entry, unit_hash, active_unit_hashes=active_unit_hashes,
+                    use_cargo_units=use_cargo_units, use_atime=use_atime,
+                    build_start=build_start, mtime_cutoff=mtime_cutoff,
+                )
             if retained:
                 if use_cargo_units:
                     active_hashes.add(unit_hash)
                     stats.units_retained += 1
             else:
-                remove_fn(entry, stats, dry_run=dry_run)
+                _remove_deps_entry(entry, is_dir)
 
 
-def remove_empty_dirs(target_dir: Path, stats: PruneStats) -> None:
-    """Remove empty subdirectories beneath `target_dir` without removing `target_dir`."""
-    for root, dirs, files in os.walk(target_dir, topdown=False):
-        current = Path(root)
-        if current == target_dir:
-            continue
-        if dirs or files:
-            # Re-check because children may have been removed in earlier iterations.
-            try:
-                if any(current.iterdir()):
-                    continue
-            except OSError:
-                continue
-        try:
-            current.rmdir()
-            stats.dirs_removed += 1
-        except OSError:
-            pass
+def remove_empty_dirs(
+    target_dir: Path,
+    stats: PruneStats,
+    *,
+    profile_dirs: Sequence[Path] | None = None,
+) -> None:
+    """Remove empty candidate directories and direct empty subdirs beneath `target_dir`."""
+    _units.remove_empty_dirs(
+        target_dir,
+        stats,
+        profile_dirs=profile_dirs,
+        non_reusable_top_dirs=NON_REUSABLE_TOP_DIRS,
+    )
 
 
 def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
@@ -767,21 +760,10 @@ def restore_source_mtimes(
             print(f"prune-target-cache: warning: failed to restore mtime for {rel_str}: {err_msg}", file=sys.stderr)
 
     elapsed = time.monotonic() - start
-    details = [
-        f"{count} {label}"
-        for count, label in (
-            (counts["mismatched"], "hash-mismatch"),
-            (uncached, "uncached"),
-            (counts["skipped"], "skipped"),
-            (counts["error"], "errors"),
-        )
-        if count
-    ]
+    labels = ((counts["mismatched"], "hash-mismatch"), (uncached, "uncached"), (counts["skipped"], "skipped"), (counts["error"], "errors"))
+    details = [f"{count} {label}" for count, label in labels if count]
     suffix = f" ({', '.join(details)})" if details else ""
-    print(
-        f"prune-target-cache: restored mtimes for {counts['restored']}/{total_tracked} tracked files "
-        f"in {elapsed:.2f}s{suffix}"
-    )
+    print(f"prune-target-cache: restored mtimes for {counts['restored']}/{total_tracked} tracked files in {elapsed:.2f}s{suffix}")
     _emit_output(counts["mismatched"], uncached)
     return 0
 
@@ -794,6 +776,10 @@ def prune(
     active_units_paths: list[Path] | None = None,
     strip_test_artifacts: bool = False,
     dry_run: bool = False,
+    *,
+    input_pathspecs: Sequence[str] | None = CARGO_INPUT_PATHSPECS,
+    github_output: Path | None = None,
+    require_rebuilt_to_save: bool = False,
 ) -> int:
     start = time.monotonic()
     loaded_units: ActiveCargoUnits | None = None
@@ -804,25 +790,18 @@ def prune(
         else:
             joined = ", ".join(str(p) for p in active_units_paths)
             if dry_run and not loaded.only_empty_inputs:
-                print(
-                    f"prune-target-cache: error: no active Cargo units loaded from {joined} "
-                    "in --dry-run mode.",
-                    file=sys.stderr,
-                )
+                print(f"prune-target-cache: error: no active Cargo units loaded from {joined} in --dry-run mode.", file=sys.stderr)
                 return 1
-            print(
-                f"prune-target-cache: warning: no active Cargo units loaded from {joined}; "
-                "falling back to atime/mtime pruning.",
-                file=sys.stderr,
-            )
+            print(f"prune-target-cache: warning: no active Cargo units loaded from {joined}; falling back to atime/mtime pruning.", file=sys.stderr)
 
+    build_start, atime_supported = load_marker(marker_path)
     if not target_dir.is_dir():
         print(f"prune-target-cache: {target_dir} does not exist; nothing to prune.")
+        should_save = True if (not require_rebuilt_to_save or build_start is None) else False
+        _write_should_save_github_output(github_output, should_save=should_save, emit_to_env=require_rebuilt_to_save)
         return 0
 
     stats = PruneStats()
-    build_start, atime_supported = load_marker(marker_path)
-
     active_unit_hashes = loaded_units.hashes if loaded_units is not None else None
     active_unhashed_targets = loaded_units.unhashed_targets if loaded_units is not None else None
     use_cargo_units = loaded_units is not None
@@ -836,7 +815,8 @@ def prune(
             remove_tree(candidate, stats, dry_run=dry_run)
 
     # 2. Prune each profile directory (e.g., target/debug, target/<triple>/debug).
-    for profile_dir in discover_profile_dirs(target_dir):
+    profile_dirs = discover_profile_dirs(target_dir)
+    for profile_dir in profile_dirs:
         inc_dir = profile_dir / "incremental"
         if inc_dir.exists() or inc_dir.is_symlink():
             remove_tree(inc_dir, stats, dry_run=dry_run)
@@ -861,15 +841,19 @@ def prune(
 
     # 3. Clean up empty directories left behind.
     if not dry_run:
-        remove_empty_dirs(target_dir, stats)
+        remove_empty_dirs(target_dir, stats, profile_dirs=profile_dirs)
+
+    should_save = True
+    if require_rebuilt_to_save and build_start is not None:
+        should_save = _has_rebuilt_target_artifact(profile_dirs, build_start)
+        if not should_save:
+            print("prune-target-cache: no target artifacts rebuilt since build_start; should_save=false.")
+    _write_should_save_github_output(github_output, should_save=should_save, emit_to_env=require_rebuilt_to_save)
 
     elapsed = time.monotonic() - start
     if use_cargo_units:
         active_count = len(active_unit_hashes or ()) + len(active_unhashed_targets or ())
-        mode_detail = (
-            f"mode=cargo-units, active_units={active_count}, "
-            f"retained_units={stats.units_retained}"
-        )
+        mode_detail = f"mode=cargo-units, active_units={active_count}, retained_units={stats.units_retained}"
     elif use_atime:
         mode_detail = "mode=atime"
     else:
@@ -877,17 +861,13 @@ def prune(
     freed_mib = stats.bytes_freed / (1024 * 1024)
     action = "[dry-run] would remove" if dry_run else "removed"
     freed_verb = "would be freed" if dry_run else "freed"
-    print(
-        f"prune-target-cache: {action} {stats.files_removed} files and "
-        f"{stats.dirs_removed} dirs ({freed_mib:.2f} MiB {freed_verb}, {mode_detail}) "
-        f"in {elapsed:.2f}s"
-    )
+    print(f"prune-target-cache: {action} {stats.files_removed} files and {stats.dirs_removed} dirs ({freed_mib:.2f} MiB {freed_verb}, {mode_detail}) in {elapsed:.2f}s")
     if dry_run:
         return 0
 
     # 4. Write/preserve the content-hash source mtimes manifest inside target/.
     repo_dir = repo if repo is not None else target_dir.resolve().parent
-    write_source_mtimes_manifest(target_dir, repo_dir)
+    write_source_mtimes_manifest(target_dir, repo_dir, pathspecs=input_pathspecs)
     return 0
 
 
@@ -899,7 +879,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--refresh-threshold", type=int, default=None, help="Drift count (mismatched + uncached) threshold to set needs_refresh=true during --restore-mtimes.")
     parser.add_argument("--check-duration", action="store_true", help="Evaluate elapsed wall-clock seconds since --marker build_start against --min-duration-seconds and emit duration_refresh.")
     parser.add_argument("--min-duration-seconds", type=float, default=None, help="Minimum elapsed seconds threshold to set duration_refresh=true during --check-duration.")
-    parser.add_argument("--github-output", type=Path, default=None, help="Optional GitHub Actions output file path for --restore-mtimes or --check-duration metrics (defaults to GITHUB_OUTPUT when threshold is set).")
+    parser.add_argument("--github-output", type=Path, default=None, help="Optional GitHub Actions output file path for prune, --restore-mtimes, or --check-duration metrics.")
+    parser.add_argument("--require-rebuilt-to-save", action="store_true", help="Emit should_save=false when no surviving file in deps, build, or .fingerprint has st_mtime >= build_start.")
+    parser.add_argument("--input-pathspec", action="append", default=None, help="Git pathspec to include in source mtime tracking (repeatable; defaults to CARGO_INPUT_PATHSPECS).")
     parser.add_argument("--prepare", action="store_true", help="Prepare atime tracking before the build and write the marker file.")
     parser.add_argument("--skip-atime-rewind", action="store_true", help="Skip probing atime and rewinding target/ files during --prepare (for callers that prune with --active-units).")
     parser.add_argument("--marker", type=Path, default=None, help="Path to the JSON build-start marker file.")
@@ -910,23 +892,18 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     _validate_cli_args(parser, args)
+    input_pathspecs: Sequence[str] = tuple(args.input_pathspec) if args.input_pathspec else CARGO_INPUT_PATHSPECS
 
     if args.check_duration:
-        return check_duration_refresh(
-            args.marker,
-            args.min_duration_seconds,
-            github_output=args.github_output,
-        )
+        return check_duration_refresh(args.marker, args.min_duration_seconds, github_output=args.github_output)
 
     if args.restore_mtimes or args.prepare:
         rc = 0
         if args.restore_mtimes:
             repo_dir = args.repo if args.repo is not None else args.target.resolve().parent
             rc = restore_source_mtimes(
-                args.target,
-                repo_dir,
-                refresh_threshold=args.refresh_threshold,
-                github_output=args.github_output,
+                args.target, repo_dir, pathspecs=input_pathspecs,
+                refresh_threshold=args.refresh_threshold, github_output=args.github_output,
             )
         if rc == 0 and args.prepare:
             rc = prepare(args.target, args.marker, skip_atime_rewind=args.skip_atime_rewind)
@@ -936,6 +913,8 @@ def main(argv: list[str]) -> int:
         args.target, args.marker, args.max_age_days, repo=args.repo,
         active_units_paths=args.active_units or None,
         strip_test_artifacts=args.strip_test_artifacts, dry_run=args.dry_run,
+        input_pathspecs=input_pathspecs, github_output=args.github_output,
+        require_rebuilt_to_save=args.require_rebuilt_to_save,
     )
 
 
