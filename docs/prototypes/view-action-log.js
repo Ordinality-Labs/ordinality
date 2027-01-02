@@ -356,26 +356,88 @@
       if (diffStats && activeFile) diffStats.textContent = activeFile.stats;
       if (diffLines && activeFile) {
         diffLines.setAttribute('aria-label', 'File diff code for ' + activeFile.path);
-        diffLines.innerHTML = '';
-        (state.actionLogChangedOnly ? activeFile.lines.filter(function (l) { return l.kind !== 'ctx'; }) : activeFile.lines).forEach(function (line) {
-          var row = document.createElement('div');
-          row.className = 'diff-line diff-line-' + line.kind;
-
-          var oldSpan = document.createElement('span');
-          oldSpan.className = 'diff-ln';
-          oldSpan.textContent = line.oldNo;
-
-          var newSpan = document.createElement('span');
-          newSpan.className = 'diff-ln';
-          newSpan.textContent = line.newNo;
-
-          var codeSpan = document.createElement('span');
-          codeSpan.className = 'diff-code';
-          codeSpan.textContent = line.code;
-
-          row.append(oldSpan, newSpan, codeSpan);
-          diffLines.appendChild(row);
-        });
+        var visibleLines = state.actionLogChangedOnly
+          ? activeFile.lines.filter(function (l) { return l.kind !== 'ctx'; })
+          : activeFile.lines;
+        if (window.OrdInteractiveDiffSurface && typeof window.OrdInteractiveDiffSurface.render === 'function') {
+          if (!state.actionLogHunkSelection) {
+            state.actionLogHunkSelection = {};
+          }
+          var firstOld = visibleLines.find(function (l) { return l.oldNo; });
+          var firstNew = visibleLines.find(function (l) { return l.newNo; });
+          var rangeHeader =
+            '@@ -' + (firstOld ? firstOld.oldNo : '1') + ',' + visibleLines.length +
+            ' +' + (firstNew ? firstNew.newNo : '1') + ',' + visibleLines.length +
+            ' @@ ' + activeFile.path;
+          var actionHunks = [
+            {
+              id: 'al:' + action.id + ':' + activeFile.path + ':0',
+              header: rangeHeader,
+              filePath: activeFile.path,
+              lines: visibleLines.map(function (l) {
+                return {
+                  type: l.kind,
+                  oldNo: l.oldNo,
+                  newNo: l.newNo,
+                  rawCode: l.code,
+                  text: l.code
+                };
+              })
+            }
+          ];
+          window.OrdInteractiveDiffSurface.render(diffLines, {
+            hunks: actionHunks,
+            selectionMap: state.actionLogHunkSelection,
+            selectable: true,
+            lineClassPrefix: 'diff',
+            escapeHtml: escapeHtml,
+            preserveFocus: preserveFocus,
+            announceStatus: announceStatus,
+            hunkActions: [
+              {
+                id: 'copy-hunk',
+                label: 'Copy Hunk',
+                ariaLabel: function () { return 'Copy hunk for ' + activeFile.path; },
+                onClick: function (hunk, btn) {
+                  var patchText = window.OrdInteractiveDiffSurface.formatHunkPatch(hunk, activeFile.path);
+                  copyValueText('hunk for ' + activeFile.path, patchText, null, btn);
+                  appendCliLog('$ ord diff', 'Copied hunk for ' + activeFile.path + ' (#' + action.id + ').');
+                }
+              },
+              {
+                id: 'open-wc',
+                label: 'Open in Working Copy',
+                ariaLabel: function () { return 'Open ' + activeFile.path + ' in Working Copy'; },
+                onClick: function () {
+                  if (state.data && Array.isArray(state.data.workingCopyFiles)) {
+                    var wcMatch = state.data.workingCopyFiles.find(function (wf) { return wf.path === activeFile.path; });
+                    if (wcMatch) state.selectedFileId = wcMatch.id;
+                  }
+                  appendCliLog('$ ord diff', 'Opened ' + activeFile.path + ' in Working Copy from Action Log #' + action.id + '.');
+                  switchView('working-copy');
+                  announceStatus('Opened ' + activeFile.path + ' in Working Copy.');
+                }
+              }
+            ]
+          });
+        } else {
+          diffLines.innerHTML = '';
+          visibleLines.forEach(function (line) {
+            var row = document.createElement('div');
+            row.className = 'diff-line diff-line-' + line.kind;
+            var oldSpan = document.createElement('span');
+            oldSpan.className = 'diff-ln';
+            oldSpan.textContent = line.oldNo;
+            var newSpan = document.createElement('span');
+            newSpan.className = 'diff-ln';
+            newSpan.textContent = line.newNo;
+            var codeSpan = document.createElement('span');
+            codeSpan.className = 'diff-code';
+            codeSpan.textContent = line.code;
+            row.append(oldSpan, newSpan, codeSpan);
+            diffLines.appendChild(row);
+          });
+        }
       }
 
       var proofCtx = getProofContextForAction(action);
