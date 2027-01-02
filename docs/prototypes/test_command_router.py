@@ -230,12 +230,68 @@ def run_verification() -> None:
             assert git_sparse_route["name"] == "working-copy", git_sparse_route
             assert git_sparse_route["label"] == "Working Copy", git_sparse_route
 
-            for sub in ("sync", "mapping", "push", "status", "export", "colocate"):
+            for sub in ("sync", "mapping", "push", "colocate"):
                 route = page.evaluate(
                     "(s) => window.OrdCommandRouter.resolveRoute('git', [s])",
                     sub,
                 )
                 assert route["label"] == "Git Bridge", f"ord git {sub} routed to {route}"
+                assert route["matchKind"] == "subcommand", f"ord git {sub} did not match subcommand route: {route}"
+
+            # Valid `ord git` subcommands succeed with exitCode 0
+            for valid_git_cmd in ("ord git sync", "ord git mapping", "ord git push", "ord git colocate"):
+                git_ok = page.evaluate(
+                    """async (rawCmd) => {
+                        const res = await window.OrdCommandRouter.dispatch(rawCmd, {
+                            source: 'test-git-bridge',
+                            logToDrawer: false,
+                        });
+                        return { exitCode: res.exitCode, isError: res.isError, output: res.output };
+                    }""",
+                    valid_git_cmd,
+                )
+                assert git_ok["exitCode"] == 0 and git_ok["isError"] is False, (valid_git_cmd, git_ok)
+
+            # Bare `ord git` and nonexistent `ord git status` / `ord git export` return exitCode 1 and isError True
+            for bad_git_cmd in ("ord git", "ord git status", "ord git export"):
+                git_err = page.evaluate(
+                    """async (rawCmd) => {
+                        const res = await window.OrdCommandRouter.dispatch(rawCmd, {
+                            source: 'test-git-bridge',
+                            logToDrawer: false,
+                        });
+                        return { exitCode: res.exitCode, isError: res.isError, output: res.output };
+                    }""",
+                    bad_git_cmd,
+                )
+                assert git_err["exitCode"] == 1 and git_err["isError"] is True, (bad_git_cmd, git_err)
+                assert "Usage:" in git_err["output"] and "ord status" in git_err["output"], (bad_git_cmd, git_err)
+
+            # `ord git sparse list` emits `git sparse list`; deprecated `ord sparse list` emits `sparse list` + warning
+            sparse_canonical = page.evaluate(
+                """async () => {
+                    const res = await window.OrdCommandRouter.dispatch('ord git sparse list', {
+                        source: 'test-sparse',
+                        logToDrawer: false,
+                    });
+                    return { exitCode: res.exitCode, output: res.output, announcement: res.announcement };
+                }"""
+            )
+            assert sparse_canonical["exitCode"] == 0, sparse_canonical
+            assert json.loads(sparse_canonical["output"])["command"] == "git sparse list", sparse_canonical
+
+            sparse_legacy = page.evaluate(
+                """async () => {
+                    const res = await window.OrdCommandRouter.dispatch('ord sparse list', {
+                        source: 'test-sparse',
+                        logToDrawer: false,
+                    });
+                    return { exitCode: res.exitCode, output: res.output };
+                }"""
+            )
+            assert sparse_legacy["exitCode"] == 0, sparse_legacy
+            assert json.loads(sparse_legacy["output"])["command"] == "sparse list", sparse_legacy
+            wait_for_live_text(page, "#ord-live-status", "deprecated")
 
             # ord log with --author <TEXT> substring routes to CLI adapter and filters entries
             page.locator("#command-palette-input").fill("ord log --author dan")
