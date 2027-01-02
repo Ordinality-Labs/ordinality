@@ -103,11 +103,22 @@ fn make_ctx(root: &Path, key_store_path: &Path) -> RunContext {
 fn enable_case_insensitive(root: &Path) {
     let cfg = root.join(".ord/config");
     let text = fs::read_to_string(&cfg).unwrap();
-    let updated = if text.contains("case_insensitive = false") {
-        text.replace("case_insensitive = false", "case_insensitive = true")
-    } else {
-        format!("{text}\ncase_insensitive = true\n")
-    };
+    let mut replaced = false;
+    let mut updated: String = text
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            if let Some(("case_insensitive", _)) = l.split_once(" = ") {
+                replaced = true;
+                "case_insensitive = true\n".to_owned()
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect();
+    if !replaced {
+        updated.push_str("case_insensitive = true\n");
+    }
     fs::write(&cfg, updated).unwrap();
 }
 
