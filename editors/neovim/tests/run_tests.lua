@@ -1767,6 +1767,7 @@ run_conflicts_tests = function(ord, test_repo, test_env)
   -- Clean up back to main and delete conflict-a.
   ord.cli.switch("main", {}, { repo_root = test_repo, env = test_env })
   ord.cli.branch_delete("conflict-a", { repo_root = test_repo, env = test_env })
+  dofile(tests_dir .. "/conflict_inline_tests.lua")(ord, test_repo, test_env, { assert_eq = assert_eq, assert_ok = assert_ok })
 end
 
 run_daily_workflows_tests = function(ord, test_repo, test_env)
@@ -2005,9 +2006,8 @@ run_vimdoc_and_commands_tests = function(_, plugin_root)
     "OrdPrevHunk",
     "OrdPreviewHunk",
     "OrdResetHunk",
-    "OrdConflicts",
-    "OrdResolveTake",
-    "OrdResolveMark",
+    "OrdConflicts", "OrdResolveTake", "OrdResolveMark",
+    "OrdConflictNext", "OrdConflictPrev", "OrdConflictTake", "OrdConflictPick",
     "OrdEvolog",
     "OrdRestore",
     "OrdRebase",

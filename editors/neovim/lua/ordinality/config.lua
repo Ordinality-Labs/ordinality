@@ -31,6 +31,19 @@ M.defaults = {
     topdelete = "‾",
     changedelete = "~",
   },
+  conflicts = {
+    enabled = true,
+    highlights = true,
+    virtual_text = true,
+    debounce_ms = 80,
+    priority = 200,
+    keymaps = {
+      enabled = true,
+      next = "]x",
+      prev = "[x",
+      pick = nil, -- defaults to <keymaps.prefix>x when keymaps.enabled is true
+    },
+  },
   keymaps = {
     enabled = false,
     prefix = "<leader>o",
