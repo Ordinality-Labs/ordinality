@@ -2,9 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use pqvcs_kernel::git::{
     is_remote_tracking_ref_name, GitId, GitSyncRecord, HeadState, ObjectFormat,
@@ -23,6 +22,7 @@ pub mod barriers;
 pub(crate) mod files_read;
 mod files_txn;
 mod loose_commit;
+mod packed;
 #[doc(hidden)]
 pub mod txn;
 
@@ -32,7 +32,7 @@ pub use barriers::file_sync_log;
 pub use barriers::flush_barriers;
 use barriers::{flush_transaction_dirs_scoped, BarrierSnapshot};
 pub(crate) use txn::can_unify_transaction;
-pub(super) use txn::{files_name_folding, fold_ref_key};
+pub(super) use txn::{files_name_folding, fold_ref_key, fold_ref_key_into};
 use txn::{
     find_folded_ref, is_mixed_case_head, plan_unified_head, reftable_expected_absence_holds,
     run_update_ref_stdin, transaction_input, transaction_input_with_head, update_head, HeadTxnOp,

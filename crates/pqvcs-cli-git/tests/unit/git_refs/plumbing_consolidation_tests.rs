@@ -479,9 +479,19 @@ fn files_fallback_unified_detach_spawns_one_git_process() {
     }
     let scratch = init_scratch("files-fallback-unified-detach");
     let first = commit_file(&scratch, "a.txt", "first");
-    // Pack `packed` so deleting it forces Files fallback to Git, then advance `main` so it stays loose.
+    // Pack `packed` and a tag, then strip the `peeled` trait from packed-refs so
+    // Files falls back to Git while `git update-ref --stdin` still applies cleanly.
     git_ok(&scratch, &["branch", "packed"]);
+    git_ok(&scratch, &["tag", "v1"]);
     git_ok(&scratch, &["pack-refs", "--all"]);
+    let packed_path = scratch.git_dir().join("packed-refs");
+    let packed_text = fs::read_to_string(&packed_path).unwrap();
+    let stripped: String = packed_text
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(&packed_path, stripped).unwrap();
     let _second = commit_file(&scratch, "b.txt", "second");
     let Some(real) = find_git(&scratch) else {
         return;
