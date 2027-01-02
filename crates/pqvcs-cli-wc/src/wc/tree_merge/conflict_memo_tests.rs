@@ -753,10 +753,11 @@ fn seeded_clean_tree_first_conflict_path_with_cache_triggers_zero_loads() {
         )
         .unwrap();
 
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir_path = std::env::temp_dir().join(format!(
         "pqvcs-seeded-first-conflict-{}-{}",
         std::process::id(),
-        root.render()
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let _ = std::fs::remove_dir_all(&dir_path);
     std::fs::create_dir_all(&dir_path).unwrap();
