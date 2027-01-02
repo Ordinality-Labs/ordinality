@@ -169,7 +169,7 @@ export async function runOriginRedirectSmoke({
     ...directoryRoutes.filter(path => path !== '/').map(path => [path.slice(0, -1), path]),
     ...directoryRoutes.map(path => [`${path}index.html`, path]),
   ];
-  assert.equal(basePathRedirects.length, 41, `Expected 41 non-canonical path redirects, got ${basePathRedirects.length}`);
+  assert.equal(basePathRedirects.length, 43, `Expected 43 non-canonical path redirects, got ${basePathRedirects.length}`);
 
   let collapsedOriginPathRedirects = 0;
   for (const nonCanonicalOrigin of nonCanonicalOrigins) {
@@ -203,8 +203,8 @@ export async function runOriginRedirectSmoke({
   }
   assert.equal(
     collapsedOriginPathRedirects,
-    123,
-    `Expected 123 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
+    129,
+    `Expected 129 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
   );
 
   const localDevUrls = ['http://localhost/', 'http://127.0.0.1/'];

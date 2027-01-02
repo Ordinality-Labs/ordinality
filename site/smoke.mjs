@@ -105,6 +105,8 @@ const expectedAssetAliases = [
   '/assets/site-billing.js',
   '/assets/ordinality-icon.svg',
   '/assets/ordinality-logo.png',
+  '/favicon.ico',
+  '/apple-touch-icon.png',
   ...socialAssetAliases,
 ];
 
@@ -148,7 +150,7 @@ assert.ok(Object.hasOwn(routes, '/llms-full.txt'), 'Worker routes manifest must 
 assert.equal(
   Object.keys(assetRedirects).length,
   expectedAssetAliases.length,
-  `Worker assetRedirects must contain exactly ${expectedAssetAliases.length} /assets/* entries.`
+  `Worker assetRedirects must contain exactly ${expectedAssetAliases.length} asset alias entries.`
 );
 for (const assetAlias of expectedAssetAliases) {
   assert.ok(

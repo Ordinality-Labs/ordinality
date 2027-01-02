@@ -743,6 +743,26 @@ class SiteAuditMetadataTests(unittest.TestCase):
         self.assertEqual(report["error_count"], 0)
         self.assertIn("site", report["targets"])
 
+    def test_rejects_missing_png_and_apple_touch_icon_links(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            layout_html = site_copy / "layout.html"
+            layout_html.write_text(
+                layout_html.read_text(encoding="utf-8")
+                .replace('  <link rel="icon" href="/assets/ordinality-logo.png" type="image/png" sizes="512x512">\n', "")
+                .replace('  <link rel="apple-touch-icon" href="/assets/ordinality-logo.png" sizes="512x512">\n', ""),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_metadata_and_social(site_copy)
+            self.assertTrue(
+                any('/: missing fingerprinted PNG <link rel="icon" type="image/png" sizes="512x512">' in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any('/: missing fingerprinted <link rel="apple-touch-icon" sizes="512x512">' in e for e in errors),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

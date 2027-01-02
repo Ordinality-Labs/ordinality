@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { minifyCss, minifyHtml, minifyJs } from './minify.mjs';
 
 function escapeInlineScript(jsText) {
@@ -64,6 +64,7 @@ export function writeStandalonePrototypes({
   ];
 
   const iconSvgDataUri = `data:image/svg+xml;base64,${Buffer.from(read('ordinality-icon.svg'), 'utf8').toString('base64')}`;
+  const logoPngDataUri = `data:image/png;base64,${readFileSync(new URL('ordinality-logo.png', import.meta.url)).toString('base64')}`;
   const standaloneSiteCss = minifyCss(siteCssInlined);
   const standaloneSiteJs = escapeInlineScript(
     minifyJs(
@@ -123,6 +124,7 @@ export function writeStandalonePrototypes({
     });
     html = html
       .replaceAll('/assets/ordinality-icon.svg', iconSvgDataUri)
+      .replaceAll('/assets/ordinality-logo.png', logoPngDataUri)
       .replace('<a class="skip" href="#main">Skip to content</a>', '<a class="skip skip-link" href="#main-content">Skip to content</a>')
       .replace('<a class="brand" href="/">', '<a class="brand" href="index.html#working-copy">')
       .replace('<main id="main" tabindex="-1">', '<main id="main-content" tabindex="-1">')

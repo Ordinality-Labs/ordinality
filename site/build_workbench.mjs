@@ -277,6 +277,8 @@ export function packageWorkbenchIndex({
     '  <meta name="theme-color" content="#F8FAFC">',
     `  <link rel="canonical" href="${origin}/workbench/">`,
     '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
+    '  <link rel="icon" href="/assets/ordinality-logo.png" type="image/png" sizes="512x512">',
+    '  <link rel="apple-touch-icon" href="/assets/ordinality-logo.png" sizes="512x512">',
     '  <meta property="og:type" content="website">',
     '  <meta property="og:locale" content="en_US">',
     '  <meta property="og:site_name" content="Ordinality">',
