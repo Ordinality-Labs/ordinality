@@ -309,6 +309,7 @@ function M.sync_after_mutation(opts, callback)
         if signs.is_enabled() then
           signs.refresh(b, { repo_root = norm_root })
         end
+        conflicts.refresh_buffer(b)
       end
     end
   end
@@ -383,6 +384,11 @@ local function register_default_keymaps()
   vim.keymap.set("n", p .. "p", M.preview_hunk, { desc = "Ordinality: Preview Hunk" })
   vim.keymap.set("n", p .. "r", M.reset_hunk_async, { desc = "Ordinality: Reset Hunk" })
   vim.keymap.set("n", p .. "c", M.conflicts_async, { desc = "Ordinality: Conflicts" })
+  conflicts.register_keymaps(p, {
+    next = M.next_conflict,
+    prev = M.prev_conflict,
+    pick = M.conflict_pick_async,
+  })
   vim.keymap.set("n", p .. "z", M.stash_async, { desc = "Ordinality: Stash" })
   vim.keymap.set("n", p .. "a", M.agents_async, { desc = "Ordinality: Agent Runs" })
 end
@@ -405,6 +411,7 @@ function M.setup(opts)
     group = group,
     callback = function()
       highlights.setup()
+      conflicts.refresh_all_buffers()
     end,
   })
   vim.api.nvim_create_autocmd("BufEnter", {
@@ -414,6 +421,7 @@ function M.setup(opts)
       if signs.is_enabled() then
         signs.schedule_refresh(ev.buf)
       end
+      conflicts.refresh_buffer(ev.buf)
     end,
   })
   vim.api.nvim_create_autocmd("BufWritePost", {
@@ -428,6 +436,7 @@ function M.setup(opts)
       if signs.is_enabled() then
         signs.refresh(ev.buf)
       end
+      conflicts.refresh_buffer(ev.buf)
       M.refresh_status_async(ev.buf, { force = true })
     end,
   })
@@ -437,6 +446,7 @@ function M.setup(opts)
       if signs.is_enabled() and is_refreshable_file_buffer(ev.buf) then
         signs.schedule_refresh(ev.buf)
       end
+      conflicts.schedule_refresh(ev.buf)
     end,
   })
   vim.api.nvim_create_autocmd("BufWipeout", {
@@ -445,6 +455,7 @@ function M.setup(opts)
       clear_buffer_status(ev.buf)
       blame.clear(ev.buf)
       signs.on_buf_wipeout(ev.buf)
+      conflicts.on_buf_wipeout(ev.buf)
     end,
   })
 end
@@ -971,46 +982,23 @@ function M.undo_async(undo_opts, opts, callback)
 end
 
 -- Gutter diff signs & hunks
-function M.toggle_signs(enable, bufnr)
-  return signs.toggle(enable, bufnr)
-end
-
-function M.refresh_signs(bufnr, opts, callback)
-  return signs.refresh(bufnr, opts, callback)
-end
-
-function M.next_hunk(bufnr)
-  return signs.next_hunk(bufnr)
-end
-
-function M.prev_hunk(bufnr)
-  return signs.prev_hunk(bufnr)
-end
-
-function M.preview_hunk(bufnr)
-  return signs.preview_hunk(bufnr)
-end
-
-function M.reset_hunk_async(bufnr, opts, callback)
-  return signs.reset_hunk_async(bufnr, opts, callback)
-end
-
-function M.reset_file_async(bufnr, opts, callback)
-  return signs.reset_file_async(bufnr, opts, callback)
-end
+function M.toggle_signs(enable, bufnr) return signs.toggle(enable, bufnr) end
+function M.refresh_signs(bufnr, opts, callback) return signs.refresh(bufnr, opts, callback) end
+function M.next_hunk(bufnr) return signs.next_hunk(bufnr) end
+function M.prev_hunk(bufnr) return signs.prev_hunk(bufnr) end
+function M.preview_hunk(bufnr) return signs.preview_hunk(bufnr) end
+function M.reset_hunk_async(bufnr, opts, callback) return signs.reset_hunk_async(bufnr, opts, callback) end
+function M.reset_file_async(bufnr, opts, callback) return signs.reset_file_async(bufnr, opts, callback) end
 
 -- Conflict resolution
-function M.conflicts_async(query, opts, callback)
-  return conflicts.open_conflicts_async(query, opts, callback)
-end
-
-function M.resolve_take_async(take_opts, opts, callback)
-  return conflicts.take_async(take_opts, opts, callback)
-end
-
-function M.resolve_mark_resolved_async(mark_opts, opts, callback)
-  return conflicts.mark_resolved_async(mark_opts, opts, callback)
-end
+function M.conflicts_async(query, opts, callback) return conflicts.open_conflicts_async(query, opts, callback) end
+function M.resolve_take_async(take_opts, opts, callback) return conflicts.take_async(take_opts, opts, callback) end
+function M.resolve_mark_resolved_async(mark_opts, opts, callback) return conflicts.mark_resolved_async(mark_opts, opts, callback) end
+function M.refresh_conflicts(bufnr) return conflicts.refresh_buffer(bufnr) end
+function M.next_conflict(bufnr) return conflicts.next_conflict(bufnr) end
+function M.prev_conflict(bufnr) return conflicts.prev_conflict(bufnr) end
+function M.conflict_take_async(side, opts, callback) return conflicts.take_hunk_async(side, opts, callback) end
+function M.conflict_pick_async(opts, callback) return conflicts.pick_hunk_async(opts, callback) end
 
 -- Daily workflows (restore, rebase, squash, abandon, stash, redo, branches, agents)
 function M.restore_async(restore_opts, opts, callback)
