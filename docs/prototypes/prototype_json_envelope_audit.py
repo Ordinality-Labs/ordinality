@@ -32,21 +32,17 @@ import subprocess
 
 try:
     from docs.prototypes.prototype_json_envelope_helpers import (
-        PROTOTYPE_DIR,
-        REPO_ROOT,
-        RUST_CLI_METADATA_RS,
-        _extract_brace_block,
-        _validate_html_proof_verify_blocks,
-        parse_rust_unsupported_json_commands,
+        PROTOTYPE_DIR, REPO_ROOT, RUST_CLI_METADATA_RS,
+        _extract_brace_block, _validate_html_proof_verify_blocks,
+        parse_rust_hosted_enums, parse_rust_hosted_inner_schemas,
+        parse_rust_unsupported_json_commands, run_hosted_node_contract_check,
     )
 except ModuleNotFoundError:
     from prototype_json_envelope_helpers import (
-        PROTOTYPE_DIR,
-        REPO_ROOT,
-        RUST_CLI_METADATA_RS,
-        _extract_brace_block,
-        _validate_html_proof_verify_blocks,
-        parse_rust_unsupported_json_commands,
+        PROTOTYPE_DIR, REPO_ROOT, RUST_CLI_METADATA_RS,
+        _extract_brace_block, _validate_html_proof_verify_blocks,
+        parse_rust_hosted_enums, parse_rust_hosted_inner_schemas,
+        parse_rust_unsupported_json_commands, run_hosted_node_contract_check,
     )
 
 _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
@@ -135,6 +131,22 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
     (
         "drifted_key_rotate_active_key",
         re.compile(r"\bactive_key\b"),
+        frozenset(),
+    ),
+    (
+        "invented_hosted_policy_pull_schema",
+        re.compile(r"ordinality\.hosted-policy-pull\.v1"),
+        frozenset(),
+    ),
+    (
+        "hosted_snake_case_enum_drift",
+        re.compile(
+            r"""['"](?:policy_distribution|witness_operations|evidence_retention|review_sharing|"""
+            r"""enrolled_reader|policy_publisher|witness_submitter|evidence_writer|evidence_reader|"""
+            r"""retention_administrator|audit_reader|enrollment_metadata|policy_releases|"""
+            r"""accepted_proof_bytes|acw_evidence|witness_evidence|dependency_objects|"""
+            r"""refusal_reports|git_mapping_observations|review_events|service_audit_metadata)['"]"""
+        ),
         frozenset(),
     ),
 )
@@ -505,24 +517,6 @@ if (klb) {
 const pr = parseEnv(env.buildPr('list', { prs: [] }), 'pr list');
 if (pr) assert(Array.isArray(pr.data.prs), 'pr list data mismatch');
 
-const hp = parseEnv(env.buildHosted('preview', { target: 'refs/heads/main' }), 'hosted preview');
-if (hp) assert(hp.data.schema === 'ordinality.hosted-enrollment-preview.v1', 'hosted preview inner schema mismatch');
-
-const hpi = parseEnv(env.buildHosted('policy-import', { dry_run: true }), 'hosted policy-import');
-if (hpi) assert(hpi.data.schema === 'ordinality.hosted-policy-import.v1', 'hosted policy-import inner schema mismatch');
-
-const hl = parseEnv(env.buildHosted('login', { logged_in: true }), 'hosted login');
-if (hl) assert(hl.data.schema === 'ordinality.hosted-login.v1', 'hosted login inner schema mismatch');
-
-const hpp = parseEnv(env.buildHosted('proof-push', { pushed: 1 }), 'hosted proof-push');
-if (hpp) assert(hpp.data.schema === 'ordinality.hosted-proof-push.v1', 'hosted proof-push inner schema mismatch');
-
-const hss = parseEnv(env.buildHosted('sync-status', { sync_enabled: true }), 'hosted sync-status');
-if (hss) assert(hss.data.schema === 'ordinality.hosted-sync-status.v1', 'hosted sync-status inner schema mismatch');
-
-const hs = parseEnv(env.buildHosted('status', { enrolled: true }), 'hosted status');
-if (hs) assert(hs.data.enrolled === true, 'hosted status data mismatch');
-
 const ac = parseEnv(
   env.buildAgentCompare({
     runs: [
@@ -732,6 +726,19 @@ def audit_json_envelopes(
         if path.suffix == ".html":
             errors.extend(_validate_html_proof_verify_blocks(rel, text))
 
+    hosted_enums: dict[str, list[str]] | None = None
+    hosted_schemas: dict[str, str] | None = None
+    try:
+        hosted_enums = parse_rust_hosted_enums()
+        hosted_schemas = parse_rust_hosted_inner_schemas()
+    except (OSError, ValueError) as exc:
+        errors.append({
+            "file": "crates/pqvcs-wire/src/hosted_enrollment.rs",
+            "line": 1,
+            "rule": "rust_hosted_parse",
+            "error": f"failed to parse Rust hosted metadata: {exc}",
+        })
+
     node_checked = False
     if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
         node_checked = True
@@ -759,6 +766,8 @@ def audit_json_envelopes(
                     "rule": "runtime_contract",
                     "error": detail[:300],
                 })
+        if hosted_enums is not None and hosted_schemas is not None:
+            errors.extend(run_hosted_node_contract_check(envelope_js, hosted_enums, hosted_schemas))
 
     return {
         "passed": len(errors) == 0,

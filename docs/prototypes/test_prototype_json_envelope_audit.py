@@ -14,12 +14,16 @@ try:
     from docs.prototypes.prototype_content_audit import audit_json_envelopes
     from docs.prototypes.prototype_json_envelope_audit import (
         RUST_CLI_METADATA_RS,
+        parse_rust_hosted_enums,
+        parse_rust_hosted_inner_schemas,
         parse_rust_unsupported_json_commands,
     )
 except ModuleNotFoundError:
     from prototype_content_audit import audit_json_envelopes
     from prototype_json_envelope_audit import (
         RUST_CLI_METADATA_RS,
+        parse_rust_hosted_enums,
+        parse_rust_hosted_inner_schemas,
         parse_rust_unsupported_json_commands,
     )
 
@@ -474,6 +478,197 @@ console.log(JSON.stringify({ results, textTrust, textUntrust }));
             self.assertIn("drifted_key_rotate_active_key", rules)
             messages = [str(err.get("error", "")) for err in report["errors"]]
             self.assertTrue(any("key revoke must not emit label" in m for m in messages), messages)
+
+    def test_parses_rust_hosted_enums_and_inner_schemas(self) -> None:
+        enums = parse_rust_hosted_enums()
+        self.assertEqual(
+            enums["TransferKind"],
+            ["policy-distribution", "witness-operations", "evidence-retention", "review-sharing"],
+        )
+        self.assertIn("enrolled-reader", enums["HostedGrant"])
+        self.assertIn("audit-reader", enums["HostedGrant"])
+        self.assertIn("accepted-proof-bytes", enums["EvidenceClass"])
+        self.assertEqual(enums["SyncHealth"], ["never-synced", "synced", "unavailable"])
+
+        schemas = parse_rust_hosted_inner_schemas()
+        self.assertEqual(schemas["hosted preview"], "ordinality.hosted-enrollment-preview.v1")
+        self.assertEqual(schemas["hosted policy-import"], "ordinality.hosted-policy-import.v1")
+        self.assertEqual(schemas["hosted policy-pull"], "ordinality.hosted-policy-import.v1")
+        self.assertEqual(schemas["hosted login"], "ordinality.hosted-login.v1")
+        self.assertEqual(schemas["hosted proof-push"], "ordinality.hosted-proof-push.v1")
+        self.assertEqual(schemas["hosted sync-status"], "ordinality.hosted-sync-status.v1")
+
+    def test_flags_hosted_policy_pull_schema_and_snake_case_enum_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            env_text = (PROTOTYPE_DIR / "cli-envelope.js").read_text(encoding="utf-8").replace(
+                "'hosted policy-pull': 'ordinality.hosted-policy-import.v1'",
+                "'hosted policy-pull': 'ordinality.hosted-policy-pull.v1'",
+            )
+            (tmp_dir / "cli-envelope.js").write_text(env_text, encoding="utf-8")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "bad_hosted.js").write_text(
+                "var g = ['enrolled_reader', 'policy_distribution', 'accepted_proof_bytes'];\n",
+                encoding="utf-8",
+            )
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            rules = {err.get("rule") for err in report["errors"]}
+            self.assertIn("invented_hosted_policy_pull_schema", rules)
+            self.assertIn("hosted_snake_case_enum_drift", rules)
+            self.assertIn("hosted_runtime_contract", rules)
+
+    def test_view_trust_hosted_cli_hosted_subcommands_and_preview_flag_validation(self) -> None:
+        if not shutil.which("node"):
+            self.skipTest("node is required to execute prototype JS handlers")
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const env = require(process.argv[1]);
+const cliSrc = fs.readFileSync(process.argv[2], 'utf8');
+
+const adapters = {};
+const sandbox = {
+  window: {
+    OrdCliEnvelope: env,
+    OrdCommandRouter: {
+      registerAdapter(name, adapter) { adapters[name] = adapter; }
+    }
+  },
+  document: { getElementById() { return null; } },
+  Object, Array, String, Number, Boolean, JSON
+};
+vm.runInNewContext(cliSrc, sandbox);
+
+const state = {
+  selectedKeyShortId: 'bbbbbbbbbbbb',
+  selectedProvenanceRevset: 'main..@',
+  selectedHostedPreset: 'strict-evidence',
+  selectedHostedRelease: 'policy-release-v4-draft.rec',
+  hostedDisabledItems: {},
+  data: {
+    keyTrustBlame: { keys: [], blameFiles: {}, provenanceByRevset: {} },
+    hostedPolicy: {
+      status: {
+        enrolled: true,
+        sync_enabled: true,
+        target: 'refs/heads/main',
+        team: '00112233445566778899aabbccddeeff',
+        repository: '112233445566778899aabbccddeeff00',
+        active_policy_version: 3,
+        last_sync: 'synced',
+        credentials_present: true,
+        identity: 'dev@ordinality.dev'
+      },
+      previewPresets: {
+        'strict-evidence': {
+          target: 'refs/heads/main',
+          team: '00112233445566778899aabbccddeeff',
+          repository: '112233445566778899aabbccddeeff00',
+          authority_journal: '2233445566778899aabbccddeeff0011',
+          target_log: '33445566778899aabbccddeeff001122',
+          trusted_policy_publisher: 'a'.repeat(96),
+          witness_roster_digest: 'b'.repeat(96),
+          preview_digest: 'c'.repeat(96),
+          requested_grants: ['enrolled-reader', 'policy-publisher'],
+          transfer_choices: ['policy-distribution', 'witness-operations'],
+          evidence_classes: ['enrollment-metadata', 'accepted-proof-bytes'],
+          retention_days: 90,
+          cancellation_export_days: 14
+        }
+      },
+      policyReleases: [
+        { id: 'policy-release-v4-draft.rec', version: 4, policy_id: 'd'.repeat(96), digest: 'e'.repeat(96), activated: false, rules: ['require-witness-quorum=2/3'] }
+      ]
+    }
+  }
+};
+
+sandbox.window.OrdTrustHostedCli.register({
+  getState: () => state,
+  cliEnvelope: env.cliEnvelope,
+  computeHostedPreviewDigest: () => 'c'.repeat(96),
+  renderKeyTrustBlame: () => {},
+  renderHostedPolicy: () => {}
+});
+
+const hostedExec = adapters['hosted-policy-gates'].execute;
+const barePreview = hostedExec({ verb: 'hosted', args: ['preview', '--json'] });
+const bundlePreview = hostedExec({ verb: 'hosted', args: ['preview', '--from-bundle', 'enrollment-bundle.txt', '--json'] });
+const explicitPreview = hostedExec({
+  verb: 'hosted',
+  args: [
+    'preview',
+    '--team', '00112233445566778899aabbccddeeff',
+    '--authority-journal', '2233445566778899aabbccddeeff0011',
+    '--target-log', '33445566778899aabbccddeeff001122',
+    '--target', 'refs/heads/main',
+    '--trusted-policy-publisher', 'a'.repeat(96),
+    '--grant', 'enrolled-reader',
+    '--transfer', 'policy-distribution',
+    '--evidence', 'enrollment-metadata',
+    '--retention-ms', '7776000000',
+    '--cancellation-export-ms', '1209600000',
+    '--witness-roster-digest', 'b'.repeat(96),
+    '--json'
+  ]
+});
+const cmds = [
+  ['status', ['status', '--json']],
+  ['policy-import', ['policy-import', 'policy-release-v4-draft.rec', '--dry-run', '--json']],
+  ['policy-pull', ['policy-pull', '--json']],
+  ['login', ['login', '--json']],
+  ['proof-push', ['proof-push', '--json']],
+  ['sync-status', ['sync-status', '--json']],
+  ['logout', ['logout', '--json']]
+].map(([sub, args]) => {
+  const res = hostedExec({ verb: 'hosted', args });
+  return { sub, exitCode: res.exitCode, parsed: JSON.parse(res.output) };
+});
+
+console.log(JSON.stringify({
+  barePreview: { exitCode: barePreview.exitCode, parsed: JSON.parse(barePreview.output) },
+  bundlePreview: { exitCode: bundlePreview.exitCode, parsed: JSON.parse(bundlePreview.output) },
+  explicitPreview: { exitCode: explicitPreview.exitCode, parsed: JSON.parse(explicitPreview.output) },
+  cmds
+}));
+"""
+        proc = subprocess.run(
+            [
+                "node",
+                "-e",
+                script,
+                str(PROTOTYPE_DIR / "cli-envelope.js"),
+                str(PROTOTYPE_DIR / "view-trust-hosted-cli.js"),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        out = json.loads(proc.stdout)
+        self.assertNotEqual(out["barePreview"]["exitCode"], 0)
+        self.assertIs(out["barePreview"]["parsed"]["ok"], False)
+        self.assertEqual(out["barePreview"]["parsed"]["error"]["kind"], "cli_error")
+        self.assertIn("--from-bundle", out["barePreview"]["parsed"]["error"]["message"])
+
+        for label in ("bundlePreview", "explicitPreview"):
+            res = out[label]
+            self.assertEqual(res["exitCode"], 0, res)
+            self.assertIs(res["parsed"]["ok"], True, res)
+            data = res["parsed"]["data"]
+            self.assertEqual(data["schema"], "ordinality.hosted-enrollment-preview.v1")
+            self.assertEqual(len(data["preview_digest"]), 96)
+            self.assertIn("retention_ms", data["retention"])
+            self.assertNotIn("retention_days", data)
+
+        by_sub = {item["sub"]: item for item in out["cmds"]}
+        self.assertEqual(by_sub["policy-pull"]["parsed"]["data"]["schema"], "ordinality.hosted-policy-import.v1")
+        self.assertNotIn("active_policy_version", by_sub["status"]["parsed"]["data"])
+        self.assertNotIn("authenticated", by_sub["login"]["parsed"]["data"])
+        self.assertNotIn("pushed_proofs", by_sub["proof-push"]["parsed"]["data"])
+        self.assertNotIn("local_policy_version", by_sub["sync-status"]["parsed"]["data"])
+        self.assertIs(by_sub["logout"]["parsed"]["data"]["logged_out"], True)
 
 
 if __name__ == "__main__":

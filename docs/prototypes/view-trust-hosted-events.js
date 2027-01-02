@@ -40,18 +40,90 @@
     ].join('|');
     var h1 = 0x811c9dc5;
     var h2 = 0x9e3779b9;
+    var h3 = 0xc2b2ae35;
     for (var i = 0; i < seed.length; i += 1) {
       var ch = seed.charCodeAt(i);
       h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
       h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
+      h3 = Math.imul(h3 ^ (ch * 31 + i), 0x27d4eb2f) >>> 0;
     }
     var hex = (
       h1.toString(16).padStart(8, '0') +
       h2.toString(16).padStart(8, '0') +
+      h3.toString(16).padStart(8, '0') +
       ((h1 ^ h2) >>> 0).toString(16).padStart(8, '0') +
-      ((h1 + h2) >>> 0).toString(16).padStart(8, '0')
+      ((h2 ^ h3) >>> 0).toString(16).padStart(8, '0') +
+      ((h1 + h3) >>> 0).toString(16).padStart(8, '0')
     );
-    return (hex + hex).slice(0, 64);
+    return (hex + hex).slice(0, 96);
+  }
+
+  function buildHostedStatusInput(hp) {
+    var st = hp.status || {};
+    var enr = hp.enrollment || {};
+    var tls = hp.tlsSession || {};
+    var activeRel = (hp.policyReleases || []).find(function (r) {
+      return r.version === st.active_policy_version;
+    });
+    var activePolicy = activeRel
+      ? { policy_id: activeRel.policy_id, epoch: activeRel.version, digest: activeRel.digest }
+      : null;
+    var lastSync = tls.authenticated && tls.last_sync && tls.last_sync.indexOf('not synced') === -1
+      ? 'synced'
+      : 'never-synced';
+    return {
+      enrolled: Boolean(st.enrolled),
+      preview_digest: enr.pin_digest,
+      team: st.team,
+      repository: st.repository,
+      sync_enabled: Boolean(st.sync_enabled),
+      active_policy: activePolicy,
+      last_sync: lastSync,
+      credentials_present: Boolean(tls.authenticated),
+      identity: tls.authenticated ? (tls.subject || 'operator@team.local') : null,
+      expires_at_ms: tls.authenticated ? 1798300800000 : null,
+      expired: tls.authenticated ? false : null,
+      credentials_error: null
+    };
+  }
+
+  function buildHostedPreviewInput(hp, preset, disabled) {
+    var st = hp.status || {};
+    var dis = disabled || {};
+    var activeGrants = (preset.grants || []).filter(function (g) { return !(dis.grants && dis.grants[g]); });
+    var activeTransfers = (preset.transfers || []).filter(function (t) { return !(dis.transfers && dis.transfers[t]); });
+    var activeEvidence = (preset.evidence || []).filter(function (e) { return !(dis.evidence && dis.evidence[e]); });
+    return {
+      preview_digest: preset.preview_digest,
+      team: st.team,
+      repository: st.repository,
+      repository_format: 1,
+      hash_algorithm: 'sha384',
+      signature_profile: 'pqvcs-profile-default-v1',
+      authority_journal: st.authority_journal,
+      target_log: st.target_log,
+      target: preset.target,
+      trusted_policy_publisher: st.trusted_policy_publisher,
+      requested_grants: activeGrants,
+      transfer_choices: activeTransfers,
+      evidence_classes: activeEvidence,
+      retention: {
+        retention_ms: (Number(preset.retention_days) || 90) * 86400000,
+        cancellation_export_ms: (Number(preset.cancellation_export_days) || 30) * 86400000
+      },
+      witness_roster_digest: st.witness_roster_digest
+    };
+  }
+
+  function buildHostedPolicyInput(rel, dryRun) {
+    return {
+      activated: dryRun ? false : Boolean(rel.activated),
+      dry_run: Boolean(dryRun),
+      policy_id: rel.policy_id,
+      epoch: rel.version,
+      digest: rel.digest,
+      rule_preview: Array.isArray(rel.rule_deltas) ? rel.rule_deltas.join('; ') : 'no rule changes'
+    };
   }
 
   var bound = false;
@@ -131,13 +203,14 @@
         } else {
           st.sync_enabled = nextEnabled;
         }
-        var syncCmd = st.sync_enabled ? '$ ord hosted enable-sync && ord hosted status --json' : '$ ord hosted disable-sync && ord hosted status --json';
+        var syncCmd = st.sync_enabled ? '$ ord hosted enable-sync --json' : '$ ord hosted disable-sync --json';
+        var syncSub = st.sync_enabled ? 'enable-sync' : 'disable-sync';
         var syncMsg = st.sync_enabled
           ? 'Local transfer gate enabled (offline pin unchanged).'
           : 'Local transfer gate disabled; proofs and active policy unchanged.';
         document.getElementById('hosted-sync-feedback').textContent = syncMsg;
         announceStatus(syncMsg);
-        appendCliLog(syncCmd, global.OrdCliEnvelope.buildHosted('status', st));
+        appendCliLog(syncCmd, global.OrdCliEnvelope.buildHosted(syncSub, buildHostedStatusInput(state.data.hostedPolicy)));
         renderHostedPolicy();
       });
     }
@@ -151,7 +224,7 @@
         if (preset) {
           appendCliLog(
             '$ ord hosted preview --target ' + preset.target + ' --json',
-            global.OrdCliEnvelope.buildHosted('preview', preset)
+            global.OrdCliEnvelope.buildHosted('preview', buildHostedPreviewInput(state.data.hostedPolicy, preset, state.hostedDisabledItems))
           );
           announceStatus(
             'Loaded enrollment preview for ' +
@@ -203,7 +276,7 @@
         announceStatus(dryRunMsg);
         appendCliLog(
           '$ ord hosted policy-import ' + rel.id + ' --dry-run --json',
-          global.OrdCliEnvelope.buildHosted('policy-import', Object.assign({ dry_run: true }, rel))
+          global.OrdCliEnvelope.buildHosted('policy-import', buildHostedPolicyInput(rel, true))
         );
       });
     }
@@ -223,7 +296,7 @@
         announceStatus(activateMsg);
         appendCliLog(
           '$ ord hosted policy-import ' + rel.id + ' --json',
-          global.OrdCliEnvelope.buildHosted('policy-import', Object.assign({ dry_run: false }, rel))
+          global.OrdCliEnvelope.buildHosted('policy-import', buildHostedPolicyInput(rel, false))
         );
         renderHostedPolicy();
       });
@@ -233,6 +306,9 @@
   global.OrdTrustHostedEvents = {
     findOpForBlameRev: findOpForBlameRev,
     computeHostedPreviewDigest: computeHostedPreviewDigest,
+    buildHostedStatusInput: buildHostedStatusInput,
+    buildHostedPreviewInput: buildHostedPreviewInput,
+    buildHostedPolicyInput: buildHostedPolicyInput,
     bindEvents: bindEvents
   };
 })(window);

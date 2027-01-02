@@ -473,6 +473,10 @@
     function renderHostedPolicy() {
       var hp = state.data.hostedPolicy;
       var st = hp.status;
+      var hEv = window.OrdTrustHostedEvents || {};
+      var statusIn = function () { return hEv.buildHostedStatusInput ? hEv.buildHostedStatusInput(hp) : st; };
+      var previewIn = function (p) { return hEv.buildHostedPreviewInput ? hEv.buildHostedPreviewInput(hp, p, state.hostedDisabledItems) : p; };
+      var policyIn = function (r, dry) { return hEv.buildHostedPolicyInput ? hEv.buildHostedPolicyInput(r, dry) : Object.assign({ dry_run: dry }, r); };
       var preset = hp.previewPresets[state.selectedHostedPreset] || hp.previewPresets['strict-evidence'];
       var release =
         hp.policyReleases.find(function (r) {
@@ -554,7 +558,7 @@
             st.target = e.target.value;
             preset.target = e.target.value;
             preset.preview_digest = computeHostedPreviewDigest(preset, state.hostedDisabledItems);
-            appendCliLog('$ ord hosted status --json', window.OrdCliEnvelope.buildHosted('status', st));
+            appendCliLog('$ ord hosted status --json', window.OrdCliEnvelope.buildHosted('status', statusIn()));
             var msg = 'Updated target ref to ' + st.target + '.';
             document.getElementById('hosted-sync-feedback').textContent = msg;
             announceStatus(msg);
@@ -569,7 +573,7 @@
             var val = key === 'hosted-team' ? st.team : st.trusted_policy_publisher;
             var lbl = key === 'hosted-team' ? 'Team ID' : 'Publisher key';
             copyValueText(lbl, val, document.getElementById('hosted-sync-feedback'), '[data-copy-reveal="' + key + '"]');
-            appendCliLog('$ ord hosted status --json', window.OrdCliEnvelope.buildHosted('status', st));
+            appendCliLog('$ ord hosted status --json', window.OrdCliEnvelope.buildHosted('status', statusIn()));
             renderHostedPolicy();
           });
         });
@@ -584,7 +588,7 @@
             if (activeRel) {
               state.selectedHostedRelease = activeRel.id;
             }
-            appendCliLog('$ ord hosted status --json', window.OrdCliEnvelope.buildHosted('status', st));
+            appendCliLog('$ ord hosted status --json', window.OrdCliEnvelope.buildHosted('status', statusIn()));
             var msg = 'Focused active policy release v' + st.active_policy_version + '.';
             document.getElementById('hosted-sync-feedback').textContent = msg;
             announceStatus(msg);
@@ -682,7 +686,7 @@
             preset.preview_digest = computeHostedPreviewDigest(preset, state.hostedDisabledItems);
             appendCliLog(
               '$ ord hosted preview --target ' + preset.target + ' --json',
-              window.OrdCliEnvelope.buildHosted('preview', preset)
+              window.OrdCliEnvelope.buildHosted('preview', previewIn(preset))
             );
             announceStatus('Preview target set to ' + preset.target + '.');
             renderHostedPolicy();
@@ -698,7 +702,7 @@
             preset.preview_digest = computeHostedPreviewDigest(preset, state.hostedDisabledItems);
             appendCliLog(
               '$ ord hosted preview --target ' + preset.target + ' --json',
-              window.OrdCliEnvelope.buildHosted('preview', preset)
+              window.OrdCliEnvelope.buildHosted('preview', previewIn(preset))
             );
             announceStatus('Retention updated to ' + preset.retention_days + 'd.');
             renderHostedPolicy();
@@ -714,7 +718,7 @@
             preset.preview_digest = computeHostedPreviewDigest(preset, state.hostedDisabledItems);
             appendCliLog(
               '$ ord hosted preview --target ' + preset.target + ' --json',
-              window.OrdCliEnvelope.buildHosted('preview', preset)
+              window.OrdCliEnvelope.buildHosted('preview', previewIn(preset))
             );
             announceStatus('Export window updated to ' + preset.cancellation_export_days + 'd.');
             renderHostedPolicy();
@@ -728,7 +732,7 @@
             copyValueText('Preview digest', preset.preview_digest, document.getElementById('hosted-policy-feedback'), '[data-copy-reveal="' + key + '"]');
             appendCliLog(
               '$ ord hosted preview --target ' + preset.target + ' --json',
-              window.OrdCliEnvelope.buildHosted('preview', preset)
+              window.OrdCliEnvelope.buildHosted('preview', previewIn(preset))
             );
             renderHostedPolicy();
           });
@@ -795,12 +799,7 @@
             preset.preview_digest = computeHostedPreviewDigest(preset, state.hostedDisabledItems);
             appendCliLog(
               '$ ord hosted preview --target ' + preset.target + ' --json',
-              window.OrdCliEnvelope.buildHosted('preview', {
-                target: preset.target,
-                toggled: kind + ':' + val,
-                enabled: isEnabled,
-                preview_digest: preset.preview_digest
-              })
+              window.OrdCliEnvelope.buildHosted('preview', previewIn(preset))
             );
             announceStatus(
               (isEnabled ? 'Enabled ' : 'Disabled ') + val + ' in enrollment preview.'
@@ -858,7 +857,7 @@
               state.selectedHostedRelease = nextRel.id;
               appendCliLog(
                 '$ ord hosted policy-import ' + nextRel.id + ' --dry-run --json',
-                window.OrdCliEnvelope.buildHosted('policy-import', Object.assign({ dry_run: true }, nextRel))
+                window.OrdCliEnvelope.buildHosted('policy-import', policyIn(nextRel, true))
               );
               announceStatus('Switched policy release to v' + nextRel.version + '.');
               renderHostedPolicy();
@@ -885,7 +884,7 @@
             announceStatus(dryRunMsg);
             appendCliLog(
               '$ ord hosted policy-import ' + release.id + ' --dry-run --json',
-              window.OrdCliEnvelope.buildHosted('policy-import', Object.assign({ dry_run: true }, release))
+              window.OrdCliEnvelope.buildHosted('policy-import', policyIn(release, true))
             );
           });
         }

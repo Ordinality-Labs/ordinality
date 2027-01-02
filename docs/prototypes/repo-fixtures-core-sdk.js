@@ -658,16 +658,18 @@
         enrolled: true,
         sync_enabled: true,
         team: '2203ccddeeff00112233445566778899',
+        repository: '220311223344556677889900aabbccdd',
         target: 'refs/heads/main',
         authority_journal: 'cc33dd44ee55ff6677889900aa11bb22',
-        trusted_policy_publisher: '2203e2d3c4b5a69788796a5b4c3d2e1f',
-        witness_roster_digest: '22037c6d5e4f3a2b1c0d9e8f7a6b5c4d',
+        target_log: 'dd44ee55ff6677889900aa11bb22cc33',
+        trusted_policy_publisher: '2203e2d3c4b5a69788796a5b4c3d2e1f2203e2d3c4b5a69788796a5b4c3d2e1f2203e2d3c4b5a69788796a5b4c3d2e1f',
+        witness_roster_digest: '22037c6d5e4f3a2b1c0d9e8f7a6b5c4d22037c6d5e4f3a2b1c0d9e8f7a6b5c4d22037c6d5e4f3a2b1c0d9e8f7a6b5c4d',
         active_policy_version: 2
       },
       enrollment: {
         preview_file: 'enrollment-preview.bin',
         publisher_key_file: 'policy-publisher-core-sdk.pub',
-        pin_digest: '220391a20b8f34d65e12a9c0f8b7d6e5432109fedcba8765432109fedcba8765',
+        pin_digest: '220391a20b8f34d65e12a9c0f8b7d6e5432109fedcba8765432109fedcba8765220391a20b8f34d65e12a9c0f8b7d6e5',
         publisher_trusted: true,
         enrolled_at: '2026-12-23T15:30:00Z'
       },
@@ -685,29 +687,31 @@
         'strict-evidence': {
           label: 'Strict Evidence Only',
           target: 'refs/heads/main',
-          grants: ['enrolled_reader', 'policy_publisher', 'evidence_writer'],
-          transfers: ['policy_distribution', 'evidence_retention'],
-          evidence: ['enrollment_metadata', 'policy_releases', 'accepted_proof_bytes'],
+          grants: ['enrolled-reader', 'policy-publisher', 'evidence-writer'],
+          transfers: ['policy-distribution', 'evidence-retention'],
+          evidence: ['enrollment-metadata', 'policy-releases', 'accepted-proof-bytes'],
           retention_days: 90,
           cancellation_export_days: 30,
-          preview_digest: '220391a20b8f34d65e12a9c0f8b7d6e5432109fedcba8765432109fedcba8765'
+          preview_digest: '220391a20b8f34d65e12a9c0f8b7d6e5432109fedcba8765432109fedcba8765220391a20b8f34d65e12a9c0f8b7d6e5'
         },
         'full-audit': {
           label: 'Full Team Audit',
           target: 'refs/heads/main',
-          grants: ['enrolled_reader', 'policy_publisher', 'witness_submitter', 'audit_reader'],
-          transfers: ['policy_distribution', 'witness_operations', 'evidence_retention'],
-          evidence: ['enrollment_metadata', 'policy_releases', 'accepted_proof_bytes', 'acw_evidence'],
+          grants: ['enrolled-reader', 'policy-publisher', 'witness-submitter', 'audit-reader'],
+          transfers: ['policy-distribution', 'witness-operations', 'evidence-retention'],
+          evidence: ['enrollment-metadata', 'policy-releases', 'accepted-proof-bytes', 'acw-evidence'],
           retention_days: 365,
           cancellation_export_days: 60,
-          preview_digest: '220244c81e0d73b56c21f8a9e7d6c5b4321098abcdef7654321098abcdef7654'
+          preview_digest: '220244c81e0d73b56c21f8a9e7d6c5b4321098abcdef7654321098abcdef7654220244c81e0d73b56c21f8a9e7d6c5b4'
         }
       },
       policyReleases: [
         {
           id: 'policy-sdk-v2-draft.rec',
           version: 3,
-          publisher: '2203e2d3c4b5a697',
+          policy_id: '22035e6f7a8b9c0d1e2f3a4b5c6d7e8f22035e6f7a8b9c0d1e2f3a4b5c6d7e8f22035e6f7a8b9c0d1e2f3a4b5c6d7e8f',
+          digest: '2203c3d4e5f60718293a4b5c6d7e8f902203c3d4e5f60718293a4b5c6d7e8f902203c3d4e5f60718293a4b5c6d7e8f90',
+          publisher: '2203e2d3c4b5a69788796a5b4c3d2e1f2203e2d3c4b5a69788796a5b4c3d2e1f2203e2d3c4b5a69788796a5b4c3d2e1f',
           signature_valid: true,
           chain_continuous: true,
           activated: false,
@@ -716,7 +720,9 @@
         {
           id: 'policy-sdk-v1.rec',
           version: 2,
-          publisher: '2203e2d3c4b5a697',
+          policy_id: '22035e6f7a8b9c0d1e2f3a4b5c6d7e8f22035e6f7a8b9c0d1e2f3a4b5c6d7e8f22035e6f7a8b9c0d1e2f3a4b5c6d7e8f',
+          digest: '2202b2c3d4e5f60718293a4b5c6d7e8f2202b2c3d4e5f60718293a4b5c6d7e8f2202b2c3d4e5f60718293a4b5c6d7e8f',
+          publisher: '2203e2d3c4b5a69788796a5b4c3d2e1f2203e2d3c4b5a69788796a5b4c3d2e1f2203e2d3c4b5a69788796a5b4c3d2e1f',
           signature_valid: true,
           chain_continuous: true,
           activated: true,
