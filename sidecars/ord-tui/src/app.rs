@@ -9,6 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app_commands::{LogTargetSelection, PendingExternalCommand};
 use crate::app_diff::OplogTargetSelection;
+use crate::app_log_preview::{LogStatCache, LogStatPreview};
 use crate::app_mouse::MouseState;
 use crate::app_status_preview::StatusDiffPreview;
 use crate::client::OrdClient;
@@ -233,6 +234,8 @@ pub struct App {
     pub log_scroll: u16,
     pub log_revset: Option<String>,
     pub log_target_select: Option<LogTargetSelection>,
+    pub(crate) log_stat_preview: LogStatPreview,
+    pub(crate) log_stat_cache: LogStatCache,
 
     pub diff: DiffData,
     pub diff_selected: usize,
@@ -314,6 +317,7 @@ pub struct App {
     pub(crate) in_flight: HashSet<RequestId>,
     pub(crate) latest_tab_req: [Option<RequestId>; Tab::ALL.len()],
     pub(crate) latest_status_preview_req: Option<RequestId>,
+    pub(crate) latest_log_stat_req: Option<RequestId>,
     pub(crate) latest_blame_req: Option<RequestId>,
     pub(crate) latest_conflict_preview_req: Option<RequestId>,
     pub(crate) latest_agent_detail_req: Option<RequestId>,
@@ -339,6 +343,7 @@ pub struct App {
     pub spinner_tick: u64,
     pub(crate) selection_debounce: Duration,
     pub(crate) pending_status_preview_debounce: Option<(String, Instant)>,
+    pub(crate) pending_log_stat_debounce: Option<(String, Instant)>,
     pub(crate) pending_blame_debounce: Option<(String, Instant)>,
     pub(crate) pending_conflict_debounce: Option<(String, Instant)>,
     pub(crate) pending_agent_debounce: Option<(String, Instant)>,
@@ -405,6 +410,8 @@ impl App {
             log_scroll: 0,
             log_revset: None,
             log_target_select: None,
+            log_stat_preview: LogStatPreview::Idle,
+            log_stat_cache: LogStatCache::default(),
             diff: DiffData::default(),
             diff_selected: 0,
             diff_scroll: 0,
@@ -476,6 +483,7 @@ impl App {
             in_flight: HashSet::new(),
             latest_tab_req: [None; Tab::ALL.len()],
             latest_status_preview_req: None,
+            latest_log_stat_req: None,
             latest_blame_req: None,
             latest_conflict_preview_req: None,
             latest_agent_detail_req: None,
@@ -501,6 +509,7 @@ impl App {
             spinner_tick: 0,
             selection_debounce: SELECTION_DEBOUNCE,
             pending_status_preview_debounce: None,
+            pending_log_stat_debounce: None,
             pending_blame_debounce: None,
             pending_conflict_debounce: None,
             pending_agent_debounce: None,
@@ -512,6 +521,7 @@ impl App {
     pub fn is_loading(&self) -> bool {
         !self.in_flight.is_empty()
             || self.pending_status_preview_debounce.is_some()
+            || self.pending_log_stat_debounce.is_some()
             || self.pending_blame_debounce.is_some()
             || self.pending_conflict_debounce.is_some()
             || self.pending_agent_debounce.is_some()
@@ -582,6 +592,8 @@ impl App {
     pub fn shutdown(&mut self) {
         self.pending_status_preview_debounce = None;
         self.latest_status_preview_req = None;
+        self.pending_log_stat_debounce = None;
+        self.latest_log_stat_req = None;
         self.pending_blame_debounce = None;
         self.pending_conflict_debounce = None;
         self.pending_agent_debounce = None;
@@ -627,6 +639,9 @@ impl App {
         if self.active_tab == Tab::Diff && tab != Tab::Diff {
             self.diff_return_tab = None;
         }
+        if self.active_tab == Tab::Log && tab != Tab::Log {
+            self.cancel_log_stat_preview_request();
+        }
         if self.active_tab == Tab::Oplog && tab != Tab::Oplog {
             self.pending_oplog_debounce = None;
             self.latest_oplog_detail_req = None;
@@ -640,6 +655,17 @@ impl App {
         self.stop_pane_search_editing();
         self.clear_cached_pane_scroll_bounds();
         self.ensure_tab_loaded(tab);
+        if tab == Tab::Log
+            && self.tab_states[Tab::Log.index()] == TabLoadState::Loaded
+            && self.selected_log_revision().is_some()
+            && !matches!(
+                &self.log_stat_preview,
+                LogStatPreview::Loaded { revision, .. }
+                    if self.selected_log_revision().is_some_and(|r| r.revision == *revision)
+            )
+        {
+            self.schedule_log_stat_preview_debounce();
+        }
     }
 
     /// Dispatches a background fetch for `tab` only if it is `Unloaded` or `Dirty`.
@@ -667,6 +693,7 @@ impl App {
         self.tab_states.fill(TabLoadState::Dirty);
         self.loaded_tabs = [false; Tab::ALL.len()];
         self.invalidate_status_preview();
+        self.invalidate_log_stat_preview();
     }
 
     /// Marks all tabs dirty and refreshes only the currently active tab in the background.
