@@ -1,6 +1,7 @@
 import re
 
 from ci_scope_test_support import ROOT
+from harness_helpers import read_check_workflow_suite_text
 
 
 class CiScopeWorkflowActionsMixin:
@@ -14,7 +15,7 @@ class CiScopeWorkflowActionsMixin:
         conventions_text = (ROOT / "docs" / "agent-context" / "conventions.md").read_text(
             encoding="utf-8"
         )
-        check_yml = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        check_yml = read_check_workflow_suite_text(ROOT)
         scope_sh = (ROOT / "scripts" / "ci-scope.sh").read_text(encoding="utf-8")
 
         for token in (
@@ -65,7 +66,7 @@ class CiScopeWorkflowActionsMixin:
             return match.group(1)
 
         for cold_job in ("linux_sign_action_cold", "linux_verify_proof_action_cold"):
-            self.assertIn("needs.scope.outputs.action_cold == 'true'", job_if_line(cold_job))
+            self.assertIn("inputs.action_cold == 'true'", job_if_line(cold_job))
 
         for gated_job in (
             "windows_secondary_fault_build",
@@ -75,10 +76,10 @@ class CiScopeWorkflowActionsMixin:
             self.assertNotIn("cache_pruning", job_if_line(gated_job))
 
         for ord_tui_job in ("windows_ord_tui", "macos_ord_tui"):
-            self.assertIn("needs.scope.outputs.ord_tui == 'true'", job_if_line(ord_tui_job))
+            self.assertIn("inputs.ord_tui == 'true'", job_if_line(ord_tui_job))
 
         for vscode_job in ("windows_vscode_extension", "macos_vscode_extension"):
-            self.assertIn("needs.scope.outputs.vscode_extension == 'true'", job_if_line(vscode_job))
+            self.assertIn("inputs.vscode_extension == 'true'", job_if_line(vscode_job))
 
         self.assertIn("python3 docs/prototypes/run_browser_tests.py", check_yml)
         self.assertIn("helm lint deploy/helm/ordinality-appliance", check_yml)

@@ -1,0 +1,801 @@
+name: linux-satellites
+
+on:
+  workflow_call:
+    inputs:
+      skip:
+        required: true
+        type: string
+      cache_bucket:
+        required: true
+        type: string
+      cache_pruning:
+        required: true
+        type: string
+      linux_rust:
+        required: true
+        type: string
+      appliance_container:
+        required: true
+        type: string
+      sentry_sidecar:
+        required: true
+        type: string
+      ord_tui:
+        required: true
+        type: string
+      ord_mcp:
+        required: true
+        type: string
+      vscode_extension:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  linux_appliance_container:
+    name: check (linux appliance container)
+    if: inputs.skip != 'true' && inputs.appliance_container == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Validate appliance Compose configuration
+        run: |
+          set -euo pipefail
+          docker compose -f deploy/appliance/docker-compose.yml config --quiet
+          APPLIANCE_LICENSE_FILE=/tmp/license.txt \
+            docker compose -f deploy/appliance/docker-compose.yml config --quiet
+          APPLIANCE_LOCAL_EVALUATION_PILOT=true \
+            docker compose -f deploy/appliance/docker-compose.yml config --quiet
+      - name: Lint and render appliance Helm chart
+        run: |
+          set -euo pipefail
+          if helm template ordinality-ci deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder >/dev/null 2>&1; then
+            echo "Expected missing Helm license configuration to fail rendering" >&2
+            exit 1
+          fi
+          helm lint deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set license.existingSecret=ci-vendor-license
+          helm lint deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set license.localEvaluationPilot=true
+          rendered_secret="$(helm template ordinality-ci deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set license.existingSecret=ci-vendor-license \
+            --set oidc.jwksUri=https://idp.example.com/.well-known/jwks.json \
+            --set oidc.jwksRefreshSecs=300 \
+            -s templates/bootstrap-job.yaml)"
+          printf "%s\n" "$rendered_secret" | grep -Fq -- '--license-file "/etc/ordinality/license/license.txt"'
+          printf "%s\n" "$rendered_secret" | grep -Fq "secretName: ci-vendor-license"
+          printf "%s\n" "$rendered_secret" | grep -Fq "readOnly: true"
+          rendered_pilot="$(helm template ordinality-ci deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set license.localEvaluationPilot=true \
+            --set oidc.jwksUri=https://idp.example.com/.well-known/jwks.json \
+            --set oidc.jwksRefreshSecs=300 \
+            -s templates/bootstrap-job.yaml)"
+          printf "%s\n" "$rendered_pilot" | grep -Fq -- "--local-evaluation-pilot"
+          rendered_siem="$(helm template ordinality-ci deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set license.existingSecret=ci-vendor-license \
+            --set admin.existingTokenSecret=ordinality-admin-tokens \
+            --set audit.siemPush.webhookUrl=https://siem.example.com/services/collector/event \
+            --set audit.siemPush.format=splunk_hec \
+            --set audit.siemPush.existingAuthSecret=ordinality-siem-auth \
+            -s templates/hosted-service.yaml)"
+          printf "%s\n" "$rendered_siem" | grep -Fq "name: ordinality-admin-tokens"
+          printf "%s\n" "$rendered_siem" | grep -Fq 'value: "https://siem.example.com/services/collector/event"'
+          printf "%s\n" "$rendered_siem" | grep -Fq 'value: "splunk_hec"'
+          printf "%s\n" "$rendered_siem" | grep -Fq "name: ordinality-siem-auth"
+          if helm template ordinality-ci deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set license.existingSecret=ci-vendor-license \
+            --set license.localEvaluationPilot=true >/dev/null 2>&1; then
+            echo "Expected conflicting Helm license configuration to fail rendering" >&2
+            exit 1
+          fi
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Restore target cache
+        id: appliance_target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target-appliance
+          key: rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/build-appliance-binaries.sh', 'scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}
+          restore-keys: |
+            rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/build-appliance-binaries.sh', 'scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from appliance target cache
+        if: runner.environment == 'github-hosted' && steps.appliance_target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target-appliance
+      - name: Prepare appliance target cache pruning
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.appliance_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true'))
+        run: |
+          mkdir -p target-appliance
+          rm -f "${RUNNER_TEMP}/appliance-active-units.jsonl"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target-appliance --marker "${RUNNER_TEMP}/appliance-target-cache-marker.json"
+      - name: Pull or build Bookworm builder-base image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_ACTOR: ${{ github.actor }}
+          PUSH_BUILDER_BASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: bash scripts/ci-appliance-builder-image.sh
+      - name: Build appliance binaries in Bookworm container
+        run: |
+          set -euo pipefail
+          mkdir -p "${HOME}/.cargo/registry" "${HOME}/.cargo/git" target-appliance dist-appliance-ci
+          rm -f "${RUNNER_TEMP}/appliance-active-units.jsonl"
+          docker run --rm \
+            -v "${PWD}:/src" \
+            -v "${HOME}/.cargo/registry:/tmp/cargo-home/registry" \
+            -v "${HOME}/.cargo/git:/tmp/cargo-home/git" \
+            -v "${PWD}/target-appliance:/cache/target" \
+            -v "${PWD}/dist-appliance-ci:/out" \
+            -v "${RUNNER_TEMP}:/runner-temp" \
+            -w /src \
+            -e "HOST_UID=$(id -u)" \
+            -e "HOST_GID=$(id -g)" \
+            ordinality-appliance-builder:ci \
+            bash -euo pipefail -c '
+              mkdir -p /tmp/cargo-home
+              chown "${HOST_UID}:${HOST_GID}" /tmp/cargo-home
+              setpriv --reuid="${HOST_UID}" --regid="${HOST_GID}" --clear-groups \
+                env HOME=/tmp/cargo-home CARGO_HOME=/tmp/cargo-home \
+                bash /src/scripts/build-appliance-binaries.sh \
+                  --target-dir /cache/target \
+                  --out-dir /out \
+                  --active-units-file /runner-temp/appliance-active-units.jsonl
+            '
+      - name: Build appliance container image
+        run: |
+          set -euo pipefail
+          docker build -f deploy/appliance/Dockerfile --target runtime-prebuilt --build-context prebuilt=dist-appliance-ci -t ordinality-appliance:ci-smoke .
+      - name: Verify appliance OCI metadata and bootstrap contracts
+        run: |
+          set -euo pipefail
+          actual_license="$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.licenses" }}' ordinality-appliance:ci-smoke)"
+          if [ "$actual_license" != "LicenseRef-Ordinality-Commercial" ]; then
+            echo "Expected org.opencontainers.image.licenses=LicenseRef-Ordinality-Commercial, got: $actual_license" >&2
+            exit 1
+          fi
+          docker run --rm --entrypoint /bin/sh ordinality-appliance:ci-smoke -ec '
+            for bin in \
+              /usr/local/bin/pqvcs-m8-production-service \
+              /usr/local/bin/pqvcs-hosted-service \
+              /usr/local/bin/pqvcs-appliance; do
+              test -x "$bin"
+            done
+            /usr/local/bin/pqvcs-appliance --help
+            /usr/local/bin/pqvcs-hosted-service daemon --help
+            if /usr/local/bin/pqvcs-m8-production-service --help; then
+              :
+            else
+              output="$(/usr/local/bin/pqvcs-m8-production-service --help 2>&1 || true)"
+              printf "%s\n" "$output"
+              printf "%s\n" "$output" | grep -Fq "usage: pqvcs-m8-production-service"
+            fi
+            if missing_out="$(/usr/local/bin/pqvcs-appliance bootstrap --output-dir /tmp/ci-bootstrap-missing --skip-db 2>&1)"; then
+              echo "Expected bootstrap without license flags to fail closed" >&2
+              exit 1
+            fi
+            printf "%s\n" "$missing_out"
+            printf "%s\n" "$missing_out" | grep -Fq "ERR_LICENSE_MISSING"
+            /usr/local/bin/pqvcs-appliance bootstrap \
+              --output-dir /tmp/ci-bootstrap-pilot \
+              --skip-db \
+              --local-evaluation-pilot
+            test -s /tmp/ci-bootstrap-pilot/service-config.json
+            test -s /tmp/ci-bootstrap-pilot/license.txt
+            /usr/local/bin/pqvcs-appliance license-status --appliance-dir /tmp/ci-bootstrap-pilot
+          '
+      - name: Prune stale appliance target artifacts
+        id: prune_appliance_target_cache
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.appliance_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CACHE_MATCHED_KEY: ${{ steps.appliance_target_cache.outputs.cache-matched-key }}
+          CACHE_KEY_PREFIX: rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/build-appliance-binaries.sh', 'scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+        run: |
+          marker_path="${RUNNER_TEMP}/appliance-target-cache-marker.json"
+          prune_args=(--target target-appliance --marker "$marker_path" --active-units "${RUNNER_TEMP}/appliance-active-units.jsonl" --github-output "$GITHUB_OUTPUT")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          if [[ -n "$CACHE_MATCHED_KEY" && "$CACHE_MATCHED_KEY" == "${CACHE_KEY_PREFIX}"* ]]; then
+            prune_args+=(--require-rebuilt-to-save)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            rm -rf \
+              target-appliance/release/incremental \
+              target-appliance/release/pqvcs-m8-production-service \
+              target-appliance/release/pqvcs-m8-production-service.d \
+              target-appliance/release/pqvcs-hosted-service \
+              target-appliance/release/pqvcs-hosted-service.d \
+              target-appliance/release/pqvcs-appliance \
+              target-appliance/release/pqvcs-appliance.d \
+              target-appliance/release/deps/pqvcs_m8_production_service-* \
+              target-appliance/release/deps/pqvcs_hosted_service-* \
+              target-appliance/release/deps/pqvcs_appliance-*
+          fi
+      - name: Save appliance target cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.appliance_target_cache.outputs.cache-hit != 'true' && steps.prune_appliance_target_cache.outputs.should_save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target-appliance
+          key: ${{ steps.appliance_target_cache.outputs.cache-primary-key }}
+
+  linux_sentry_sidecar:
+    name: check (linux sentry sidecar)
+    if: inputs.skip != 'true' && inputs.sentry_sidecar == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
+      - name: Cache sidecar Cargo registry
+        uses: ./actions/cargo-registry-cache
+        with:
+          lockfile: sidecars/sentry-telemetry/Cargo.lock
+          key-prefix: sentry-sidecar-cargo-registry-packed
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Restore sidecar AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          prefix-path: ~/.cache/aws-lc-prefix
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cargo-lock: sidecars/sentry-telemetry/Cargo.lock
+          cargo-toml: sidecars/sentry-telemetry/Cargo.toml
+          cargo-config: .cargo/config.toml
+      - name: Restore sidecar target cache
+        id: sidecar_target_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sidecars/sentry-telemetry/target
+          key: sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.toml') }}-${{ inputs.cache_bucket }}
+          restore-keys: |
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.sidecar_target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.sidecar_target_cache.outputs.cache-matched-key == ''
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Restore source mtimes from sidecar target cache
+        if: steps.sidecar_target_cache.outputs.cache-matched-key != ''
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target sidecars/sentry-telemetry/target --repo . --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/sentry-telemetry
+      - name: Prepare sidecar target cache pruning
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true')
+        shell: bash
+        run: |
+          : > "${RUNNER_TEMP}/sidecar-active-units.jsonl"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target sidecars/sentry-telemetry/target --marker "${RUNNER_TEMP}/sidecar-target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${RUNNER_TEMP}/sidecar-active-units.jsonl" >> "$GITHUB_ENV"
+      - name: Restore cargo-deny advisory-db cache
+        id: cargo_deny_advisory_db_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/advisory-dbs
+          key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache_bucket }}
+          restore-keys: |
+            cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-
+      - name: Validate Sentry telemetry sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
+          python3 scripts/run-active-units.py -- cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+          python3 scripts/check-sidecar-deny.py --sidecar sentry-telemetry
+          python3 scripts/run-active-units.py -- cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+      - name: Extract sidecar AWS-LC static prefix
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
+        run: python3 scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix --target-dir sidecars/sentry-telemetry/target --cargo-lock sidecars/sentry-telemetry/Cargo.lock --repo-root sidecars/sentry-telemetry --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
+      - name: Save sidecar AWS-LC static prefix cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_prefix.outputs.key }}
+      - name: Prune stale sidecar target artifacts
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true')
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/prune-target-cache.py --target sidecars/sentry-telemetry/target --repo . --marker "${RUNNER_TEMP}/sidecar-target-cache-marker.json" --active-units "${RUNNER_TEMP}/sidecar-active-units.jsonl" --strip-test-artifacts --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/sentry-telemetry $([[ "$EVENT_NAME" == "pull_request" ]] && echo --dry-run)
+      - name: Save sidecar target cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: sidecars/sentry-telemetry/target
+          key: ${{ steps.sidecar_target_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  linux_ord_tui:
+    name: check (linux ord-tui)
+    if: "!cancelled() && inputs.skip != 'true' && inputs.ord_tui == 'true'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+      ORD_BUILD_COMMIT: ci-build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download Linux ord binary
+        if: inputs.linux_rust == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-ord-binary
+          path: target/debug
+      - name: Verify downloaded ord binary
+        if: inputs.linux_rust == 'true'
+        shell: bash
+        run: |
+          chmod +x target/debug/ord
+          test -x target/debug/ord
+      - name: Compute ord binary cache key (standalone)
+        id: ord_cache_key
+        if: inputs.linux_rust != 'true'
+        shell: bash
+        run: |
+          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli)"
+          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
+      - name: Restore ord binary cache (standalone)
+        id: ord_cache
+        if: inputs.linux_rust != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+      - name: Restore Zstd static prefix
+        id: zstd_prefix
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-zstd-prefix
+      - name: Restore target cache
+        id: target_cache
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-r${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Restore ord-tui target cache
+        id: ord_tui_target_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sidecars/ord-tui/target
+          key: ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('sidecars/ord-tui/Cargo.toml') }}-${{ inputs.cache_bucket }}
+          restore-keys: |
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && (steps.ord_tui_target_cache.outputs.cache-matched-key == '' || (inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == ''))
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.ord_tui_target_cache.outputs.cache-matched-key == '' || (inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == '')
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Build ord CLI binary
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
+      - name: Restore source mtimes from ord-tui target cache
+        if: steps.ord_tui_target_cache.outputs.cache-matched-key != ''
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target sidecars/ord-tui/target --repo . --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-tui
+      - name: Prepare ord-tui target cache pruning
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true')
+        shell: bash
+        run: |
+          : > "${RUNNER_TEMP}/ord-tui-active-units.jsonl"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target sidecars/ord-tui/target --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${RUNNER_TEMP}/ord-tui-active-units.jsonl" >> "$GITHUB_ENV"
+      - name: Restore cargo-deny advisory-db cache
+        id: cargo_deny_advisory_db_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/advisory-dbs
+          key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache_bucket }}
+          restore-keys: |
+            cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-
+      - name: Validate ord-tui sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
+          python3 scripts/run-active-units.py -- cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+          python3 scripts/check-sidecar-deny.py --sidecar ord-tui
+          python3 scripts/run-active-units.py -- cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
+      - name: Prune stale ord-tui target artifacts
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true')
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/prune-target-cache.py --target sidecars/ord-tui/target --repo . --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json" --active-units "${RUNNER_TEMP}/ord-tui-active-units.jsonl" --strip-test-artifacts --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-tui $([[ "$EVENT_NAME" == "pull_request" ]] && echo --dry-run)
+      - name: Save ord-tui target cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: sidecars/ord-tui/target
+          key: ${{ steps.ord_tui_target_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  linux_ord_mcp:
+    name: check (linux ord-mcp)
+    if: "!cancelled() && inputs.skip != 'true' && inputs.ord_mcp == 'true'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+      ORD_BUILD_COMMIT: ci-build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download Linux ord binary
+        if: inputs.linux_rust == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-ord-binary
+          path: target/debug
+      - name: Verify downloaded ord binary
+        if: inputs.linux_rust == 'true'
+        shell: bash
+        run: |
+          chmod +x target/debug/ord
+          test -x target/debug/ord
+      - name: Compute ord binary cache key (standalone)
+        id: ord_cache_key
+        if: inputs.linux_rust != 'true'
+        shell: bash
+        run: |
+          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli)"
+          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
+      - name: Restore ord binary cache (standalone)
+        id: ord_cache
+        if: inputs.linux_rust != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+      - name: Restore Zstd static prefix
+        id: zstd_prefix
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-zstd-prefix
+      - name: Restore target cache
+        id: target_cache
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-r${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Restore ord-mcp target cache
+        id: ord_mcp_target_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sidecars/ord-mcp/target
+          key: ord-mcp-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-mcp/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('sidecars/ord-mcp/Cargo.toml') }}-${{ inputs.cache_bucket }}
+          restore-keys: |
+            ord-mcp-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-mcp/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            ord-mcp-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-mcp/Cargo.lock') }}-
+            ord-mcp-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && (steps.ord_mcp_target_cache.outputs.cache-matched-key == '' || (inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == ''))
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.ord_mcp_target_cache.outputs.cache-matched-key == '' || (inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == '')
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Build ord CLI binary
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
+      - name: Restore source mtimes from ord-mcp target cache
+        if: steps.ord_mcp_target_cache.outputs.cache-matched-key != ''
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target sidecars/ord-mcp/target --repo . --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-mcp
+      - name: Prepare ord-mcp target cache pruning
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_mcp_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true')
+        shell: bash
+        run: |
+          : > "${RUNNER_TEMP}/ord-mcp-active-units.jsonl"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target sidecars/ord-mcp/target --marker "${RUNNER_TEMP}/ord-mcp-target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${RUNNER_TEMP}/ord-mcp-active-units.jsonl" >> "$GITHUB_ENV"
+      - name: Restore cargo-deny advisory-db cache
+        id: cargo_deny_advisory_db_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/advisory-dbs
+          key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache_bucket }}
+          restore-keys: |
+            cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-
+      - name: Validate ord-mcp sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path sidecars/ord-mcp/Cargo.toml -- --check
+          python3 scripts/run-active-units.py -- cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
+          python3 scripts/check-sidecar-deny.py --sidecar ord-mcp
+          python3 scripts/run-active-units.py -- cargo nextest run --locked --manifest-path sidecars/ord-mcp/Cargo.toml
+      - name: Prune stale ord-mcp target artifacts
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_mcp_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true')
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/prune-target-cache.py --target sidecars/ord-mcp/target --repo . --marker "${RUNNER_TEMP}/ord-mcp-target-cache-marker.json" --active-units "${RUNNER_TEMP}/ord-mcp-active-units.jsonl" --strip-test-artifacts --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-mcp $([[ "$EVENT_NAME" == "pull_request" ]] && echo --dry-run)
+      - name: Save ord-mcp target cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_mcp_target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: sidecars/ord-mcp/target
+          key: ${{ steps.ord_mcp_target_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  linux_vscode_extension:
+    name: check (linux vscode extension)
+    if: "!cancelled() && inputs.skip != 'true' && inputs.vscode_extension == 'true'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+      ORD_BUILD_COMMIT: ci-build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download Linux ord binary
+        if: inputs.linux_rust == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-ord-binary
+          path: target/debug
+      - name: Verify downloaded ord binary
+        if: inputs.linux_rust == 'true'
+        shell: bash
+        run: |
+          chmod +x target/debug/ord
+          test -x target/debug/ord
+      - name: Compute ord binary cache key (standalone)
+        id: ord_cache_key
+        if: inputs.linux_rust != 'true'
+        shell: bash
+        run: |
+          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli)"
+          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
+      - name: Restore ord binary cache (standalone)
+        id: ord_cache
+        if: inputs.linux_rust != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}
+      - name: Setup pinned Rust toolchain
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-ci-tools
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Cache Cargo registry and tools
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/cargo-registry-cache
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+      - name: Restore Zstd static prefix
+        id: zstd_prefix
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-zstd-prefix
+      - name: Restore target cache
+        id: target_cache
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-r${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && (runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == '')
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Restore source mtimes from target cache
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Restore npm cache
+        id: npm_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-${{ hashFiles('editors/vscode/package-lock.json') }}
+          restore-keys: |
+            node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-
+      - name: Build ord CLI binary
+        if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
+      - name: Test and package VS Code extension
+        working-directory: editors/vscode
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm test
+          npm run package
+          shopt -s nullglob
+          vsix_files=(ordinality-vscode-*.vsix)
+          if [[ "${#vsix_files[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one .vsix artifact, found ${#vsix_files[@]}" >&2
+            exit 1
+          fi
+          test -s "${vsix_files[0]}"
+          python3 -m zipfile -t "${vsix_files[0]}"
+      - name: Save npm cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.npm_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+

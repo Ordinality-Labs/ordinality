@@ -119,7 +119,7 @@ FAIL_CLOSED_PATTERNS = (
     "scripts/ci_scope_graph.py",
     "scripts/ci_scope_graph_cache.py",
     "scripts/ci_scope_fixture_patterns.py",
-    CHECK_WORKFLOW_PATH,
+    CHECK_WORKFLOW_PATH, ".github/workflows/windows-checks.yml", ".github/workflows/macos-checks.yml",
 )
 
 # Binary replay inputs exercised by the E5 lane (docs/m8/test_qualification_cases.py).
@@ -140,7 +140,7 @@ E5_BINARY_REPLAY_PATTERNS = (
 NON_RUST_ALLOWLIST_PATTERNS = (
     ".github/workflows/*", "book.toml", "docs/*", "site/*", "*.md",
     ".kiro/*", ".agents/*", ".claude/*", ".codex/*", ".cursor/*", ".factory/*", ".opencode/*", ".pi/*", ".entire/*",
-    "scripts/automation/*", "scripts/ci-scope.sh", "scripts/ci_scope_helper.py", "scripts/ci_scope_lock_diff.py", "scripts/ci_scope_workflow_*.py",
+    "scripts/automation/*", "scripts/ci-gate-*.sh", "scripts/ci-scope.sh", "scripts/ci_scope_helper.py", "scripts/ci_scope_lock_diff.py", "scripts/ci_scope_workflow_*.py",
     "scripts/ci-runner/*", "scripts/ci_runner_staleness.py", "scripts/m8_lab/*",
     "LICENSE*", "NOTICE", ".gitignore", ".gitattributes", ".ignore", "crates/.ignore", "scripts/.ignore",
     ".spannercgignore", "spannercg.json", ".mergify.yml", ".githooks/*", "scripts/staged_rustfmt.py",
@@ -177,7 +177,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/rust_lexer.py",
     "scripts/check-python-imports.py",
     "scripts/check_python_imports.py",
-    "scripts/test_check_python_imports.py",
+    "scripts/test_check_python_imports.py", "scripts/audit_root.py", "scripts/test_audit_root_split_tree.py",
     "scripts/check-cli-mldsa-cfg.py",
     "scripts/check_cli_mldsa_cfg.py",
     "scripts/check-archive-bin-allowlist.py", "scripts/check_archive_bin_allowlist.py", "scripts/check-test-target-hygiene.py", "scripts/check_test_target_hygiene.py", "scripts/test_check_test_target_hygiene.py",
@@ -257,12 +257,12 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "scripts/aws-lc-prefix.py", "scripts/aws_lc_prefix.py", "scripts/zstd-prefix.py", "scripts/zstd_prefix.py",
     "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
     "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py", "scripts/partition_nextest_archive_io.py",
-    "actions/batch-upload-artifacts/*", "actions/cargo-registry-cache/*",
+    "actions/batch-upload-artifacts/*", "actions/cargo-registry-cache/*", "actions/disable-windows-defender/*", "actions/download-artifact-retry/*",
     "actions/export-gha-cache-env/*", "actions/restore-aws-lc-prefix/*", "actions/restore-zstd-prefix/*",
     "actions/setup-ci-tools/*", "actions/setup-rust-toolchain/*",
 )
 # CI-only paths that trigger CI Rust jobs (rust=true) while skipping local Cargo hooks (local_rust=false).
-LOCAL_CI_ONLY_RUST_PATTERNS = (*NON_SECONDARY_CI_CONFIG_PATTERNS, CHECK_WORKFLOW_PATH)
+LOCAL_CI_ONLY_RUST_PATTERNS = (*NON_SECONDARY_CI_CONFIG_PATTERNS, CHECK_WORKFLOW_PATH, ".github/workflows/windows-checks.yml", ".github/workflows/macos-checks.yml")
 
 # Non-Rust lint config paths that change workspace-wide rustfmt or clippy lint
 # rules and therefore must still fail closed in compute_worker_plan.

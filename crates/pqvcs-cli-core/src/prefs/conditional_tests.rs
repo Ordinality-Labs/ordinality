@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::conditional::read_repo_remote_urls;
+use super::conditional::{canonicalize_calls, read_repo_remote_urls, reset_canonicalize_calls};
 use super::{
     expand_tilde_path, path_prefix_matches, read_local_preferences_if_exists,
     remote_pattern_matches, LayeredPreferences, PrefKey, PrefScope, Preferences, ScopeCondition,
@@ -381,4 +381,79 @@ fn layered_preferences_precedence_and_additive_deny_paths_across_conditional_sco
     let (prof_deny, prof_scope) = layered.effective_get(&profile_deny_key).unwrap();
     assert_eq!(prof_deny, ".env,secrets/**,ci-local/**");
     assert_eq!(prof_scope, PrefScope::Merged);
+}
+
+#[test]
+fn from_layers_with_context_canonicalizes_target_at_most_once() {
+    let root = TempDir::new("prefs-canon-once");
+    let work = root.0.join("work");
+    let sub = work.join("svc");
+    let other_a = root.0.join("other-a");
+    let other_b = root.0.join("other-b");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir_all(&other_a).unwrap();
+    fs::create_dir_all(&other_b).unwrap();
+
+    let escape_when_path = |path: &std::path::Path| {
+        path.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    };
+    let input = format!(
+        concat!(
+            "[when.path \"{}\"]\n",
+            "user.name = Work\n",
+            "\n",
+            "[when.path \"{}\"]\n",
+            "user.name = OtherA\n",
+            "\n",
+            "[when.remote \"git@github.com:acme/*\"]\n",
+            "user.email = acme@example.com\n",
+            "\n",
+            "[when.path \"{}\"]\n",
+            "user.name = Sub\n",
+            "\n",
+            "[when.path \"{}\"]\n",
+            "user.name = OtherB\n",
+        ),
+        escape_when_path(&work),
+        escape_when_path(&other_a),
+        escape_when_path(&sub),
+        escape_when_path(&other_b),
+    );
+    let global = Preferences::parse(input.as_bytes()).unwrap();
+    let remotes = vec!["git@github.com:acme/svc.git".to_owned()];
+
+    reset_canonicalize_calls();
+    let layered = LayeredPreferences::from_layers_with_context(
+        global,
+        Preferences::new(),
+        Some(&sub),
+        &remotes,
+    );
+    // 1 canonicalize for `sub` (target) + 4 canonicalizes for the 4 when.path prefixes = 5.
+    assert_eq!(canonicalize_calls(), 5);
+    assert_eq!(layered.matching_conditionals().len(), 3);
+    assert_eq!(
+        layered.configured_get(&PrefKey::UserName).map(|(v, _)| v),
+        Some("Sub")
+    );
+    assert_eq!(
+        layered.configured_get(&PrefKey::UserEmail).map(|(v, _)| v),
+        Some("acme@example.com")
+    );
+
+    // Remote-only conditional blocks must not canonicalize `target` at all.
+    let remote_only =
+        Preferences::parse(b"[when.remote \"git@github.com:acme/*\"]\nuser.email = a@b.c\n")
+            .unwrap();
+    reset_canonicalize_calls();
+    let layered_remote = LayeredPreferences::from_layers_with_context(
+        remote_only,
+        Preferences::new(),
+        Some(&sub),
+        &remotes,
+    );
+    assert_eq!(canonicalize_calls(), 0);
+    assert_eq!(layered_remote.matching_conditionals().len(), 1);
 }

@@ -183,7 +183,11 @@ fn prompts_adapt_to_capability_policy_and_never_reference_blocked_tools() {
     let ro_pr = get_prompt("check_pr_readiness", None, ro).unwrap();
     assert!(ro_pr.messages[0].content.text.contains("ord_pr_status"));
     assert!(ro_pr.messages[0].content.text.contains("ord_pr_checks"));
+    assert!(ro_pr.messages[0].content.text.contains("ord_pr_diff"));
+    assert!(ro_pr.messages[0].content.text.contains("ord_proof_verify"));
     assert!(!ro_pr.messages[0].content.text.contains("ord_pr_create"));
+    assert!(!ro_pr.messages[0].content.text.contains("ord_proof_create"));
+    assert!(!ro_pr.messages[0].content.text.contains("ord_pr_merge"));
 
     let local = CapabilityPolicy {
         read_only: false,
@@ -193,9 +197,19 @@ fn prompts_adapt_to_capability_policy_and_never_reference_blocked_tools() {
     let local_pr = get_prompt("check_pr_readiness", None, local).unwrap();
     let local_pr_text = &local_pr.messages[0].content.text;
     assert!(local_pr_text.contains("ord_pr_check"));
+    assert!(local_pr_text.contains("ord_proof_create"));
+    assert!(local_pr_text.contains("ord_proof_verify"));
     assert!(local_pr_text.contains("ord://status"));
     assert!(local_pr_text.contains("ord://conflicts"));
-    for forbidden in ["ord_pr_status", "ord_pr_checks", "ord_pr_create"] {
+    for forbidden in [
+        "ord_pr_status",
+        "ord_pr_checks",
+        "ord_pr_diff",
+        "ord_pr_create",
+        "ord_pr_review",
+        "ord_pr_sync",
+        "ord_pr_merge",
+    ] {
         assert!(!local_pr_text.contains(forbidden));
     }
 

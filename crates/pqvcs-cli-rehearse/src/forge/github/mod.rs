@@ -43,6 +43,9 @@ pub(crate) struct GitHubAdapter;
 
 impl GitHubAdapter {
     fn native_auth(target: &ForgeTarget) -> Option<ForgeAuth> {
+        if !crate::forge::http::native_transport_available() {
+            return None;
+        }
         resolve_auth(ForgeKind::GitHub, http::host_for(target))
     }
 

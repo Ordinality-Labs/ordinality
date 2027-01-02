@@ -19,7 +19,8 @@ WORKFLOWS_DIR = ROOT / ".github" / "workflows"
 
 PR_HEAVY_WORKFLOWS = (
     "check.yml", "repro.yml", "bencher.yml",
-    "gitleaks.yml", "privacy-guard.yml", "trunk-integrity-guard.yml",
+    "gitleaks.yml",
+    "privacy-guard.yml",
 )
 
 # Workflows whose job-level concurrency on `push` to `main` is explicitly
@@ -44,7 +45,8 @@ MAIN_PUSH_CUMULATIVE_COALESCING_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset()
 MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset(
     {
         "bencher.yml",
-        "gitleaks.yml", "privacy-guard.yml", "trunk-integrity-guard.yml",
+        "gitleaks.yml",
+        "privacy-guard.yml",
         "pages.yml", "site-deploy.yml",
         "ruleset-drift.yml",
         "storefront-drift.yml", "wif-vars-drift.yml",
@@ -723,7 +725,6 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             ("bencher.yml", ("push",), "bencher-refs/heads/main"),
             ("gitleaks.yml", ("push",), "gitleaks-refs/heads/main"),
             ("privacy-guard.yml", ("push",), "privacy-guard-refs/heads/main"),
-            ("trunk-integrity-guard.yml", ("push",), "trunk-integrity-guard-refs/heads/main"),
             ("pages.yml", ("push", "workflow_dispatch"), "pages"),
             (
                 "ruleset-drift.yml",
@@ -766,7 +767,6 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             ("bencher.yml", "bencher", ("workflow_dispatch", "schedule")),
             ("gitleaks.yml", "gitleaks", ("workflow_dispatch",)),
             ("privacy-guard.yml", "privacy-guard", ("workflow_dispatch",)),
-            ("trunk-integrity-guard.yml", "trunk-integrity-guard", ("workflow_dispatch",)),
         )
         for filename, prefix, isolated_events in cases:
             with self.subTest(workflow=filename):
