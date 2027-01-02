@@ -315,6 +315,14 @@ pub fn parse_and_verify_manifest(
     trusted_authorities: &[KeyId],
 ) -> Result<RevocationManifest, String> {
     let root = parse_json(text)?;
+    verify_manifest_value(&root, trusted_authorities)
+}
+
+/// Cryptographically verifies a pre-parsed revocation manifest [`JsonValue`].
+pub(crate) fn verify_manifest_value(
+    root: &JsonValue,
+    trusted_authorities: &[KeyId],
+) -> Result<RevocationManifest, String> {
     let obj = root
         .as_object()
         .ok_or_else(|| "manifest root must be a JSON object".to_owned())?;
