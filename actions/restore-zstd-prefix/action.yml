@@ -27,6 +27,9 @@ outputs:
   valid:
     description: "'true' when a verified Zstd static prefix was activated, otherwise 'false'."
     value: ${{ steps.verify_unix.outputs.valid || steps.verify_windows.outputs.valid || 'false' }}
+  cache-hit:
+    description: "'true' when an exact Zstd static prefix cache entry was restored, otherwise 'false'."
+    value: ${{ (steps.cache.outputs.cache-hit == 'true' || steps.cache_retry_1.outputs.cache-hit == 'true' || steps.cache_retry_2.outputs.cache-hit == 'true') && 'true' || 'false' }}
   key:
     description: Computed Zstd static prefix cache key for downstream prefix-save steps.
     value: ${{ steps.key_unix.outputs.key || steps.key_windows.outputs.key }}

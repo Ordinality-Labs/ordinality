@@ -714,27 +714,42 @@ pub(super) fn run_with_coalesced(
     }
     let left: HashSet<Vec<u8>> = ctx.report.left.iter().cloned().collect();
     let mut prune_candidates: BTreeSet<Vec<u8>> = BTreeSet::new();
-    for p in plan
-        .diff
-        .keys()
-        .chain(prior_unmat.iter())
-        .chain(plan.unmat.keys())
-    {
-        prune_candidates.insert(p.clone());
+    let mut maybe_add_prune_candidate = |candidate: &[u8]| {
+        let Some(r) = ctx.next_record(candidate) else {
+            return;
+        };
+        if matches!(r.state, PathState::Pending { .. })
+            || left.contains(candidate)
+            || plan.unmat.contains_key(candidate)
+            || plan.diff.get(candidate).is_some_and(|d| d.new.is_some())
+        {
+            return;
+        }
+        if !prune_candidates.contains(candidate) {
+            prune_candidates.insert(candidate.to_vec());
+        }
+    };
+    for (p, diff_entry) in &plan.diff {
+        if diff_entry.new.is_none() {
+            maybe_add_prune_candidate(p);
+        }
         for a in ancestors(p) {
-            prune_candidates.insert(a.to_vec());
+            maybe_add_prune_candidate(a);
+        }
+    }
+    for p in &prior_unmat {
+        maybe_add_prune_candidate(p);
+        for a in ancestors(p) {
+            maybe_add_prune_candidate(a);
+        }
+    }
+    for p in plan.unmat.keys() {
+        for a in ancestors(p) {
+            maybe_add_prune_candidate(a);
         }
     }
     for p in prune_candidates {
-        let Some(r) = ctx.next_record(&p) else {
-            continue;
-        };
-        if matches!(r.state, PathState::Pending { .. })
-            || left.contains(&p)
-            || plan.unmat.contains_key(&p)
-        {
-            continue;
-        }
+        dir_cache::probe::note_step5_prune_tree_lookup();
         let in_to = ctx
             .cache
             .flat_entry_at_with(to, &p, EmptyDirs::Omit)?
