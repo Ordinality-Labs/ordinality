@@ -10,6 +10,8 @@ use crate::commands::rebase::REBASE_JSON_SCHEMA;
 use crate::commands::rebase_state::RebaseState;
 use crate::error::CliError;
 use crate::json;
+use crate::repo::Repo;
+use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
 pub(super) type RevisionConflicts = (ObjectId, Vec<Vec<u8>>);
@@ -122,9 +124,22 @@ pub(super) fn format_finished_rebase_json(
 
 /// Checks each live revision created during the interactive rebase (excluding
 /// intermediate revisions superseded by `--continue`, `squash`, or `fixup`) for
-/// unresolved conflicts in its tree.
+/// unresolved conflicts in its tree using a shared seeded [`TreeCache`].
 pub(super) fn collect_live_conflicts(
+    repo: &Repo,
+    state: &RebaseState,
+    final_wc_rev: &ObjectId,
+) -> Result<Vec<RevisionConflicts>, CliError> {
+    let mut cache = TreeCache::with_local_stats(repo.store(), repo);
+    let conflicted_revs =
+        collect_live_conflicts_with_cache(repo.store(), &mut cache, state, final_wc_rev)?;
+    cache.persist_local_stats(repo);
+    Ok(conflicted_revs)
+}
+
+pub(super) fn collect_live_conflicts_with_cache(
     store: &dyn ObjectStore,
+    cache: &mut TreeCache<'_>,
     state: &RebaseState,
     final_wc_rev: &ObjectId,
 ) -> Result<Vec<RevisionConflicts>, CliError> {
@@ -141,7 +156,7 @@ pub(super) fn collect_live_conflicts(
             continue;
         }
         let change = load_change(store, rev)?;
-        let paths = tree_merge::conflict_paths(store, &change.tree)?;
+        let paths = tree_merge::conflict_paths_with_cache(cache, &change.tree)?;
         if !paths.is_empty() {
             conflicted_revs.push((rev.clone(), paths));
         }

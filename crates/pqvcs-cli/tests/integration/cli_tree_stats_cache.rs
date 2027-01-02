@@ -260,3 +260,82 @@ fn restore_stash_untrack_split_squash_and_save_wire_tree_stats_cache() {
         "file untrack must persist spliced tree stats"
     );
 }
+
+#[test]
+fn abandon_persists_tree_stats_cache_and_dry_run_leaves_cache_untouched() {
+    let ord = OrdHarness::shared("tree-stats-cache-abandon");
+    init_repo(&ord);
+
+    write(&ord, "sib/keep.txt", b"keep\n");
+    write(&ord, "base.txt", b"base\n");
+    ok(ord.run_in_process(["save", "-m", "base"]));
+
+    write(&ord, "drop.txt", b"to abandon\n");
+    ok(ord.run_in_process(["save", "-m", "middle"]));
+
+    write(&ord, "child.txt", b"child\n");
+    ok(ord.run_in_process(["save", "-m", "child"]));
+
+    // Clear stats cache, run abandon --dry-run on middle commit (@--), and
+    // verify .ord/tree-stats.cache is not created or modified.
+    remove_stats_cache(&ord);
+    ok(ord.run_in_process(["abandon", "--dry-run", "@--"]));
+    assert!(
+        !stats_cache_path(&ord).exists(),
+        "abandon --dry-run must not create or modify .ord/tree-stats.cache"
+    );
+
+    ok(ord.run_in_process(["abandon", "@--"]));
+    assert!(
+        stats_cache_path(&ord).exists(),
+        "abandon must persist newly computed tree stats to .ord/tree-stats.cache"
+    );
+    let replayed_child_tree = inspect(&ord, |repo, idx| {
+        let view = current_view(repo, idx);
+        let wc: Change = get(repo, &view.working_copy);
+        let parent: Change = get(repo, &wc.parents[0]);
+        parent.tree
+    });
+    assert!(
+        cache_has_tree(&ord, &replayed_child_tree),
+        "abandon must persist replayed descendant tree stats into .ord/tree-stats.cache"
+    );
+}
+
+#[test]
+fn fix_persists_tree_stats_cache_and_dry_run_leaves_cache_untouched() {
+    let ord = OrdHarness::shared("tree-stats-cache-fix");
+    init_repo(&ord);
+
+    #[cfg(unix)]
+    let fmt_cmd = "tr a-z A-Z";
+    #[cfg(windows)]
+    let fmt_cmd =
+        "python -c \"import sys; sys.stdout.buffer.write(sys.stdin.buffer.read().upper())\"";
+    ok(ord.run_in_process(["config", "set", "fix.tool.upper.command", fmt_cmd]));
+    ok(ord.run_in_process(["config", "set", "fix.tool.upper.patterns", "target.txt"]));
+
+    write(&ord, "sib/keep.txt", b"keep\n");
+    ok(ord.run_in_process(["save", "-m", "base"]));
+
+    write(&ord, "target.txt", b"hello\n");
+    ok(ord.run_in_process(["status"]));
+
+    remove_stats_cache(&ord);
+    ok(ord.run_in_process(["fix", "--dry-run", "-r", "@"]));
+    assert!(
+        !stats_cache_path(&ord).exists(),
+        "fix --dry-run must not create or modify .ord/tree-stats.cache"
+    );
+
+    ok(ord.run_in_process(["fix", "-r", "@"]));
+    assert!(
+        stats_cache_path(&ord).exists(),
+        "fix must persist newly computed tree stats to .ord/tree-stats.cache"
+    );
+    let formatted_tree = current_wc_tree(&ord);
+    assert!(
+        cache_has_tree(&ord, &formatted_tree),
+        "fix must persist formatted revision tree stats into .ord/tree-stats.cache"
+    );
+}
