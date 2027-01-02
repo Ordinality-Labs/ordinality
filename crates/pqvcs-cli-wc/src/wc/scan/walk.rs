@@ -25,8 +25,9 @@ use super::dir_fd::DirAnchor;
 use super::helpers::{has_nested_repository, nested_repository, symlink_metadata, Warning};
 use super::input::EntryLookup;
 use super::meta::{
-    list_dir_with_handle, open_regular_file_with_metadata, post_read_file_fingerprint,
-    probe_entry_meta, read_symlink_target, DirEntryKind, DirListing, EntryMeta, LazyPath,
+    list_dir_with_handle, lookup_if_not_ignored, open_regular_file_with_metadata,
+    post_read_file_fingerprint, preclassify_entry, probe_entry_meta, read_symlink_target,
+    DirEntryKind, DirListing, EntryMeta, LazyPath, PreClassifiedEntry,
 };
 use super::paths::{ancestors, store_blob, under};
 use super::{Scan, ScopeMatch};
@@ -227,18 +228,19 @@ impl<'a> Scan<'a> {
         if self.is_skipped(path) {
             return Ok(());
         }
-        #[cfg(unix)]
-        if let Some(ft) = cached_ft {
-            if ft == DirEntryKind::Dir {
+        match preclassify_entry(cached_ft, cached_meta.as_ref()) {
+            PreClassifiedEntry::RealDir => {
                 self.mark_seen(path);
                 let child_abs = dir_abs.join(name_os);
+                #[cfg(unix)]
                 let anchor = DirAnchor::new(dir_fd, name_os);
+                #[cfg(not(unix))]
+                let anchor = DirAnchor::none();
                 return self.entry_dir(&child_abs, anchor, path, basename_start, ignored, false);
             }
-            return Ok(());
+            PreClassifiedEntry::PrunableNonDir => return Ok(()),
+            PreClassifiedEntry::Unknown => {}
         }
-        #[cfg(not(unix))]
-        let _ = cached_ft;
         let meta = match cached_meta {
             Some(m) => EntryMeta::Std(m),
             None => match probe_entry_meta(
@@ -339,48 +341,24 @@ impl<'a> Scan<'a> {
         if self.is_skipped(path) {
             return Ok(());
         }
-        #[cfg(unix)]
-        let prechecked = if let Some(ft) = cached_ft {
-            if ft == DirEntryKind::Dir {
+        let prechecked = match preclassify_entry(cached_ft, cached_meta.as_ref()) {
+            PreClassifiedEntry::RealDir => {
                 self.mark_seen(path);
                 let child_abs = dir_abs.join(name_os);
+                #[cfg(unix)]
                 let anchor = DirAnchor::new(dir_fd, name_os);
+                #[cfg(not(unix))]
+                let anchor = DirAnchor::none();
                 return self.entry_dir(&child_abs, anchor, path, basename_start, ignored, true);
             }
-            if matches!(ft, DirEntryKind::File | DirEntryKind::Symlink) {
-                // A file or link has nothing below it, so only an entry or a
-                // Checkout record at exactly this path makes it tracked.
-                let lookup = self.input.lookup_entry(path);
-                // Empty-directory markers are Git round-trip metadata, not
-                // tracked file content, so they do not make a replacement file
-                // tracked.
-                let has_nondirectory_entry = lookup
-                    .old_entry
-                    .is_some_and(|(kind, _)| kind != EntryKind::Directory);
-                let checkout_record = lookup
-                    .old_rec
-                    .is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
-                let basename = path.get(basename_start..).unwrap_or(path);
-                if !has_nondirectory_entry
-                    && !checkout_record
-                    && (ignored
-                        || self
-                            .rules
-                            .is_ignored_in_scope_with_basename(path, basename, false))
+            PreClassifiedEntry::PrunableNonDir => {
+                match lookup_if_not_ignored(&self.input, &self.rules, path, basename_start, ignored)
                 {
-                    return Ok(());
+                    Some(lookup) => Some(lookup),
+                    None => return Ok(()),
                 }
-                Some(lookup)
-            } else {
-                None
             }
-        } else {
-            None
-        };
-        #[cfg(not(unix))]
-        let prechecked = {
-            let _ = cached_ft;
-            None
+            PreClassifiedEntry::Unknown => None,
         };
         let meta = match cached_meta {
             Some(m) => EntryMeta::Std(m),
@@ -399,48 +377,27 @@ impl<'a> Scan<'a> {
                 }
             },
         };
-        self.mark_seen(path);
-        let lazy_abs = LazyPath::Child {
-            dir: dir_abs,
-            name: name_os,
-        };
-        let kind = meta.classify_at(&lazy_abs);
+        let coarse_kind = meta.classify_without_path();
         #[cfg(unix)]
         let anchor = DirAnchor::new(dir_fd, name_os);
         #[cfg(not(unix))]
         let anchor = DirAnchor::none();
-        if kind == FsEntryKind::RealDir {
+        if coarse_kind == FsEntryKind::RealDir {
+            self.mark_seen(path);
             let child_abs = dir_abs.join(name_os);
             return self.entry_dir(&child_abs, anchor, path, basename_start, ignored, true);
         }
         let lookup = match prechecked {
             Some(l) => l,
             None => {
-                // A file or link has nothing below it, so only an entry or a
-                // Checkout record at exactly this path makes it tracked.
-                let lookup = self.input.lookup_entry(path);
-                // Empty-directory markers are Git round-trip metadata, not
-                // tracked file content, so they do not make a replacement file
-                // tracked.
-                let has_nondirectory_entry = lookup
-                    .old_entry
-                    .is_some_and(|(kind, _)| kind != EntryKind::Directory);
-                let checkout_record = lookup
-                    .old_rec
-                    .is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
-                let basename = path.get(basename_start..).unwrap_or(path);
-                if !has_nondirectory_entry
-                    && !checkout_record
-                    && (ignored
-                        || self
-                            .rules
-                            .is_ignored_in_scope_with_basename(path, basename, false))
+                match lookup_if_not_ignored(&self.input, &self.rules, path, basename_start, ignored)
                 {
-                    return Ok(());
+                    Some(l) => l,
+                    None => return Ok(()),
                 }
-                lookup
             }
         };
+        self.mark_seen(path);
         // Step 4 keeps an Unmaterialized_Path's entry over whatever is here,
         // file, link or anything else, and warns.
         if matches!(
@@ -449,6 +406,15 @@ impl<'a> Scan<'a> {
         ) {
             return Ok(());
         }
+        let lazy_abs = LazyPath::Child {
+            dir: dir_abs,
+            name: name_os,
+        };
+        let kind = if coarse_kind == FsEntryKind::Symlink {
+            meta.classify_at(&lazy_abs)
+        } else {
+            coarse_kind
+        };
         match kind {
             FsEntryKind::Symlink => self.symlink(lazy_abs, anchor, path, &meta, lookup),
             FsEntryKind::RealFile => self.file(lazy_abs, anchor, path, &meta, lookup),

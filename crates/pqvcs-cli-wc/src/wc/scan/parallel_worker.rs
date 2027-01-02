@@ -23,8 +23,9 @@ use super::helpers::{
 };
 use super::input::EntryLookup;
 use super::meta::{
-    list_dir_with_handle, preread_regular_file, probe_entry_meta, read_symlink_target,
-    DirEntryKind, DirListing, EntryMeta, LazyPath, PreReadOutcome,
+    list_dir_with_handle, lookup_if_not_ignored, preclassify_entry, preread_regular_file,
+    probe_entry_meta, read_symlink_target, DirEntryKind, DirListing, EntryMeta, LazyPath,
+    PreClassifiedEntry, PreReadOutcome,
 };
 use super::parallel::{
     DirResult, DirtyEntry, WalkEvent, WorkItem, WorkQueue, FILE_CHUNK_MIN_ENTRIES, FILE_CHUNK_SIZE,
@@ -439,9 +440,8 @@ fn process_ancestor_dir(
     if input.is_skipped(path) {
         return;
     }
-    #[cfg(unix)]
-    if let Some(ft) = cached_ft {
-        if ft == DirEntryKind::Dir {
+    match preclassify_entry(cached_ft, cached_meta.as_ref()) {
+        PreClassifiedEntry::RealDir => {
             if input.is_watched(path) {
                 events.push(WalkEvent::MarkSeen(path.to_vec()));
             }
@@ -459,11 +459,11 @@ fn process_ancestor_dir(
                 pending,
                 events,
             );
+            return;
         }
-        return;
+        PreClassifiedEntry::PrunableNonDir => return,
+        PreClassifiedEntry::Unknown => {}
     }
-    #[cfg(not(unix))]
-    let _ = cached_ft;
     let meta = match cached_meta {
         Some(m) => EntryMeta::Std(m),
         None => match probe_entry_meta(
@@ -574,9 +574,8 @@ fn process_entry(
     if input.is_skipped(path) {
         return;
     }
-    #[cfg(unix)]
-    let prechecked = if let Some(ft) = cached_ft {
-        if ft == DirEntryKind::Dir {
+    let prechecked = match preclassify_entry(cached_ft, cached_meta.as_ref()) {
+        PreClassifiedEntry::RealDir => {
             if input.is_watched(path) {
                 events.push(WalkEvent::MarkSeen(path.to_vec()));
             }
@@ -596,32 +595,13 @@ fn process_entry(
             );
             return;
         }
-        if matches!(ft, DirEntryKind::File | DirEntryKind::Symlink) {
-            let lookup = input.lookup_entry(path);
-            let has_nondirectory_entry = lookup
-                .old_entry
-                .is_some_and(|(k, _)| k != EntryKind::Directory);
-            let checkout_record = lookup
-                .old_rec
-                .is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
-            let basename = path.get(basename_start..).unwrap_or(path);
-            if !has_nondirectory_entry
-                && !checkout_record
-                && (ignored || rules.is_ignored_in_scope_with_basename(path, basename, false))
-            {
-                return;
+        PreClassifiedEntry::PrunableNonDir => {
+            match lookup_if_not_ignored(input, rules, path, basename_start, ignored) {
+                Some(lookup) => Some(lookup),
+                None => return,
             }
-            Some(lookup)
-        } else {
-            None
         }
-    } else {
-        None
-    };
-    #[cfg(not(unix))]
-    let prechecked = {
-        let _ = cached_ft;
-        None
+        PreClassifiedEntry::Unknown => None,
     };
     let meta = match cached_meta {
         Some(m) => EntryMeta::Std(m),
@@ -642,12 +622,11 @@ fn process_entry(
             }
         },
     };
-    if input.is_watched(path) {
-        events.push(WalkEvent::MarkSeen(path.to_vec()));
-    }
-    let lazy_abs = LazyPath::child(dir_abs, name_os);
-    let kind = meta.classify_at(&lazy_abs);
-    if kind == FsEntryKind::RealDir {
+    let coarse_kind = meta.classify_without_path();
+    if coarse_kind == FsEntryKind::RealDir {
+        if input.is_watched(path) {
+            events.push(WalkEvent::MarkSeen(path.to_vec()));
+        }
         process_entry_dir(
             dir_abs.join(name_os),
             dir_fd,
@@ -666,30 +645,26 @@ fn process_entry(
     }
     let lookup = match prechecked {
         Some(l) => l,
-        None => {
-            let lookup = input.lookup_entry(path);
-            let has_nondirectory_entry = lookup
-                .old_entry
-                .is_some_and(|(k, _)| k != EntryKind::Directory);
-            let checkout_record = lookup
-                .old_rec
-                .is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
-            let basename = path.get(basename_start..).unwrap_or(path);
-            if !has_nondirectory_entry
-                && !checkout_record
-                && (ignored || rules.is_ignored_in_scope_with_basename(path, basename, false))
-            {
-                return;
-            }
-            lookup
-        }
+        None => match lookup_if_not_ignored(input, rules, path, basename_start, ignored) {
+            Some(l) => l,
+            None => return,
+        },
     };
+    if input.is_watched(path) {
+        events.push(WalkEvent::MarkSeen(path.to_vec()));
+    }
     if matches!(
         lookup.old_rec.map(|r| &r.state),
         Some(PathState::Unmaterialized { .. })
     ) {
         return;
     }
+    let kind = if coarse_kind == FsEntryKind::Symlink {
+        let lazy_abs = LazyPath::child(dir_abs, name_os);
+        meta.classify_at(&lazy_abs)
+    } else {
+        coarse_kind
+    };
     match kind {
         FsEntryKind::Symlink => classify_symlink(
             dir_abs, dir_fd, name_os, path, meta, lookup, input, queue, events,
