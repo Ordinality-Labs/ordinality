@@ -57,6 +57,7 @@ Call `require("ordinality").setup(opts)` in your Neovim configuration: >lua
       prefix = "  ",
       mode = "all", -- "all" | "current_line"
       relative_time = true,
+      show_provenance = true,
     },
     signs = {
       enabled = false,
@@ -261,23 +262,39 @@ Inside the `:OrdConflicts` floating browser:
 All highlight groups are defined with `default = true` so colorschemes can
 override them cleanly:
 
-  Group                 Default Link
-  --------------------  --------------
-  `OrdinalityAdded`     `DiffAdd`
-  `OrdinalityModified`  `DiffChange`
-  `OrdinalityDeleted`   `DiffDelete`
-  `OrdinalityConflict`        `DiagnosticError`
-  `OrdinalityConflictHeader`  `DiagnosticWarn`
-  `OrdinalityConflictOurs`    `DiffAdd`
-  `OrdinalityConflictBase`    `DiffChange`
-  `OrdinalityConflictTheirs`  `DiffText`
-  `OrdinalityConflictMulti`   `DiffChange`
-  `OrdinalityConflictHint`    `Comment`
-  `OrdinalityBranch`    `Function`
-  `OrdinalityRevision`  `Identifier`
-  `OrdinalityCurrent`   `Special`
-  `OrdinalityHeader`    `Title`
-  `OrdinalityMuted`     `Comment`
+  Group                              Default Link
+  ---------------------------------  -----------------------
+  `OrdinalityHeader`                 `Title`
+  `OrdinalitySeparator`              `FloatBorder`
+  `OrdinalitySection`                `Label`
+  `OrdinalityFooter`                 `Comment`
+  `OrdinalityWorkingCopy`            `DiagnosticOk`
+  `OrdinalityConflict`               `DiagnosticError`
+  `OrdinalityMerge`                  `DiagnosticInfo`
+  `OrdinalityGlyph`                  `Comment`
+  `OrdinalityChangeId`               `Identifier`
+  `OrdinalityRevisionId`             `Constant`
+  `OrdinalityRef`                    `Special`
+  `OrdinalityTag`                    `Tag`
+  `OrdinalityAdded`                  `DiffAdd`
+  `OrdinalityModified`               `DiffChange`
+  `OrdinalityDeleted`                `DiffDelete`
+  `OrdinalityDate`                   `Number`
+  `OrdinalitySigner`                 `Type`
+  `OrdinalityDim`                    `Comment`
+  `OrdinalityKey`                    `SpecialKey`
+  `OrdinalityProvenanceTrusted`      `DiagnosticOk`
+  `OrdinalityProvenanceAgent`        `DiagnosticInfo`
+  `OrdinalityProvenanceUntrusted`    `DiagnosticWarn`
+  `OrdinalityProvenanceRevoked`      `DiagnosticError`
+  `OrdinalityProvenanceWorkingCopy`  `OrdinalityWorkingCopy`
+  `OrdinalityProvenanceUnknown`      `OrdinalityDim`
+  `OrdinalityConflictHeader`         `DiagnosticWarn`
+  `OrdinalityConflictOurs`           `DiffAdd`
+  `OrdinalityConflictBase`           `DiffChange`
+  `OrdinalityConflictTheirs`         `DiffText`
+  `OrdinalityConflictMulti`          `DiffChange`
+  `OrdinalityConflictHint`           `Comment`
 
 ==============================================================================
 9. HEALTH CHECK                                            *ordinality-health*
