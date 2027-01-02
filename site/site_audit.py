@@ -58,6 +58,7 @@ import argparse
 import json
 import os
 import re
+import site as py_site
 import sys
 from collections.abc import Callable
 from html.parser import HTMLParser
@@ -136,14 +137,9 @@ from site_audit_try import (
 
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
-
-try:
-    from scripts.audit_root import add_root_arguments, resolve_audit_root
-except ModuleNotFoundError:
-    _tool_root_str = str(REPO_ROOT)
-    if _tool_root_str not in sys.path:
-        sys.path[:0] = [_tool_root_str]
-    from scripts.audit_root import add_root_arguments, resolve_audit_root
+if str(REPO_ROOT) not in sys.path:
+    py_site.addsitedir(str(REPO_ROOT))
+from scripts.audit_root import add_root_arguments, resolve_audit_root
 REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
 DOCS_URL = f"{REPO_URL}/blob/main/docs"
 WALKTHROUGH_URL = "/workbench/"
