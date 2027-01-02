@@ -583,6 +583,16 @@ class LiveParityTests(unittest.TestCase):
             )
             self.assertEqual(epoch_proc.returncode, 0, epoch_proc.stderr)
             self.assertEqual(epoch_proc.stderr.strip(), "")
+            epoch_sitemap = (shallow_dir / "site" / "dist" / "public" / "sitemap.xml").read_text(
+                encoding="utf-8"
+            )
+            epoch_lastmods = re.findall(r"<lastmod>([^<]+)</lastmod>", epoch_sitemap)
+            self.assertGreater(len(epoch_lastmods), 0, "expected <lastmod> entries in sitemap.xml")
+            self.assertEqual(
+                set(epoch_lastmods),
+                {"2023-11-14"},
+                f"SOURCE_DATE_EPOCH=1700000000 must override git log <lastmod>: {epoch_lastmods!r}",
+            )
 
             standalone_out = Path(tmp) / "standalone"
             standalone_out.mkdir()
