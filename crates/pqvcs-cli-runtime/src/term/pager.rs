@@ -528,5 +528,26 @@ pub(super) fn try_run_pager(program: &str, args: &[String], text: &str) -> Resul
     Ok(true)
 }
 
+pub(super) fn resolve_pager_enabled(
+    no_pager: bool,
+    verbosity: super::Verbosity,
+    configured_pager: Option<&str>,
+    stdout_is_tty: &mut impl FnMut() -> bool,
+) -> bool {
+    if no_pager || verbosity.is_quiet() || !stdout_is_tty() {
+        return false;
+    }
+    if configured_pager.map(str::trim) == Some("never") {
+        if let Ok(spec) = crate::env::var("ORD_PAGER") {
+            return split_pager_command(&spec).is_some();
+        }
+        if let Ok(spec) = crate::env::var("PAGER") {
+            return split_pager_command(&spec).is_some();
+        }
+        return false;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests;
