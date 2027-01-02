@@ -210,6 +210,17 @@ impl App {
             } else {
                 (m.line, projected.lines.len(), is_split)
             }
+        } else if tab == Tab::Status && self.status_has_preview() && self.wrap_code {
+            let width = self.diff_right_pane_inner_width();
+            let lines =
+                crate::ui_status_preview::build_status_preview_lines(self, &self.theme, width);
+            let prefix = m.line.min(lines.len());
+            let row = crate::ui_modals::wrapped_lines_rows(&lines[..prefix], width);
+            let total = row.saturating_add(crate::ui_modals::wrapped_lines_rows(
+                &lines[prefix..],
+                width,
+            ));
+            (row, total, false)
         } else if tab == Tab::Conflicts {
             let width = self.diff_right_pane_inner_width();
             let projected = crate::ui_conflicts::project_conflict_preview(self, &self.theme, width);
@@ -247,7 +258,8 @@ impl App {
 
         if !self.wrap_code
             && !is_split_view
-            && matches!(tab, Tab::Diff | Tab::Blame | Tab::Conflicts)
+            && (matches!(tab, Tab::Diff | Tab::Blame | Tab::Conflicts)
+                || (tab == Tab::Status && self.status_has_preview()))
         {
             let pane_width = self
                 .mouse
@@ -256,6 +268,7 @@ impl App {
                 .right_pane
                 .map_or(80usize, |r| usize::from(r.width.saturating_sub(2).max(1)));
             let hscroll_slot = match tab {
+                Tab::Status => &mut self.status_hscroll,
                 Tab::Diff => &mut self.diff_hscroll,
                 Tab::Blame => &mut self.blame_hscroll,
                 Tab::Conflicts => &mut self.conflict_hscroll,
@@ -280,6 +293,7 @@ impl App {
 
     fn active_hscroll_mut(&mut self) -> Option<&mut u16> {
         match self.active_tab {
+            Tab::Status if self.status_has_preview() => Some(&mut self.status_hscroll),
             Tab::Diff => Some(&mut self.diff_hscroll),
             Tab::Blame => Some(&mut self.blame_hscroll),
             Tab::Conflicts => Some(&mut self.conflict_hscroll),
@@ -333,6 +347,8 @@ impl App {
         self.resync_conflict_scroll_after_layout_change();
         if self.active_tab == Tab::Diff {
             self.refresh_pane_search_on_content_change(Tab::Diff);
+        } else if self.active_tab == Tab::Status && self.status_has_preview() {
+            self.refresh_pane_search_on_content_change(Tab::Status);
         } else if self.active_tab == Tab::Conflicts {
             self.refresh_pane_search_on_content_change(Tab::Conflicts);
         } else if self.active_tab == Tab::Blame {
