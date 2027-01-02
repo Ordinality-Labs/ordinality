@@ -320,7 +320,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub(super) fn store(&self) -> &'a dyn ObjectStore {
-        self.repo.store()
+        self.cache.store()
     }
 
     /// The recorded `ObjectId` for `path` when its kind, size, and non-zero
