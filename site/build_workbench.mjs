@@ -32,7 +32,8 @@ export const workbenchLazyCssChunks = {
   'pr-workbench': ['pr-workbench.css', 'pr-workbench-readouts.css'],
   'workbench-views': [
     'view-conflict-resolver.css', 'view-bridge-proofs.css', 'view-offline-proofs.css',
-    'view-more-secondary.css', 'view-agent-evolog.css', 'workbench-views.css', 'workbench-secondary-views.css'
+    'view-offline-proofs-ordb.css', 'view-more-secondary.css', 'view-agent-evolog.css',
+    'workbench-views.css', 'workbench-secondary-views.css'
   ],
   'workbench-agent-rehearsal': ['workbench-agent-rehearsal.css'],
   'walkthrough-chrome': ['walkthrough-chrome.css']
@@ -53,7 +54,7 @@ export const workbenchLazyChunks = {
   'proof-eval': ['fixtures-offline-proofs.js', 'view-offline-proofs-eval.js'],
   'view-conflict-resolver': ['fixtures-conflict-resolver.js', 'resolver-receipt.js', 'view-conflict-resolver.js'],
   'view-git-bridge': ['fixtures-git-bridge.js', 'view-git-bridge.js'],
-  'view-offline-proofs': ['view-offline-proofs.js'],
+  'view-offline-proofs': ['view-offline-proofs-ordb-events.js', 'view-offline-proofs-ordb.js', 'view-offline-proofs.js'],
   'view-action-log': ['fixtures-action-log.js', 'action-log-controls.js', 'view-action-log.js'],
   'view-rehearsal-matrix': ['fixtures-rehearsal.js', 'view-rehearsal-matrix.js'],
   'workbench-extensions': ['workbench-extensions.js'],
