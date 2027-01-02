@@ -84,6 +84,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_permissions",
     ),
     ".github/workflows/stitch-loop-sync.yml": (
+        "test_agent_navigation_hygiene",
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
@@ -91,6 +92,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/workflows/spannercg-scip-index.yml": (
+        "test_agent_navigation_hygiene",
         "test_check_action_pins",
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_workflow",
@@ -673,6 +675,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/agent_corpus_budget_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/agent_hook_hygiene_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/agent_ignore_hygiene_test.py": ("test_agent_navigation_hygiene",),
+    "scripts/automation/agent_workflow_parity_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/check_ps1_fault_workers_test.py": ("test_check_ps1",),
     "scripts/automation/check_ps1_notice_parity_test.py": ("test_check_ps1",),
     "scripts/automation/check_ps1_partitioner_test.py": ("test_check_ps1",),
