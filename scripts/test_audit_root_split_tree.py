@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,71 @@ class AuditRootSplitTreeTests(unittest.TestCase):
             raise RuntimeError(
                 f"git clone --local failed (exit {proc.returncode}): {proc.stdout}\n{proc.stderr}"
             )
+        cls._normalize_shallow_documented_action_pins()
+
+    @classmethod
+    def _normalize_shallow_documented_action_pins(cls) -> None:
+        """Rewrite missing historical action-pin SHAs to HEAD when cloned from a shallow checkout.
+
+        CI jobs such as `check (linux static)` check out with `fetch-depth: 1` or `2`, so
+        the cloned candidate fixture lacks historical commits referenced by documented action
+        pins (`examples/ci/*.yml`, `actions/*/README.md`, `docs/onramp/README.md`). Rewriting
+        only missing historical SHAs in the temporary fixture to `HEAD` keeps
+        `check_action_pins.py` validating real action manifests and inputs in git without
+        weakening the production guardrail.
+        """
+        head_proc = subprocess.run(
+            ["git", "-C", str(cls.candidate), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if head_proc.returncode != 0:
+            return
+        head_sha = head_proc.stdout.strip()
+        if not head_sha:
+            return
+
+        doc_files: list[Path] = []
+        examples_ci = cls.candidate / "examples" / "ci"
+        if examples_ci.is_dir():
+            doc_files.extend(
+                p for p in sorted(examples_ci.iterdir()) if p.is_file() and p.suffix in (".yml", ".yaml")
+            )
+        actions_dir = cls.candidate / "actions"
+        if actions_dir.is_dir():
+            for child in sorted(actions_dir.iterdir()):
+                readme = child / "README.md"
+                if child.is_dir() and readme.is_file():
+                    doc_files.append(readme)
+        onramp_readme = cls.candidate / "docs" / "onramp" / "README.md"
+        if onramp_readme.is_file():
+            doc_files.append(onramp_readme)
+
+        pin_re = re.compile(
+            r"(Ordinality-Labs/ordinality/actions/[A-Za-z0-9_.-]+@)([0-9a-f]{40})"
+        )
+        missing_cache: dict[str, bool] = {}
+
+        def _is_missing_commit(sha: str) -> bool:
+            if sha not in missing_cache:
+                cat = subprocess.run(
+                    ["git", "-C", str(cls.candidate), "cat-file", "-t", sha],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                missing_cache[sha] = cat.returncode != 0 or cat.stdout.strip() != "commit"
+            return missing_cache[sha]
+
+        for path in doc_files:
+            text = path.read_text(encoding="utf-8")
+            updated = pin_re.sub(
+                lambda m: f"{m.group(1)}{head_sha}" if _is_missing_commit(m.group(2)) else m.group(0),
+                text,
+            )
+            if updated != text:
+                path.write_text(updated, encoding="utf-8")
 
     @classmethod
     def tearDownClass(cls) -> None:
