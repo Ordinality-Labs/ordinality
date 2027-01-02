@@ -358,6 +358,7 @@ class CargoMetadataPrecomputeMixin:
                 "        self.assertTrue(True)\n",
                 encoding="utf-8",
             )
+            (suite_dir / "ci_scope_shared_fixtures.py").write_text("", encoding="utf-8")
             barrier = threading.Barrier(2, timeout=5.0)
             thread_ids: list[int] = []
 
@@ -367,12 +368,13 @@ class CargoMetadataPrecomputeMixin:
                 return None
 
             def fake_ci_scope(
+                _start_dir: Path | None = None,
                 *,
                 workers: int = 1,
                 include_tracked_non_crate_scopes: bool = True,
                 include_referenced_repo_paths: bool = True,
             ) -> Path | None:
-                _ = workers, include_tracked_non_crate_scopes, include_referenced_repo_paths
+                _ = _start_dir, workers, include_tracked_non_crate_scopes, include_referenced_repo_paths
                 thread_ids.append(threading.get_ident())
                 barrier.wait()
                 return None

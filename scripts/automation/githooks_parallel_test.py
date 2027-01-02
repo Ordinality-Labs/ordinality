@@ -15,6 +15,8 @@ try:
     from scripts.automation.githooks_test_support import (
         NOOP_UNITTEST_FAIL_STUB,
         NOOP_UNITTEST_STUB,
+        fast_import_branches,
+        fast_import_head,
         git,
         posix_exit_stub,
         shell_path,
@@ -32,6 +34,8 @@ except ModuleNotFoundError:
     from githooks_test_support import (
         NOOP_UNITTEST_FAIL_STUB,
         NOOP_UNITTEST_STUB,
+        fast_import_branches,
+        fast_import_head,
         git,
         posix_exit_stub,
         shell_path,
@@ -209,10 +213,15 @@ class ParallelPreCommitHooksMixin:
 
     def test_pre_commit_ci_only_and_gitattributes_skip_cargo_and_scope_mixed_crate(self):
         self.init_hook_repo()
-        write_text(self.repo / "crates" / "pqvcs-bench" / "Cargo.toml", '[package]\nname = "pqvcs-bench"\nversion = "0.1.0"\n')
-        write_text(self.repo / "crates" / "pqvcs-bench" / "src" / "lib.rs", "pub fn bench() {}\n")
-        git(self.repo, "add", "crates")
-        git(self.repo, "commit", "-m", "add pqvcs-bench stub")
+        fast_import_head(
+            self.repo,
+            {
+                "crates/pqvcs-bench/Cargo.toml": '[package]\nname = "pqvcs-bench"\nversion = "0.1.0"\n',
+                "crates/pqvcs-bench/src/lib.rs": "pub fn bench() {}\n",
+            },
+            "add pqvcs-bench stub",
+            sync_index=True,
+        )
 
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo_ci_only.log"
@@ -384,20 +393,18 @@ class ParallelPrePushHooksMixin:
         custom_tmp = self.tmp_root / "pre_push_hygiene_tmp"
         custom_tmp.mkdir()
 
-        write_text(
-            self.repo / "scripts" / "privacy-guard.py",
-            posix_exit_stub(exit_env="HOOK_TEST_PRIVACY_RC", stdout="privacy-push-stdout", stderr="privacy-push-stderr-fail", sleep_seconds="0.05"),
+        base_sha = fast_import_head(
+            self.repo,
+            {
+                "scripts/privacy-guard.py": posix_exit_stub(exit_env="HOOK_TEST_PRIVACY_RC", stdout="privacy-push-stdout", stderr="privacy-push-stderr-fail", sleep_seconds="0.05"),
+                "scripts/naming-guard.py": posix_exit_stub(exit_env="HOOK_TEST_NAMING_RC", stdout="naming-push-stdout", stderr="naming-push-stderr-fail"),
+            },
+            "stub hygiene guards for pre-push",
         )
-        write_text(
-            self.repo / "scripts" / "naming-guard.py",
-            posix_exit_stub(exit_env="HOOK_TEST_NAMING_RC", stdout="naming-push-stdout", stderr="naming-push-stderr-fail"),
-        )
-        git(self.repo, "add", "scripts/privacy-guard.py", "scripts/naming-guard.py")
-        git(self.repo, "commit", "-m", "stub hygiene guards for pre-push")
-        base_sha = git(self.repo, "rev-parse", "HEAD")
-
-        git(self.repo, "commit", "--allow-empty", "-m", "empty commit for hygiene guard test")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
+        head_sha = fast_import_branches(
+            self.repo,
+            [("empty-hygiene", base_sha, {}, "empty commit for hygiene guard test")],
+        )["empty-hygiene"]
 
         stdin_text = f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n"
 
@@ -463,57 +470,37 @@ class ParallelPrePushHooksMixin:
         )
 
         # Stub the 3 docs_static checks so we can verify deterministic flush order and failure propagation.
-        write_text(
-            self.repo / "scripts" / "test_doc_honesty.py",
-            NOOP_UNITTEST_STUB,
-        )
-        write_text(
-            self.repo / "scripts" / "check-cli-docs-coverage.py",
-            posix_exit_stub(
-                exit_code=0,
-                exit_env="HOOK_FAIL_CLI_DOCS_RC",
-                stdout="cli-docs-ok",
-                stderr="synthetic cli docs failure",
-            ),
-        )
-        write_text(
-            self.repo / "docs" / "prototypes" / "prototype_audit.py",
-            posix_exit_stub(exit_code=0, stdout="prototype-audit-ok"),
-        )
-        git(
+        base_sha = fast_import_head(
             self.repo,
-            "add",
-            "scripts/test_doc_honesty.py",
-            "scripts/check-cli-docs-coverage.py",
-            "docs/prototypes/prototype_audit.py",
+            {
+                "scripts/test_doc_honesty.py": NOOP_UNITTEST_STUB,
+                "scripts/check-cli-docs-coverage.py": posix_exit_stub(
+                    exit_code=0,
+                    exit_env="HOOK_FAIL_CLI_DOCS_RC",
+                    stdout="cli-docs-ok",
+                    stderr="synthetic cli docs failure",
+                ),
+                "docs/prototypes/prototype_audit.py": posix_exit_stub(exit_code=0, stdout="prototype-audit-ok"),
+            },
+            "stub docs_static checks for parallel pre-push test",
         )
-        git(self.repo, "commit", "-m", "stub docs_static checks for parallel pre-push test")
-        base_sha = git(self.repo, "rev-parse", "HEAD")
-
         # Commit changes triggering docs_static, action_pins, automation, and m8_lab together.
-        write_text(self.repo / "docs" / "parallel_check.md", "# Parallel pre-push doc\n")
-        write_text(
-            self.repo / ".github" / "workflows" / "sample.yml",
-            f"name: sample-multi\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
-        )
-        write_text(
-            self.repo / "scripts" / "automation" / "trigger.py",
-            "# trigger automation scope\n",
-        )
-        write_text(
-            self.repo / "scripts" / "m8_lab" / "trigger.py",
-            "# trigger m8_lab scope\n",
-        )
-        git(
+        head_sha = fast_import_branches(
             self.repo,
-            "add",
-            "docs/parallel_check.md",
-            ".github/workflows/sample.yml",
-            "scripts/automation/trigger.py",
-            "scripts/m8_lab/trigger.py",
-        )
-        git(self.repo, "commit", "-m", "trigger docs_static + action_pins + automation + m8_lab")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
+            [
+                (
+                    "multi-py",
+                    base_sha,
+                    {
+                        "docs/parallel_check.md": "# Parallel pre-push doc\n",
+                        ".github/workflows/sample.yml": f"name: sample-multi\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+                        "scripts/automation/trigger.py": "# trigger automation scope\n",
+                        "scripts/m8_lab/trigger.py": "# trigger m8_lab scope\n",
+                    },
+                    "trigger docs_static + action_pins + automation + m8_lab",
+                )
+            ],
+        )["multi-py"]
         stdin_text = f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n"
 
         passed = self.run_hook(".githooks/pre-push", env, stdin_text, "origin")
@@ -649,12 +636,15 @@ class ParallelPrePushHooksMixin:
 
     def test_pre_push_ci_only_and_gitattributes_skip_worker_and_scope_mixed_crate(self):
         self.init_hook_repo()
-        write_text(self.repo / "crates" / "pqvcs-bench" / "Cargo.toml", '[package]\nname = "pqvcs-bench"\nversion = "0.1.0"\n')
-        write_text(self.repo / "crates" / "pqvcs-bench" / "src" / "lib.rs", "pub fn bench() {}\n")
-        write_executable(self.repo / "scripts" / "check.sh", '#!/bin/sh\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\nexit 0\n')
-        git(self.repo, "add", "crates", "scripts/check.sh")
-        git(self.repo, "commit", "-m", "add pqvcs-bench stub and check.sh")
-        base_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = fast_import_head(
+            self.repo,
+            {
+                "crates/pqvcs-bench/Cargo.toml": '[package]\nname = "pqvcs-bench"\nversion = "0.1.0"\n',
+                "crates/pqvcs-bench/src/lib.rs": "pub fn bench() {}\n",
+                "scripts/check.sh": ("100755", '#!/bin/sh\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\nexit 0\n'),
+            },
+            "add pqvcs-bench stub and check.sh",
+        )
 
         bin_dir = self.tmp_root / "ci_only_push_bin"
         bin_dir.mkdir()
@@ -662,32 +652,44 @@ class ParallelPrePushHooksMixin:
         check_log = self.tmp_root / "ci_only_push_check.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
 
+        standalone_cases = (
+            ("ci-0", ".config/linux-shard-weights.json", "{}\n"),
+            ("ci-1", "scripts/prune-target-cache.py", "# prune\n"),
+            ("ci-2", "actions/setup-ci-tools/action.yml", f"name: setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/checkout@{PINNED_SHA}\n"),
+            ("ci-3", ".gitattributes", "* text=auto eol=lf\n"),
+        )
+        branch_specs = []
+        parent = base_sha
+        for branch_name, rel_path, content in standalone_cases:
+            branch_specs.append((branch_name, parent, {rel_path: content}, f"touch {rel_path}"))
+            parent = branch_name
+        branch_specs.append(
+            (
+                "ci-mixed",
+                parent,
+                {
+                    "crates/pqvcs-bench/src/lib.rs": "pub fn bench() -> u32 { 2 }\n",
+                    ".config/linux-shard-weights.json": '{"s":2}\n',
+                    ".gitattributes": "* text=auto eol=lf\n*.bin binary\n",
+                },
+                "mixed bench and ci-only config",
+            )
+        )
+        shas = fast_import_branches(self.repo, branch_specs)
+
         prev_sha = base_sha
-        for rel_path, content in (
-            (".config/linux-shard-weights.json", "{}\n"),
-            ("scripts/prune-target-cache.py", "# prune\n"),
-            ("actions/setup-ci-tools/action.yml", f"name: setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/checkout@{PINNED_SHA}\n"),
-            (".gitattributes", "* text=auto eol=lf\n"),
-        ):
+        for branch_name, rel_path, _ in standalone_cases:
             with self.subTest(standalone_pre_push=rel_path):
                 if check_log.exists():
                     check_log.unlink()
-                write_text(self.repo / rel_path, content)
-                git(self.repo, "add", rel_path)
-                git(self.repo, "commit", "-m", f"touch {rel_path}")
-                head_sha = git(self.repo, "rev-parse", "HEAD")
+                head_sha = shas[branch_name]
                 res = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {head_sha} refs/heads/main {prev_sha}\n", "origin")
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertFalse(check_log.exists(), f"{rel_path} should skip worker in pre-push")
                 prev_sha = head_sha
 
         # Mixed leaf crate + CI-only config + .gitattributes scopes worker to --package pqvcs-bench.
-        write_text(self.repo / "crates" / "pqvcs-bench" / "src" / "lib.rs", "pub fn bench() -> u32 { 2 }\n")
-        write_text(self.repo / ".config" / "linux-shard-weights.json", '{"s":2}\n')
-        write_text(self.repo / ".gitattributes", "* text=auto eol=lf\n*.bin binary\n")
-        git(self.repo, "add", "crates/pqvcs-bench/src/lib.rs", ".config/linux-shard-weights.json", ".gitattributes")
-        git(self.repo, "commit", "-m", "mixed bench and ci-only config")
-        mixed_sha = git(self.repo, "rev-parse", "HEAD")
+        mixed_sha = shas["ci-mixed"]
         res_mixed = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {mixed_sha} refs/heads/main {prev_sha}\n", "origin")
         self.assertEqual(res_mixed.returncode, 0, res_mixed.stdout + res_mixed.stderr)
         mixed_out = check_log.read_text(encoding="utf-8")
@@ -703,38 +705,30 @@ class ParallelPrePushHooksMixin:
         automation_log = self.tmp_root / "pre_push_automation_started.log"
         descendants_file = self.tmp_root / "pre_push_descendants.pids"
 
-        write_text(
-            self.repo / "scripts" / "privacy-guard.py",
-            posix_exit_stub(exit_code=12, stderr="privacy-push-hygiene-violation"),
-        )
-        write_text(self.repo / "scripts" / "automation" / "run_tests.py", SLOW_CHILD_AUTOMATION_STUB)
-        git(self.repo, "add", "scripts/privacy-guard.py", "scripts/automation/run_tests.py")
-        git(self.repo, "commit", "-m", "stub hygiene failure and slow automation")
-        base_sha = git(self.repo, "rev-parse", "HEAD")
-
-        write_text(self.repo / "docs" / "gate_check.md", "# Gate check\n")
-        write_text(
-            self.repo / ".github" / "workflows" / "sample.yml",
-            f"name: sample-gate\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
-        )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
-        )
-        write_text(
-            self.repo / "scripts" / "m8_lab" / "test_sample.py",
-            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
-        )
-        git(
+        base_sha = fast_import_head(
             self.repo,
-            "add",
-            "docs/gate_check.md",
-            ".github/workflows/sample.yml",
-            "scripts/automation/test_sample.py",
-            "scripts/m8_lab/test_sample.py",
+            {
+                "scripts/privacy-guard.py": posix_exit_stub(exit_code=12, stderr="privacy-push-hygiene-violation"),
+                "scripts/automation/run_tests.py": SLOW_CHILD_AUTOMATION_STUB,
+            },
+            "stub hygiene failure and slow automation",
         )
-        git(self.repo, "commit", "-m", "trigger docs_static + action_pins + automation + m8_lab")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
+        head_sha = fast_import_branches(
+            self.repo,
+            [
+                (
+                    "gate-check",
+                    base_sha,
+                    {
+                        "docs/gate_check.md": "# Gate check\n",
+                        ".github/workflows/sample.yml": f"name: sample-gate\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+                        "scripts/automation/test_sample.py": "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+                        "scripts/m8_lab/test_sample.py": "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+                    },
+                    "trigger docs_static + action_pins + automation + m8_lab",
+                )
+            ],
+        )["gate-check"]
         stdin_text = f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n"
 
         env = self.hook_env(
@@ -768,32 +762,26 @@ class ParallelPrePushHooksMixin:
         descendants_file = self.tmp_root / "pre_push_sigint_descendants.pids"
         ready_file = self.tmp_root / "pre_push_sigint_ready"
 
-        write_text(self.repo / "scripts" / "automation" / "run_tests.py", SLOW_CHILD_AUTOMATION_STUB)
-        git(self.repo, "add", "scripts/automation/run_tests.py")
-        git(self.repo, "commit", "-m", "stub slow automation for pre-push sigint")
-        base_sha = git(self.repo, "rev-parse", "HEAD")
-
-        write_text(
-            self.repo / ".github" / "workflows" / "sample.yml",
-            f"name: sample-sigint\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
-        )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
-        )
-        write_text(
-            self.repo / "scripts" / "m8_lab" / "test_sample.py",
-            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
-        )
-        git(
+        base_sha = fast_import_head(
             self.repo,
-            "add",
-            ".github/workflows/sample.yml",
-            "scripts/automation/test_sample.py",
-            "scripts/m8_lab/test_sample.py",
+            {"scripts/automation/run_tests.py": SLOW_CHILD_AUTOMATION_STUB},
+            "stub slow automation for pre-push sigint",
         )
-        git(self.repo, "commit", "-m", "trigger parallel pre-push python batch")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
+        head_sha = fast_import_branches(
+            self.repo,
+            [
+                (
+                    "sigint-batch",
+                    base_sha,
+                    {
+                        ".github/workflows/sample.yml": f"name: sample-sigint\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+                        "scripts/automation/test_sample.py": "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+                        "scripts/m8_lab/test_sample.py": "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+                    },
+                    "trigger parallel pre-push python batch",
+                )
+            ],
+        )["sigint-batch"]
         stdin_text = f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n"
 
         env = self.hook_env(
@@ -845,28 +833,37 @@ class ParallelPrePushHooksMixin:
 
     def test_pre_push_overlaps_visual_suites_with_worker_and_propagates_failures(self):
         self.init_hook_repo()
-        for rel, body in (
-            ("Cargo.toml", '[workspace]\nmembers = ["crates/pqvcs-cli"]\n[workspace.package]\nedition = "2021"\n'),
-            ("crates/pqvcs-cli/Cargo.toml", '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n'),
-            ("crates/pqvcs-cli/src/main.rs", "fn main() {}\n"),
-            ("sidecars/sentry-telemetry/Cargo.toml", '[package]\nname = "sentry-telemetry"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n'),
-            ("sidecars/sentry-telemetry/src/lib.rs", "pub fn telemetry() {}\n"),
-            ("sidecars/ord-tui/Cargo.toml", '[package]\nname = "ord-tui"\nversion = "0.1.0"\nedition = "2024"\n[workspace]\n'),
-            ("sidecars/ord-tui/src/main.rs", "fn main() {}\n"),
-            ("editors/vscode/package.json", '{"name": "ordinality-vscode", "scripts": {"test": "node --test"}}\n'),
-            ("editors/vscode/node_modules/.keep", ""),
-        ):
-            write_text(self.repo / rel, body)
+        write_text(self.repo / "editors/vscode/node_modules/.keep", "")
         worker_stub = '#!/usr/bin/env bash\nprintf "started\\n" > "$HOOK_TEST_WORKER_MARKER"\nprintf "worker-ran:%s\\n" "$*"\nexit "${HOOK_TEST_WORKER_RC:-0}"\n'
-        write_executable(self.repo / "scripts" / "check.sh", worker_stub)
-        git(self.repo, "add", "Cargo.toml", "crates/pqvcs-cli", "sidecars/sentry-telemetry", "sidecars/ord-tui", "editors/vscode/package.json", "scripts/check.sh")
-        git(self.repo, "commit", "-m", "setup visual overlap packages")
-        base_sha = git(self.repo, "rev-parse", "HEAD")
-        write_text(self.repo / "crates/pqvcs-cli/src/main.rs", "fn main() { let _ = 7; }\n")
-        write_text(self.repo / "sidecars/sentry-telemetry/src/lib.rs", "pub fn telemetry() -> u8 { 1 }\n")
-        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs", "sidecars/sentry-telemetry/src/lib.rs")
-        git(self.repo, "commit", "-m", "edit pqvcs-cli main and sentry sidecar")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = fast_import_head(
+            self.repo,
+            {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/pqvcs-cli"]\n[workspace.package]\nedition = "2021"\n',
+                "crates/pqvcs-cli/Cargo.toml": '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n',
+                "crates/pqvcs-cli/src/main.rs": "fn main() {}\n",
+                "sidecars/sentry-telemetry/Cargo.toml": '[package]\nname = "sentry-telemetry"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n',
+                "sidecars/sentry-telemetry/src/lib.rs": "pub fn telemetry() {}\n",
+                "sidecars/ord-tui/Cargo.toml": '[package]\nname = "ord-tui"\nversion = "0.1.0"\nedition = "2024"\n[workspace]\n',
+                "sidecars/ord-tui/src/main.rs": "fn main() {}\n",
+                "editors/vscode/package.json": '{"name": "ordinality-vscode", "scripts": {"test": "node --test"}}\n',
+                "scripts/check.sh": ("100755", worker_stub),
+            },
+            "setup visual overlap packages",
+        )
+        head_sha = fast_import_branches(
+            self.repo,
+            [
+                (
+                    "visual-overlap",
+                    base_sha,
+                    {
+                        "crates/pqvcs-cli/src/main.rs": "fn main() { let _ = 7; }\n",
+                        "sidecars/sentry-telemetry/src/lib.rs": "pub fn telemetry() -> u8 { 1 }\n",
+                    },
+                    "edit pqvcs-cli main and sentry sidecar",
+                )
+            ],
+        )["visual-overlap"]
         bin_dir = self.make_cargo_stubs()
         write_executable(bin_dir / "cargo-nextest", "#!/bin/sh\nexit 0\n")
         write_executable(bin_dir / "pwsh", worker_stub)

@@ -74,9 +74,6 @@ class PrePushHooksTest(
         check_log = self.tmp_root / "check.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
 
-        def commit(rel, content, msg):
-            return commit_files(self.repo, {rel: content}, msg)
-
         def push(head_sha, prev_sha, **extra_env):
             run_env = {**env, **extra_env} if extra_env else env
             return self.run_hook(".githooks/pre-push", run_env, f"refs/heads/main {head_sha} refs/heads/main {prev_sha}\n")
@@ -87,8 +84,21 @@ class PrePushHooksTest(
         m8_ok = f"{NOOP_UNITTEST_STUB}\n"
         m8_fail = NOOP_UNITTEST_FAIL_STUB
 
+        shas = fast_import_branches(self.repo, [
+            ("wf", base_sha, {".github/workflows/sample.yml": pinned_wf}, "update pinned workflow"),
+            ("bad-wf", "wf", {".github/workflows/sample.yml": "name: wf-unpinned\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4\n"}, "unpin workflow"),
+            ("clean-wf", "bad-wf", {".github/workflows/sample.yml": pinned_wf}, "restore pinned workflow"),
+            ("auto-ok", "clean-wf", {"scripts/automation/test_sample.py": auto_ok}, "update automation test"),
+            ("auto-fail", "auto-ok", {"scripts/automation/test_sample.py": auto_fail}, "break automation test"),
+            ("auto-restored", "auto-fail", {"scripts/automation/test_sample.py": auto_ok}, "restore automation test"),
+            ("m8-ok", "auto-restored", {"scripts/m8_lab/test_sample.py": m8_ok}, "update m8-lab test"),
+            ("m8-fail", "m8-ok", {"scripts/m8_lab/test_sample.py": m8_fail}, "break m8-lab test"),
+        ])
+        wf_sha, bad_wf_sha, clean_sha = shas["wf"], shas["bad-wf"], shas["clean-wf"]
+        auto_sha, bad_auto_sha, restored_sha = shas["auto-ok"], shas["auto-fail"], shas["auto-restored"]
+        m8_lab_sha, bad_m8_lab_sha = shas["m8-ok"], shas["m8-fail"]
+
         # Standalone pinned workflow push runs action-pin check and skips check.sh.
-        wf_sha = commit(".github/workflows/sample.yml", pinned_wf, "update pinned workflow")
         res = push(wf_sha, base_sha)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("GitHub Actions SHA pinning", res.stdout)
@@ -96,15 +106,12 @@ class PrePushHooksTest(
         self.assertFalse(check_log.exists())
 
         # Standalone unpinned workflow push fails and skips check.sh.
-        bad_wf_sha = commit(".github/workflows/sample.yml", "name: wf-unpinned\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4\n", "unpin workflow")
         res_bad_wf = push(bad_wf_sha, wf_sha, HOOK_TEST_ACTION_PINS_RC="1")
         self.assertNotEqual(res_bad_wf.returncode, 0)
         self.assertIn("FAILED [pre-push]: GitHub Actions SHA pinning", res_bad_wf.stderr)
         self.assertFalse(check_log.exists())
 
         # Restore valid workflow and test standalone automation-only push.
-        clean_sha = commit(".github/workflows/sample.yml", pinned_wf, "restore pinned workflow")
-        auto_sha = commit("scripts/automation/test_sample.py", auto_ok, "update automation test")
         res_auto = push(auto_sha, clean_sha)
         self.assertEqual(res_auto.returncode, 0, res_auto.stdout + res_auto.stderr)
         self.assertIn("automation unit tests", res_auto.stdout)
@@ -114,15 +121,13 @@ class PrePushHooksTest(
         self.assertFalse(check_log.exists())
 
         # Failing automation test fails pre-push without invoking check.sh.
-        bad_auto_sha = commit("scripts/automation/test_sample.py", auto_fail, "break automation test")
         res_bad_auto = push(bad_auto_sha, auto_sha, HOOK_TEST_AUTOMATION_RC="1")
         self.assertNotEqual(res_bad_auto.returncode, 0)
         self.assertIn("FAILED [pre-push]: automation unit tests", res_bad_auto.stderr)
         self.assertFalse(check_log.exists())
 
         # Restore automation test and verify standalone m8-lab-only push passes and fails without check.sh.
-        restored_sha = commit("scripts/automation/test_sample.py", auto_ok, "restore automation test")
-        m8_lab_sha = commit("scripts/m8_lab/test_sample.py", m8_ok, "update m8-lab test")
+        write_text(self.repo / "scripts" / "m8_lab" / "test_sample.py", m8_ok)
         res_m8_lab = push(m8_lab_sha, restored_sha)
         self.assertEqual(res_m8_lab.returncode, 0, res_m8_lab.stdout + res_m8_lab.stderr)
         self.assertNotIn("automation unit tests", res_m8_lab.stdout)
@@ -131,7 +136,7 @@ class PrePushHooksTest(
         self.assertIn("skipping full check suite", res_m8_lab.stdout)
         self.assertFalse(check_log.exists())
 
-        bad_m8_lab_sha = commit("scripts/m8_lab/test_sample.py", m8_fail, "break m8-lab test")
+        write_text(self.repo / "scripts" / "m8_lab" / "test_sample.py", m8_fail)
         res_bad_m8_lab = push(bad_m8_lab_sha, m8_lab_sha)
         self.assertNotEqual(res_bad_m8_lab.returncode, 0)
         self.assertIn("FAILED [pre-push]: M8 lab unit tests", res_bad_m8_lab.stderr)
@@ -152,10 +157,10 @@ class PrePushHooksTest(
         check_log = self.tmp_root / "check.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
 
-        write_text(self.repo / "scripts" / "ci-runner" / "runner_staleness.py", "# runner staleness push\n")
-        git(self.repo, "add", "scripts/ci-runner/runner_staleness.py")
-        git(self.repo, "commit", "-m", "update ci-runner script")
-        runner_sha = read_ref_sha(self.repo)
+        runner_sha = fast_import_branches(
+            self.repo,
+            [("main", base_sha, {"scripts/ci-runner/runner_staleness.py": "# runner staleness push\n"}, "update ci-runner script")],
+        )["main"]
 
         res = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {runner_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -254,25 +259,16 @@ class PrePushHooksTest(
         ok_stubs = (
             ("test_required_checks.py", "RequiredChecksStub"),
             ("test_workflow_concurrency.py", "WorkflowConcurrencyStub"),
-            ("test_ci_scope_workflows.py", "CiScopeStub"),
+            ("test_storefront_audit.py", "StorefrontAuditStub"),
         )
+        stub_files: dict[str, str | tuple[str, str] | None] = {}
         for filename, cls_name in ok_stubs:
-            write_text(
-                self.repo / "scripts" / "automation" / filename,
-                f"import unittest\n\n\nclass {cls_name}(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
-            )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_other.py",
-            "import unittest\n\n\nclass OtherStub(unittest.TestCase):\n    def test_fails_when_run(self):\n        self.fail('should not run for targeted push')\n",
-        )
-        git(
-            self.repo,
-            "add",
-            *(f"scripts/automation/{name}" for name, _ in ok_stubs),
-            "scripts/automation/test_other.py",
-        )
-        git(self.repo, "commit", "-m", "add targeted and failing stubs")
-        stubs_sha = read_ref_sha(self.repo)
+            content = f"import unittest\n\n\nclass {cls_name}(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n"
+            write_text(self.repo / "scripts" / "automation" / filename, content)
+            stub_files[f"scripts/automation/{filename}"] = content
+        other_content = "import unittest\n\n\nclass OtherStub(unittest.TestCase):\n    def test_fails_when_run(self):\n        self.fail('should not run for targeted push')\n"
+        write_text(self.repo / "scripts" / "automation" / "test_other.py", other_content)
+        stub_files["scripts/automation/test_other.py"] = other_content
 
         def assert_targeted(stdin_text, expected_tests, check_no_m8=False):
             res = self.run_hook(".githooks/pre-push", env, stdin_text, "origin")
@@ -300,10 +296,12 @@ class PrePushHooksTest(
                 check_log.unlink()
 
         branches = fast_import_branches(self.repo, [
-            ("workflow-branch", stubs_sha, {".github/workflows/privacy-guard.yml": f"name: privacy-guard\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n"}, "update privacy-guard workflow"),
-            ("scope-branch", stubs_sha, {".github/codeql/codeql-config.yml": "name: test-codeql\n"}, "update codeql-config"),
-            ("unknown-branch", stubs_sha, {"scripts/automation/unknown_helper.py": "VALUE = 1\n"}, "add unknown automation helper"),
+            ("main", read_ref_sha(self.repo), stub_files, "add targeted and failing stubs"),
+            ("workflow-branch", "main", {".github/workflows/privacy-guard.yml": f"name: privacy-guard\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n"}, "update privacy-guard workflow"),
+            ("scope-branch", "main", {".github/ISSUE_TEMPLATE.md": "# Issue template\n"}, "update issue template"),
+            ("unknown-branch", "main", {"scripts/automation/unknown_helper.py": "VALUE = 1\n"}, "add unknown automation helper"),
         ])
+        stubs_sha = branches["main"]
         workflow_sha, scope_sha, unknown_sha = branches["workflow-branch"], branches["scope-branch"], branches["unknown-branch"]
 
         # Targeted workflow push runs only owning modules (not test_other) and passes (real run_tests.py).
@@ -356,53 +354,30 @@ class PrePushHooksTest(
             HOOK_TEST_PRIVACY_ARGS_LOG=privacy_args_log,
         )
 
-        # Install arg-capturing privacy-guard stub on base commit.
+        # Install arg-capturing privacy-guard stub on base commit, create docs-only feature branch,
+        # and advance main (with a non-noreply author email commit that must not be rescanned on branch sync).
         privacy_stub = posix_arg_log_stub("HOOK_TEST_PRIVACY_ARGS_LOG")
-        write_text(self.repo / "scripts" / "privacy-guard.py", privacy_stub)
-        write_text(
-            self.repo / "crates" / "pqvcs-kernel" / "Cargo.toml",
-            '[package]\nname = "pqvcs-kernel"\nversion = "0.1.0"\nedition = "2021"\n',
-        )
-        write_text(self.repo / "crates" / "pqvcs-kernel" / "src" / "lib.rs", "pub fn base() {}\n")
-        git(self.repo, "add", ".")
-        git(self.repo, "commit", "-m", "setup crate and privacy arg stub")
-        fork_sha = read_ref_sha(self.repo)
-
-        # Create docs-only feature branch and simulate an existing remote push.
-        git(self.repo, "checkout", "-b", "docs-sync", fork_sha)
-        write_text(self.repo / "docs" / "sync-probe.md", "docs branch change\n")
-        git(self.repo, "add", "docs/sync-probe.md")
-        git(self.repo, "commit", "-m", "docs sync probe")
-        remote_sha = read_ref_sha(self.repo)
-
-        # Advance main with Rust, workflow, automation, and dependency changes,
-        # plus a non-noreply author email commit that must not be rescanned on branch sync.
-        git(self.repo, "checkout", "main")
-        write_text(self.repo / "crates" / "pqvcs-kernel" / "src" / "lib.rs", "pub fn main_change() {}\n")
-        write_text(self.repo / "deny.toml", "[graph]\nall-features = true\n")
-        write_text(
-            self.repo / ".github" / "workflows" / "sample.yml",
-            f"name: main-wf\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
-        )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2, 2)\n",
-        )
-        git(self.repo, "add", "crates/pqvcs-kernel/src/lib.rs", "deny.toml", ".github/workflows/sample.yml", "scripts/automation/test_sample.py")
-        bad_author_env = env.copy()
-        bad_author_env["GIT_AUTHOR_EMAIL"] = BAD_EMAIL
-        bad_author_env["GIT_COMMITTER_EMAIL"] = BAD_EMAIL
-        subprocess.run(
-            ["git", "-C", str(self.repo), "commit", "-m", "main touches rust, deps, workflow, automation"],
-            check=True,
-            capture_output=True,
-            env=bad_author_env,
-        )
-        main_tip = read_ref_sha(self.repo)
+        cargo_env_content = (self.repo / "scripts" / "cargo-env.sh").read_text(encoding="utf-8")
+        branches = fast_import_branches(self.repo, [
+            ("fork", base_sha, {
+                "scripts/privacy-guard.py": privacy_stub,
+                "scripts/cargo-env.sh": ("100755", cargo_env_content),
+                "crates/pqvcs-kernel/Cargo.toml": '[package]\nname = "pqvcs-kernel"\nversion = "0.1.0"\nedition = "2021"\n',
+                "crates/pqvcs-kernel/src/lib.rs": "pub fn base() {}\n",
+            }, "setup crate and privacy arg stub"),
+            ("docs-sync", "fork", {"docs/sync-probe.md": "docs branch change\n"}, "docs sync probe"),
+            ("main", "fork", {
+                "crates/pqvcs-kernel/src/lib.rs": "pub fn main_change() {}\n",
+                "deny.toml": "[graph]\nall-features = true\n",
+                ".github/workflows/sample.yml": f"name: main-wf\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+                "scripts/automation/test_sample.py": "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2, 2)\n",
+            }, "main touches rust, deps, workflow, automation", BAD_EMAIL),
+        ])
+        remote_sha, main_tip = branches["docs-sync"], branches["main"]
         git(self.repo, "update-ref", "refs/remotes/origin/main", main_tip)
 
         # 1. Rebase docs-sync onto origin/main.
-        git(self.repo, "checkout", "docs-sync")
+        git(self.repo, "checkout", "-f", "docs-sync")
         git(self.repo, "rebase", "origin/main")
         rebased_sha = read_ref_sha(self.repo)
 
@@ -458,10 +433,10 @@ class PrePushHooksTest(
         self.assertEqual(real_merge_res.returncode, 0, real_merge_res.stdout + real_merge_res.stderr)
         self.assertIn("no Rust files changed; skipping full check suite", real_merge_res.stdout)
 
-        write_text(self.repo / "docs" / "sync-probe.md", f"leaked path: {BAD_LINUX_HOME}\n")
-        git(self.repo, "add", "docs/sync-probe.md")
-        git(self.repo, "commit", "-m", "leak on synced branch")
-        leaked_sha = read_ref_sha(self.repo)
+        leaked_sha = fast_import_branches(
+            self.repo,
+            [("docs-merge", merged_sha, {"docs/sync-probe.md": f"leaked path: {BAD_LINUX_HOME}\n"}, "leak on synced branch")],
+        )["docs-merge"]
         leak_res = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -486,36 +461,28 @@ class PrePushHooksTest(
         check_log = self.tmp_root / "check.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
 
+        check_sh_content = "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$HOOK_TEST_CHECK_LOG\"\n"
+        fork_files: dict[str, str | tuple[str, str] | None] = {"scripts/check.sh": ("100755", check_sh_content)}
         for crate in ("crate-a", "crate-b"):
-            write_text(
-                self.repo / "crates" / crate / "Cargo.toml",
-                f'[package]\nname = "{crate}"\nversion = "0.1.0"\nedition = "2021"\n',
-            )
-            write_text(self.repo / "crates" / crate / "src" / "lib.rs", "pub fn val() -> u32 { 1 }\n")
-        git(self.repo, "add", "crates", "scripts/check.sh")
-        git(self.repo, "commit", "-m", "add two crates")
-        fork_sha = read_ref_sha(self.repo)
-
-        # Feature branch modifies crate-a and docs.
-        git(self.repo, "checkout", "-b", "conflict-branch", fork_sha)
-        write_text(self.repo / "crates" / "crate-a" / "src" / "lib.rs", "pub fn val() -> u32 { 2 }\n")
-        write_text(self.repo / "docs" / "branch.md", "branch doc\n")
-        git(self.repo, "add", "crates/crate-a/src/lib.rs", "docs/branch.md")
-        git(self.repo, "commit", "-m", "branch edit crate-a")
-        remote_sha = read_ref_sha(self.repo)
-
-        # Main modifies crate-a (conflicting) and crate-b (unrelated).
-        git(self.repo, "checkout", "main")
-        write_text(self.repo / "crates" / "crate-a" / "src" / "lib.rs", "pub fn val() -> u32 { 3 }\n")
-        write_text(self.repo / "crates" / "crate-b" / "src" / "lib.rs", "pub fn val() -> u32 { 99 }\n")
-        git(self.repo, "add", "crates/crate-a/src/lib.rs", "crates/crate-b/src/lib.rs")
-        git(self.repo, "commit", "-m", "main edits crate-a and crate-b")
-        main_tip = read_ref_sha(self.repo)
+            fork_files[f"crates/{crate}/Cargo.toml"] = f'[package]\nname = "{crate}"\nversion = "0.1.0"\nedition = "2021"\n'
+            fork_files[f"crates/{crate}/src/lib.rs"] = "pub fn val() -> u32 { 1 }\n"
+        branches = fast_import_branches(self.repo, [
+            ("fork", read_ref_sha(self.repo), fork_files, "add two crates"),
+            ("conflict-branch", "fork", {
+                "crates/crate-a/src/lib.rs": "pub fn val() -> u32 { 2 }\n",
+                "docs/branch.md": "branch doc\n",
+            }, "branch edit crate-a"),
+            ("main", "fork", {
+                "crates/crate-a/src/lib.rs": "pub fn val() -> u32 { 3 }\n",
+                "crates/crate-b/src/lib.rs": "pub fn val() -> u32 { 99 }\n",
+            }, "main edits crate-a and crate-b"),
+        ])
+        remote_sha, main_tip = branches["conflict-branch"], branches["main"]
         git(self.repo, "update-ref", "refs/remotes/origin/main", main_tip)
 
         # Merge origin/main into conflict-branch, resolve conflict in crate-a,
         # and also edit a workflow file during conflict resolution.
-        git(self.repo, "checkout", "conflict-branch")
+        git(self.repo, "checkout", "-f", "conflict-branch")
         merge_proc = subprocess.run(
             ["git", "-C", str(self.repo), "merge", "origin/main"],
             capture_output=True,
@@ -555,24 +522,16 @@ class PrePushHooksTest(
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_CHECK_LOG=check_log)
         fork_sha = read_ref_sha(self.repo)
 
-        # Feature branch had a commit pushed previously.
-        git(self.repo, "checkout", "-b", "reset-branch", fork_sha)
-        write_text(self.repo / "docs" / "temp.md", "temporary branch doc\n")
-        git(self.repo, "add", "docs/temp.md")
-        git(self.repo, "commit", "-m", "temp branch commit")
-        remote_sha = read_ref_sha(self.repo)
-
-        # Main advances with a Rust change.
-        git(self.repo, "checkout", "main")
-        write_text(self.repo / "src" / "lib.rs", "pub fn main_only() {}\n")
-        git(self.repo, "add", "src/lib.rs")
-        git(self.repo, "commit", "-m", "main rust change")
-        main_tip = read_ref_sha(self.repo)
+        # Feature branch had a commit pushed previously; main advances with a Rust change.
+        branches = fast_import_branches(self.repo, [
+            ("reset-branch", fork_sha, {"docs/temp.md": "temporary branch doc\n"}, "temp branch commit"),
+            ("main", fork_sha, {"src/lib.rs": "pub fn main_only() {}\n"}, "main rust change"),
+        ])
+        remote_sha, main_tip = branches["reset-branch"], branches["main"]
         git(self.repo, "update-ref", "refs/remotes/origin/main", main_tip)
 
         # Reset reset-branch directly to origin/main (effective_base == local_sha).
-        git(self.repo, "checkout", "reset-branch")
-        git(self.repo, "reset", "--hard", "origin/main")
+        git(self.repo, "update-ref", "refs/heads/reset-branch", main_tip)
 
         res = self.run_hook(
             ".githooks/pre-push",
@@ -604,15 +563,16 @@ class PrePushHooksTest(
 
         privacy_stub = posix_arg_log_stub("HOOK_TEST_PRIVACY_ARGS_LOG")
         write_text(self.repo / "scripts" / "privacy-guard.py", privacy_stub)
-        git(self.repo, "add", "scripts/privacy-guard.py")
-        git(self.repo, "commit", "-m", "install privacy arg stub")
-        fork_sha = read_ref_sha(self.repo)
-
-        # Advance main with a Rust change.
-        write_text(self.repo / "src" / "lib.rs", "pub fn on_main() {}\n")
-        git(self.repo, "add", "src/lib.rs")
-        git(self.repo, "commit", "-m", "rust on main")
-        main_tip = read_ref_sha(self.repo)
+        branches = fast_import_branches(self.repo, [
+            ("fork", read_ref_sha(self.repo), {"scripts/privacy-guard.py": privacy_stub}, "install privacy arg stub"),
+            ("main", "fork", {"src/lib.rs": "pub fn on_main() {}\n"}, "rust on main"),
+            ("old-branch", "fork", {"docs/note.md": "v1\n"}, "v1"),
+            ("non-sync-branch", "fork", {"docs/note.md": "v2\n"}, "v2"),
+            ("rebased-branch", "main", {"docs/note.md": "v2\n"}, "v2"),
+        ])
+        fork_sha, main_tip = branches["fork"], branches["main"]
+        old_branch_sha, amended_sha = branches["old-branch"], branches["non-sync-branch"]
+        rebased_without_tracking_sha = branches["rebased-branch"]
         git(self.repo, "update-ref", "refs/remotes/origin/main", main_tip)
 
         # 1. Direct push to refs/heads/main keeps remote_sha..local_sha and runs check.sh.
@@ -666,17 +626,6 @@ class PrePushHooksTest(
         privacy_args_log.unlink()
 
         # 4. Non-sync force push (amended commit still based on fork_sha) keeps remote_sha..local_sha.
-        git(self.repo, "checkout", "-b", "non-sync-branch", fork_sha)
-        write_text(self.repo / "docs" / "note.md", "v1\n")
-        git(self.repo, "add", "docs/note.md")
-        git(self.repo, "commit", "-m", "v1")
-        old_branch_sha = read_ref_sha(self.repo)
-
-        write_text(self.repo / "docs" / "note.md", "v2\n")
-        git(self.repo, "add", "docs/note.md")
-        git(self.repo, "commit", "--amend", "-m", "v2")
-        amended_sha = read_ref_sha(self.repo)
-
         non_sync_res = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -693,8 +642,6 @@ class PrePushHooksTest(
         privacy_args_log.unlink()
 
         # 5. Missing remote tracking refs keep remote_sha...local_sha even for a rebased branch.
-        git(self.repo, "rebase", "origin/main")
-        rebased_without_tracking_sha = read_ref_sha(self.repo)
         git(self.repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
         git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
         git(self.repo, "update-ref", "-d", "refs/remotes/origin/trunk")
@@ -717,10 +664,10 @@ class PrePushHooksTest(
         setup_standalone_packages(self.repo, include_check_sh=True)
         base_sha = read_ref_sha(self.repo)
 
-        write_text(self.repo / "sidecars" / "sentry-telemetry" / "src" / "main.rs", "fn main() { let _ = 42; }\n")
-        git(self.repo, "add", "sidecars/sentry-telemetry/src/main.rs")
-        git(self.repo, "commit", "-m", "edit sentry sidecar")
-        head_sha = read_ref_sha(self.repo)
+        head_sha = fast_import_branches(
+            self.repo,
+            [("main", base_sha, {"sidecars/sentry-telemetry/src/main.rs": "fn main() { let _ = 42; }\n"}, "edit sentry sidecar")],
+        )["main"]
 
         bin_dir = self.make_cargo_stubs()
         write_sidecar_cargo_stub(bin_dir)
@@ -780,10 +727,10 @@ class PrePushHooksTest(
         setup_standalone_packages(self.repo, include_check_sh=True)
         base_sha = read_ref_sha(self.repo)
 
-        write_text(self.repo / "infra" / "pulumi" / "index.ts", "export const ok = 99;\n")
-        git(self.repo, "add", "infra/pulumi/index.ts")
-        git(self.repo, "commit", "-m", "edit pulumi infra")
-        head_sha = read_ref_sha(self.repo)
+        head_sha = fast_import_branches(
+            self.repo,
+            [("main", base_sha, {"infra/pulumi/index.ts": "export const ok = 99;\n"}, "edit pulumi infra")],
+        )["main"]
 
         bin_dir = self.make_cargo_stubs()
         write_npm_stub(bin_dir)
@@ -844,12 +791,14 @@ class PrePushHooksTest(
         check_log = self.tmp_root / "matrix_pre_push_check.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_NPM_LOG=npm_log, HOOK_TEST_CHECK_LOG=check_log)
 
-        # 1. Core crate-only push skips Sentry sidecar and Pulumi checks.
-        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 1; }\n")
-        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs")
-        git(self.repo, "commit", "-m", "core crate edit")
-        core_sha = read_ref_sha(self.repo)
+        shas = fast_import_branches(self.repo, [
+            ("core", base_sha, {"crates/pqvcs-cli/src/main.rs": "fn main() { let _ = 1; }\n"}, "core crate edit"),
+            ("sidecar", "core", {"sidecars/sentry-telemetry/src/main.rs": "fn main() { let _ = 7; }\n"}, "sidecar edit for full prepush"),
+            ("mixed", "sidecar", {"infra/pulumi/index.ts": "export const mixed = 1;\n"}, "pulumi edit for mixed push"),
+        ])
+        core_sha, sidecar_sha, mixed_sha = shas["core"], shas["sidecar"], shas["mixed"]
 
+        # 1. Core crate-only push skips Sentry sidecar and Pulumi checks.
         res_core = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {core_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_core.returncode, 0, res_core.stdout + res_core.stderr)
         self.assertFalse(cargo_log.exists())
@@ -869,11 +818,6 @@ class PrePushHooksTest(
         cargo_log.unlink()
         npm_log.unlink()
         check_log.unlink()
-        write_text(self.repo / "sidecars" / "sentry-telemetry" / "src" / "main.rs", "fn main() { let _ = 7; }\n")
-        git(self.repo, "add", "sidecars/sentry-telemetry/src/main.rs")
-        git(self.repo, "commit", "-m", "sidecar edit for full prepush")
-        sidecar_sha = read_ref_sha(self.repo)
-
         res_sidecar_full = self.run_hook(".githooks/pre-push", dict(env, ORD_FULL_PREPUSH="1"), f"refs/heads/main {sidecar_sha} refs/heads/main {core_sha}\n", "origin")
         self.assertEqual(res_sidecar_full.returncode, 0, res_sidecar_full.stdout + res_sidecar_full.stderr)
         self.assertEqual(len(npm_log.read_text(encoding="utf-8").splitlines()), 4)
@@ -883,11 +827,6 @@ class PrePushHooksTest(
         # 4. Mixed push (core + sidecar + Pulumi) runs all three.
         cargo_log.unlink()
         npm_log.unlink()
-        write_text(self.repo / "infra" / "pulumi" / "index.ts", "export const mixed = 1;\n")
-        git(self.repo, "add", "infra/pulumi/index.ts")
-        git(self.repo, "commit", "-m", "pulumi edit for mixed push")
-        mixed_sha = read_ref_sha(self.repo)
-
         res_mixed = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {mixed_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_mixed.returncode, 0, res_mixed.stdout + res_mixed.stderr)
         self.assertEqual(len(npm_log.read_text(encoding="utf-8").splitlines()), 4)
@@ -906,13 +845,26 @@ class PrePushHooksTest(
 
     def test_pre_push_mixed_crate_fixture_and_global_workspace_fallback(self):
         self.init_hook_repo()
+        check_sh_stub = '#!/bin/sh\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\nexit 0\n'
+        base_files: dict[str, str | tuple[str, str] | None] = {"scripts/check.sh": ("100755", check_sh_stub)}
         for crate in ("pqvcs-cli", "pqvcs-server-sim"):
-            write_text(self.repo / "crates" / crate / "Cargo.toml", f'[package]\nname = "{crate}"\nversion = "0.1.0"\n')
+            cargo_toml = f'[package]\nname = "{crate}"\nversion = "0.1.0"\n'
+            write_text(self.repo / "crates" / crate / "Cargo.toml", cargo_toml)
             write_text(self.repo / "crates" / crate / "src" / "lib.rs", "pub fn ok() {}\n")
-        write_executable(self.repo / "scripts" / "check.sh", '#!/bin/sh\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\nexit 0\n')
-        git(self.repo, "add", "crates", "scripts/check.sh")
-        git(self.repo, "commit", "-m", "add stub crates and check.sh")
-        base_sha = read_ref_sha(self.repo)
+            base_files[f"crates/{crate}/Cargo.toml"] = cargo_toml
+            base_files[f"crates/{crate}/src/lib.rs"] = "pub fn ok() {}\n"
+        write_executable(self.repo / "scripts" / "check.sh", check_sh_stub)
+        shas = fast_import_branches(self.repo, [
+            ("base", read_ref_sha(self.repo), base_files, "add stub crates and check.sh"),
+            ("fixture", "base", {
+                "crates/pqvcs-cli/src/main.rs": "fn main() {}\n",
+                "docs/m4/approved-wire-table.json": "{}\n",
+            }, "mixed crate and fixture"),
+            ("global", "fixture", {
+                "scripts/check.sh": ("100755", '#!/bin/sh\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\n# touched\nexit 0\n'),
+            }, "touch scripts/check.sh"),
+        ])
+        base_sha, fixture_sha, global_sha = shas["base"], shas["fixture"], shas["global"]
 
         bin_dir = self.tmp_root / "mixed_push_bin"
         bin_dir.mkdir()
@@ -921,11 +873,6 @@ class PrePushHooksTest(
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
 
         # Mixed crate + fixture passes --package for both owning crates.
-        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
-        write_text(self.repo / "docs" / "m4" / "approved-wire-table.json", "{}\n")
-        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs", "docs/m4/approved-wire-table.json")
-        git(self.repo, "commit", "-m", "mixed crate and fixture")
-        fixture_sha = read_ref_sha(self.repo)
         res_fixture = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {fixture_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_fixture.returncode, 0, res_fixture.stdout + res_fixture.stderr)
         fixture_out = check_log.read_text(encoding="utf-8")
@@ -934,10 +881,6 @@ class PrePushHooksTest(
 
         # Mixed crate + scripts/check.sh falls back to --workspace.
         check_log.unlink()
-        write_text(self.repo / "scripts" / "check.sh", '#!/bin/sh\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\n# touched\nexit 0\n')
-        git(self.repo, "add", "scripts/check.sh")
-        git(self.repo, "commit", "-m", "touch scripts/check.sh")
-        global_sha = read_ref_sha(self.repo)
         res_global = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {global_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_global.returncode, 0, res_global.stdout + res_global.stderr)
         global_out = check_log.read_text(encoding="utf-8")

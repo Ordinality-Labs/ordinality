@@ -383,11 +383,14 @@ def _is_valid_ci_scope_fixtures_dir(path: Path) -> bool:
 
 
 def _precompute_ci_scope_fixtures(
+    start_dir: Path | None = None,
     *,
     workers: int = 1,
     include_tracked_non_crate_scopes: bool = True,
     include_referenced_repo_paths: bool = True,
 ) -> Path | None:
+    if start_dir is not None and not (start_dir / "ci_scope_shared_fixtures.py").is_file():
+        return None
     try:
         from scripts.automation.ci_scope_shared_fixtures import precompute_shared_ci_scope_fixtures
     except ModuleNotFoundError:
@@ -604,7 +607,13 @@ def main(argv: list[str] | None = None) -> int:
     has_existing_ci_scope = bool(
         previous_ci_scope_fixtures_env and _is_valid_ci_scope_fixtures_dir(Path(previous_ci_scope_fixtures_env))
     )
-    need_ci_scope = bool(workers > 1 and batches and not has_existing_ci_scope and _needs_ci_scope_fixtures(batches))
+    need_ci_scope = bool(
+        workers > 1
+        and batches
+        and not has_existing_ci_scope
+        and (start_dir / "ci_scope_shared_fixtures.py").is_file()
+        and _needs_ci_scope_fixtures(batches)
+    )
 
     shared_githooks_template_dir: Path | None = None
     previous_githooks_template_env = os.environ.get(GITHOOKS_TEMPLATE_ENV_VAR)
@@ -622,6 +631,7 @@ def main(argv: list[str] | None = None) -> int:
             ci_fut = (
                 pre_exec.submit(
                     _precompute_ci_scope_fixtures,
+                    start_dir,
                     workers=workers,
                     include_tracked_non_crate_scopes=include_tracked,
                     include_referenced_repo_paths=include_ref_paths,
@@ -637,6 +647,7 @@ def main(argv: list[str] | None = None) -> int:
             shared_metadata_path = _precompute_cargo_metadata(repo_root)
         if need_ci_scope:
             shared_ci_scope_fixtures_dir = _precompute_ci_scope_fixtures(
+                start_dir,
                 workers=workers,
                 include_tracked_non_crate_scopes=_needs_tracked_non_crate_scopes(batches),
                 include_referenced_repo_paths=_needs_referenced_repo_paths(batches),
