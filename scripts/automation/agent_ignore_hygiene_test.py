@@ -22,6 +22,7 @@ try:
         SITE_SEARCHABLE_SOURCE_PATHS,
         AgentCorpusBudgetMixin,
     )
+    from scripts.automation.agent_workflow_parity_test import AgentWorkflowParityMixin
     from scripts.automation.agent_navigation_hygiene_support import (
         BINARY_MEDIA_EXTENSIONS,
         DATA_PAYLOAD_EXTENSIONS,
@@ -48,6 +49,7 @@ except ModuleNotFoundError:
         SITE_SEARCHABLE_SOURCE_PATHS,
         AgentCorpusBudgetMixin,
     )
+    from agent_workflow_parity_test import AgentWorkflowParityMixin
     from agent_navigation_hygiene_support import (
         BINARY_MEDIA_EXTENSIONS,
         DATA_PAYLOAD_EXTENSIONS,
@@ -81,7 +83,7 @@ ACTIVE_PRODUCTION_SEARCHABLE_PATHS: tuple[str, ...] = (
 )
 
 
-class AgentIgnoreHygieneMixin(AgentCorpusBudgetMixin):
+class AgentIgnoreHygieneMixin(AgentCorpusBudgetMixin, AgentWorkflowParityMixin):
     """Mixin with archive, media, baseline, and aggregate docs-cap checks."""
 
     def _assert_no_duplicate_ignore_patterns(self, label: str, patterns: Sequence[str]) -> None:
@@ -166,6 +168,11 @@ class AgentIgnoreHygieneMixin(AgentCorpusBudgetMixin):
             "site/minify_smoke.mjs",
             "site/social.jpg",
             "site/ordinality-icon.svg",
+            "site/try.html",
+            "site/site.css",
+            "site/social-cards.json",
+            "examples/parallel-agents-demo/starter/src/lib.rs",
+            "editors/neovim/lua/ordinality/init.lua",
             "scripts/file-size-ratchet-baseline.json",
             "scripts/naming-guard-baseline.json",
             "scripts/visibility-ratchet-baseline.json",
@@ -249,6 +256,11 @@ class AgentIgnoreHygieneMixin(AgentCorpusBudgetMixin):
         for excluded in (
             "site/social.jpg",
             "site/ordinality-icon.svg",
+            "site/try.html",
+            "site/site.css",
+            "site/social-cards.json",
+            "examples/parallel-agents-demo/starter/src/lib.rs",
+            "editors/neovim/lua/ordinality/init.lua",
             "scripts/file-size-ratchet-baseline.json",
             "scripts/naming-guard-baseline.json",
             "scripts/visibility-ratchet-baseline.json",
