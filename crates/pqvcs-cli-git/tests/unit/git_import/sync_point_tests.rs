@@ -70,7 +70,9 @@ fn steady_state_drift_checks_and_import_skip_full_mapping_decode_with_10000_comm
     let cache_len = fs::metadata(&cache_path).unwrap().len() as usize;
     assert!(cache_len > 1_500_000);
 
-    // 1. Steady-state has_pending_import reads only the header prefix.
+    // 1. Steady-state has_pending_import reads only the header prefix on a
+    //    ref-state-cache miss.
+    let _ = fs::remove_file(f.repo.dir().join("git").join("ref-state-cache"));
     mapping::reset_cache_read_counts();
     assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
     assert_eq!(mapping::header_cache_read_count(), 1);
@@ -197,6 +199,7 @@ fn has_pending_import_handles_missing_corrupt_and_non_regular_bridge_config() {
     colocate::colocate(&f.repo).unwrap();
     import(&f.repo, &mut f.idx, &f.device).unwrap();
     let _ = mapping::load(&f.repo, &f.idx).unwrap();
+    let _ = fs::remove_file(f.repo.dir().join("git").join("ref-state-cache"));
     mapping::reset_cache_read_counts();
     assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
     assert_eq!(mapping::header_cache_read_count(), 1);

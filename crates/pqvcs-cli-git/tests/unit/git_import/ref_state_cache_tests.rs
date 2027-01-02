@@ -10,7 +10,7 @@ use pqvcs_cli_git::git::import::ref_state_cache::{
     set_pre_export_refresh_hook, set_settle_wait_hook,
 };
 use pqvcs_cli_git::git::import::{has_pending_import, import};
-use pqvcs_cli_git::git::refs;
+use pqvcs_cli_git::git::{mapping, refs};
 
 use super::{git, init_git, root};
 
@@ -21,6 +21,36 @@ fn settle_ref_state_cache(f: &mut pqvcs_cli_core::ops::test_support::Fixture) {
     let settle_ms = if cfg!(windows) { 80 } else { 15 };
     thread::sleep(Duration::from_millis(settle_ms));
     import(&f.repo, &mut f.idx, &f.device).unwrap();
+}
+
+fn record_branch(f: &mut pqvcs_cli_core::ops::test_support::Fixture, name: &[u8]) {
+    let old_view = super::current_view(f);
+    let head_rev = old_view
+        .branches()
+        .iter()
+        .find(|(b, _)| b == b"main")
+        .map(|(_, rev)| rev.clone())
+        .expect("main branch");
+    let mut branches = old_view.branches().to_vec();
+    branches.push((name.to_vec(), head_rev));
+    branches.sort_by(|a, b| a.0.cmp(&b.0));
+    let new_view = pqvcs_kernel::history::View::new_with_workspaces(
+        old_view.working_copy.clone(),
+        branches,
+        old_view.tags().to_vec(),
+        old_view.workspaces().to_vec(),
+    )
+    .unwrap();
+    pqvcs_cli_core::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        pqvcs_kernel::record::op_type::BRANCH,
+        &new_view,
+        &[],
+        None,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -249,33 +279,7 @@ fn export_skips_ref_state_cache_rewrite_on_no_write_and_refreshes_on_written() {
     }
 
     // Create a new branch in ord and export (`AttemptOutcome::Written`): must refresh cache.
-    let old_view = super::current_view(&f);
-    let head_rev = old_view
-        .branches()
-        .iter()
-        .find(|(name, _)| name == b"main")
-        .map(|(_, rev)| rev.clone())
-        .expect("main branch");
-    let mut branches = old_view.branches().to_vec();
-    branches.push((b"exported-branch".to_vec(), head_rev));
-    branches.sort_by(|a, b| a.0.cmp(&b.0));
-    let new_view = pqvcs_kernel::history::View::new_with_workspaces(
-        old_view.working_copy.clone(),
-        branches,
-        old_view.tags().to_vec(),
-        old_view.workspaces().to_vec(),
-    )
-    .unwrap();
-    pqvcs_cli_core::ops::record(
-        &f.repo,
-        &mut f.idx,
-        &f.device,
-        pqvcs_kernel::record::op_type::BRANCH,
-        &new_view,
-        &[],
-        None,
-    )
-    .unwrap();
+    record_branch(&mut f, b"exported-branch");
 
     let mapping = pqvcs_cli_git::git::mapping::load(&f.repo, &f.idx).unwrap();
     let written =
@@ -324,33 +328,7 @@ fn export_fails_closed_when_untouched_ref_dir_mutates_before_refresh() {
     settle_ref_state_cache(&mut f);
 
     // Record a new branch in ord.
-    let old_view = super::current_view(&f);
-    let head_rev = old_view
-        .branches()
-        .iter()
-        .find(|(name, _)| name == b"main")
-        .map(|(_, rev)| rev.clone())
-        .expect("main branch");
-    let mut branches = old_view.branches().to_vec();
-    branches.push((b"exported-branch".to_vec(), head_rev));
-    branches.sort_by(|a, b| a.0.cmp(&b.0));
-    let new_view = pqvcs_kernel::history::View::new_with_workspaces(
-        old_view.working_copy.clone(),
-        branches,
-        old_view.tags().to_vec(),
-        old_view.workspaces().to_vec(),
-    )
-    .unwrap();
-    pqvcs_cli_core::ops::record(
-        &f.repo,
-        &mut f.idx,
-        &f.device,
-        pqvcs_kernel::record::op_type::BRANCH,
-        &new_view,
-        &[],
-        None,
-    )
-    .unwrap();
+    record_branch(&mut f, b"exported-branch");
 
     // Inject a concurrent external mutation in untouched `refs/tags` after
     // `apply_refs_and_head_with_barrier` and before baseline verification.
@@ -431,33 +409,7 @@ fn export_fails_closed_when_sibling_ref_in_touched_dir_mutates_before_refresh() 
     settle_ref_state_cache(&mut f);
 
     // Record a new branch in ord (touches `refs/heads`, the same directory as `topic`).
-    let old_view = super::current_view(&f);
-    let head_rev = old_view
-        .branches()
-        .iter()
-        .find(|(name, _)| name == b"main")
-        .map(|(_, rev)| rev.clone())
-        .expect("main branch");
-    let mut branches = old_view.branches().to_vec();
-    branches.push((b"exported-sibling-check".to_vec(), head_rev));
-    branches.sort_by(|a, b| a.0.cmp(&b.0));
-    let new_view = pqvcs_kernel::history::View::new_with_workspaces(
-        old_view.working_copy.clone(),
-        branches,
-        old_view.tags().to_vec(),
-        old_view.workspaces().to_vec(),
-    )
-    .unwrap();
-    pqvcs_cli_core::ops::record(
-        &f.repo,
-        &mut f.idx,
-        &f.device,
-        pqvcs_kernel::record::op_type::BRANCH,
-        &new_view,
-        &[],
-        None,
-    )
-    .unwrap();
+    record_branch(&mut f, b"exported-sibling-check");
 
     // Inject a concurrent external mutation to sibling `refs/heads/topic` inside
     // the touched `refs/heads` directory before derived export refresh runs.
@@ -516,33 +468,7 @@ fn export_fails_closed_when_unsettled_entry_mutates_during_settle_wait() {
     settle_ref_state_cache(&mut f);
 
     // Record a new branch in ord.
-    let old_view = super::current_view(&f);
-    let head_rev = old_view
-        .branches()
-        .iter()
-        .find(|(name, _)| name == b"main")
-        .map(|(_, rev)| rev.clone())
-        .expect("main branch");
-    let mut branches = old_view.branches().to_vec();
-    branches.push((b"exported-branch-wait".to_vec(), head_rev));
-    branches.sort_by(|a, b| a.0.cmp(&b.0));
-    let new_view = pqvcs_kernel::history::View::new_with_workspaces(
-        old_view.working_copy.clone(),
-        branches,
-        old_view.tags().to_vec(),
-        old_view.workspaces().to_vec(),
-    )
-    .unwrap();
-    pqvcs_cli_core::ops::record(
-        &f.repo,
-        &mut f.idx,
-        &f.device,
-        pqvcs_kernel::record::op_type::BRANCH,
-        &new_view,
-        &[],
-        None,
-    )
-    .unwrap();
+    record_branch(&mut f, b"exported-branch-wait");
 
     // Ensure `.git/HEAD` has an mtime at `SystemTime::now()` immediately before
     // first-pass capture so `settle_cache_if_needed` deterministically enters
@@ -612,33 +538,7 @@ fn export_skips_sleep_and_fails_closed_when_settle_wait_exceeds_cap() {
     import(&f.repo, &mut f.idx, &f.device).unwrap();
     settle_ref_state_cache(&mut f);
 
-    let old_view = super::current_view(&f);
-    let head_rev = old_view
-        .branches()
-        .iter()
-        .find(|(name, _)| name == b"main")
-        .map(|(_, rev)| rev.clone())
-        .expect("main branch");
-    let mut branches = old_view.branches().to_vec();
-    branches.push((b"exported-branch-skew".to_vec(), head_rev));
-    branches.sort_by(|a, b| a.0.cmp(&b.0));
-    let new_view = pqvcs_kernel::history::View::new_with_workspaces(
-        old_view.working_copy.clone(),
-        branches,
-        old_view.tags().to_vec(),
-        old_view.workspaces().to_vec(),
-    )
-    .unwrap();
-    pqvcs_cli_core::ops::record(
-        &f.repo,
-        &mut f.idx,
-        &f.device,
-        pqvcs_kernel::record::op_type::BRANCH,
-        &new_view,
-        &[],
-        None,
-    )
-    .unwrap();
+    record_branch(&mut f, b"exported-branch-skew");
 
     // Set `.git/HEAD` mtime 10 seconds into the future to simulate backward
     // clock skew exceeding MAX_SETTLE_WAIT_NS.
@@ -833,4 +733,100 @@ fn import_with_context_hits_ref_state_cache_and_invalidates_on_mutations() {
         ctx.git_state().unwrap().head,
         pqvcs_kernel::git::HeadState::Attached(b"refs/heads/b-01".to_vec())
     );
+}
+
+#[test]
+fn settled_ref_state_cache_hit_skips_mapping_cache_reads_even_when_missing() {
+    let mut f = fixture();
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &root(&f));
+    init_git(&f);
+    let repo_root = root(&f);
+
+    fs::write(repo_root.join("file.txt"), "initial\n").unwrap();
+    git(&repo_root, &["add", "file.txt"]);
+    git(&repo_root, &["commit", "-qm", "initial"]);
+
+    init(&mut f);
+    colocate::colocate(&f.repo).unwrap();
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    let _ = mapping::load(&f.repo, &f.idx).unwrap();
+    settle_ref_state_cache(&mut f);
+
+    let mapping_cache_path = mapping::cache_path(&f.repo);
+    assert!(
+        mapping_cache_path.is_file(),
+        "mapping-cache should exist before warm hit check"
+    );
+
+    // 1. Settled ref-state-cache hit skips both mapping-cache header and full reads.
+    reset_ref_state_cache_counts();
+    mapping::reset_cache_read_counts();
+    refs::reset_files_state_scan_count();
+    assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_hit_count(), 1);
+    assert_eq!(ref_state_cache_miss_count(), 0);
+    assert_eq!(mapping::header_cache_read_count(), 0);
+    assert_eq!(mapping::full_cache_read_count(), 0);
+    assert_eq!(refs::files_state_scan_count(), 0);
+
+    // 2. Deleting mapping-cache still hits ref-state-cache with zero mapping reads
+    //    and remains strictly read-only (does not recreate mapping-cache).
+    let saved_mapping_cache = fs::read(&mapping_cache_path).unwrap();
+    fs::remove_file(&mapping_cache_path).unwrap();
+    reset_ref_state_cache_counts();
+    mapping::reset_cache_read_counts();
+    refs::reset_files_state_scan_count();
+    assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_hit_count(), 1);
+    assert_eq!(ref_state_cache_miss_count(), 0);
+    assert_eq!(mapping::header_cache_read_count(), 0);
+    assert_eq!(mapping::full_cache_read_count(), 0);
+    assert_eq!(refs::files_state_scan_count(), 0);
+    assert!(
+        !mapping_cache_path.exists(),
+        "read-only has_pending_import must not recreate deleted mapping-cache"
+    );
+
+    // 3. After a ref-state-cache miss with mapping-cache restored, has_pending_import
+    //    falls back to reading only the mapping-cache header.
+    fs::write(&mapping_cache_path, &saved_mapping_cache).unwrap();
+    let ref_state_cache_path = f.repo.dir().join("git").join("ref-state-cache");
+    let saved_ref_state_cache = fs::read(&ref_state_cache_path).unwrap();
+    fs::remove_file(&ref_state_cache_path).unwrap();
+    reset_ref_state_cache_counts();
+    mapping::reset_cache_read_counts();
+    refs::reset_files_state_scan_count();
+    assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(mapping::header_cache_read_count(), 1);
+    assert_eq!(mapping::full_cache_read_count(), 0);
+    assert_eq!(refs::files_state_scan_count(), 1);
+
+    // 4. Restoring ref-state-cache and mutating a ref invalidates ref-state-cache,
+    //    falls back to loading the sync point, and detects drift.
+    fs::write(&ref_state_cache_path, &saved_ref_state_cache).unwrap();
+    git(&repo_root, &["branch", "drifted"]);
+    reset_ref_state_cache_counts();
+    mapping::reset_cache_read_counts();
+    refs::reset_files_state_scan_count();
+    assert!(has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(mapping::header_cache_read_count(), 1);
+    assert_eq!(mapping::full_cache_read_count(), 0);
+    assert_eq!(refs::files_state_scan_count(), 1);
+
+    // 5. With mapping-cache deleted as well, drift is still detected via op-log replay
+    //    without recreating mapping-cache.
+    fs::remove_file(&mapping_cache_path).unwrap();
+    reset_ref_state_cache_counts();
+    mapping::reset_cache_read_counts();
+    assert!(has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(mapping::header_cache_read_count(), 0);
+    assert_eq!(mapping::full_cache_read_count(), 0);
+    assert!(!mapping_cache_path.exists());
 }
