@@ -5,7 +5,15 @@ M.defaults = {
   lock_timeout = "5s",
   log_limit = 50,
   status_debounce_ms = 100,
-  picker = "auto", -- "auto" | "telescope" | "fzf-lua" | "select"
+  picker = "auto", -- "auto" | "telescope" | "fzf-lua" | "snacks" | "select"
+  pickers = {
+    preview = true,
+    actions = {
+      details = "<C-o>",
+      evolog = "<C-e>",
+      yank = "<C-y>",
+    },
+  },
   blame = {
     highlight = "Comment",
     prefix = "  ",
@@ -22,6 +30,19 @@ M.defaults = {
     delete = "▁",
     topdelete = "‾",
     changedelete = "~",
+  },
+  conflicts = {
+    enabled = true,
+    highlights = true,
+    virtual_text = true,
+    debounce_ms = 80,
+    priority = 200,
+    keymaps = {
+      enabled = true,
+      next = "]x",
+      prev = "[x",
+      pick = nil, -- defaults to <keymaps.prefix>x when keymaps.enabled is true
+    },
   },
   keymaps = {
     enabled = false,

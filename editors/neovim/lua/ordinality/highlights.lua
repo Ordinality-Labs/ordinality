@@ -27,6 +27,12 @@ M.groups = {
   OrdinalityProvenanceRevoked = { default = true, link = "DiagnosticError" },
   OrdinalityProvenanceWorkingCopy = { default = true, link = "OrdinalityWorkingCopy" },
   OrdinalityProvenanceUnknown = { default = true, link = "OrdinalityDim" },
+  OrdinalityConflictHeader = { default = true, link = "DiagnosticWarn" },
+  OrdinalityConflictOurs = { default = true, link = "DiffAdd" },
+  OrdinalityConflictBase = { default = true, link = "DiffChange" },
+  OrdinalityConflictTheirs = { default = true, link = "DiffText" },
+  OrdinalityConflictMulti = { default = true, link = "DiffChange" },
+  OrdinalityConflictHint = { default = true, link = "Comment" },
 }
 
 --- Define all default linkable `Ordinality*` highlight groups.
