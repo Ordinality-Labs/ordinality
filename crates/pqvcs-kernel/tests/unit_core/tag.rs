@@ -320,6 +320,18 @@ fn verify_signatures_batch_mixed_valid_and_invalid_preserves_order_and_errors() 
 
     let results = Tag::verify_signatures_batch(&items);
     assert_eq!(results.len(), items.len());
+    for (i, ((tag, pk), batch_res)) in items.iter().zip(results.iter()).enumerate() {
+        let single_res = tag.verify_signature(pk);
+        match (batch_res, single_res) {
+            (Ok(()), Ok(())) => {}
+            (Err(b), Err(s)) => assert_eq!(
+                b.to_string(),
+                s.to_string(),
+                "error mismatch at index {i}: batch={b:?}, single={s:?}"
+            ),
+            (b, s) => panic!("parity mismatch at index {i}: batch={b:?}, single={s:?}"),
+        }
+    }
     assert!(
         results[0].is_ok(),
         "unexpected error at 0: {:?}",
@@ -351,5 +363,108 @@ fn verify_signatures_batch_mixed_valid_and_invalid_preserves_order_and_errors() 
         results[6].is_ok(),
         "unexpected error at 6: {:?}",
         results[6]
+    );
+
+    // Also confirm parity on a >15-tag batch exercising VerifyWorkerPool::global().
+    let extra_valid: Vec<Tag> = (0..18u8)
+        .map(|i| {
+            let kp = if i % 2 == 0 { &kp_a } else { &kp_b };
+            signed_tag(kp, 80 + i, &format!("extra-{i}"))
+        })
+        .collect();
+    let mut large_items: Vec<(&Tag, &pqvcs_kernel::crypto::PublicKey)> = extra_valid
+        .iter()
+        .enumerate()
+        .map(|(i, tag)| {
+            let pk = if i % 2 == 0 {
+                kp_a.public()
+            } else {
+                kp_b.public()
+            };
+            (tag, pk)
+        })
+        .collect();
+    large_items.extend_from_slice(&items);
+    let large_results = Tag::verify_signatures_batch(&large_items);
+    assert_eq!(large_results.len(), large_items.len());
+    for (i, ((tag, pk), batch_res)) in large_items.iter().zip(large_results.iter()).enumerate() {
+        let single_res = tag.verify_signature(pk);
+        match (batch_res, single_res) {
+            (Ok(()), Ok(())) => {}
+            (Err(b), Err(s)) => assert_eq!(
+                b.to_string(),
+                s.to_string(),
+                "large-batch error mismatch at index {i}: batch={b:?}, single={s:?}"
+            ),
+            (b, s) => panic!("large-batch parity mismatch at index {i}: batch={b:?}, single={s:?}"),
+        }
+    }
+}
+
+#[test]
+fn verify_signatures_batch_inline_threshold_does_not_init_global_pool() {
+    const CHILD_ENV: &str = "PQVCS_TAG_INLINE_THRESHOLD_CHILD";
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let exe = std::env::current_exe().expect("locate current test executable");
+        let output = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "tag::verify_signatures_batch_inline_threshold_does_not_init_global_pool",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, "1")
+            .env_remove("NEXTEST")
+            .env_remove("ORD_TEST_WORKERS")
+            .output()
+            .expect("spawn isolated tag inline-threshold test");
+        assert!(
+            output.status.success(),
+            "isolated child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    use pqvcs_kernel::crypto::VerifyWorkerPool;
+    use pqvcs_kernel::store::is_host_parallelism_initialized;
+
+    assert!(!VerifyWorkerPool::is_global_initialized());
+    assert!(!is_host_parallelism_initialized());
+
+    let kp_a = KeyPair::generate(Profile::Default).unwrap();
+    let kp_b = KeyPair::generate(Profile::Strict).unwrap();
+    let tags: Vec<Tag> = (0..15u8)
+        .map(|i| {
+            let kp = if i % 2 == 0 { &kp_a } else { &kp_b };
+            signed_tag(kp, 100 + i, &format!("inline-{i}"))
+        })
+        .collect();
+    let items: Vec<(&Tag, &pqvcs_kernel::crypto::PublicKey)> = tags
+        .iter()
+        .enumerate()
+        .map(|(i, tag)| {
+            let pk = if i % 2 == 0 {
+                kp_a.public()
+            } else {
+                kp_b.public()
+            };
+            (tag, pk)
+        })
+        .collect();
+
+    for len in [1usize, 2, 8, 15] {
+        let res = Tag::verify_signatures_batch(&items[..len]);
+        assert_eq!(res.len(), len);
+        assert!(res.iter().all(Result::is_ok), "len={len}: {res:?}");
+    }
+
+    assert!(
+        !VerifyWorkerPool::is_global_initialized(),
+        "tag batches up to VERIFY_INLINE_THRESHOLD (15) must not initialize VerifyWorkerPool::global()"
+    );
+    assert!(
+        !is_host_parallelism_initialized(),
+        "tag batches up to VERIFY_INLINE_THRESHOLD (15) must not probe host parallelism"
     );
 }
