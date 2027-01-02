@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -12,11 +13,18 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 DEFAULT_OG_LOCALE = "en_US"
 DEFAULT_SOCIAL_IMAGE_TYPE = "image/jpeg"
 DEFAULT_SOCIAL_WIDTH = 1200
 DEFAULT_SOCIAL_HEIGHT = 630
+DEFAULT_LOGO_WIDTH = 512
+DEFAULT_LOGO_HEIGHT = 512
+
+_SUMMARY_HEADING_RE = re.compile(r"^#+\s+(.+?)\s*$")
+_SUMMARY_LIST_ITEM_RE = re.compile(r"^([ \t]*)[-*+]\s+\[([^\]]+)\]\(([^)]+)\)")
+_SUMMARY_LINK_RE = re.compile(r"^\[([^\]]+)\]\(([^)]+)\)")
 
 
 class ShallowCloneError(RuntimeError):
@@ -250,3 +258,218 @@ def last_mod_date(
     if latest_mtime <= 0.0 and fallback_file is not None and fallback_file.is_file():
         latest_mtime = fallback_file.stat().st_mtime
     return format_utc_date(latest_mtime if latest_mtime > 0.0 else time.time())
+
+
+@dataclass(frozen=True)
+class SummaryChapter:
+    """Chapter hierarchy metadata parsed from ``docs/SUMMARY.md``."""
+
+    html_rel: str
+    title: str
+    section: str | None
+    parents: tuple[tuple[str, str], ...]
+
+
+def md_rel_to_html_rel(rel_md: str) -> str:
+    """Map a Markdown path from ``SUMMARY.md`` to its built mdBook HTML path."""
+    norm = rel_md.strip().strip("<>").replace("\\", "/").lstrip("./")
+    if norm in {"README.md", "index.md"}:
+        return "index.html"
+    if norm.endswith("/README.md"):
+        return f"{norm[: -len('README.md')]}index.html"
+    if norm.endswith("/index.md"):
+        return f"{norm[: -len('index.md')]}index.html"
+    if norm.endswith(".md"):
+        return f"{norm[:-3]}.html"
+    return norm
+
+
+def load_summary_chapters(summary_path: Path) -> dict[str, SummaryChapter]:
+    """Parse ``SUMMARY.md`` into a mapping from built chapter HTML path to hierarchy metadata.
+
+    Returns an empty dict when ``summary_path`` is missing so callers degrade gracefully.
+    """
+    if not summary_path.is_file():
+        return {}
+
+    chapters: dict[str, SummaryChapter] = {}
+    current_section: str | None = None
+    stack: list[tuple[int, str, str]] = []
+
+    for raw_line in summary_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not raw_line.strip():
+            continue
+
+        heading_match = _SUMMARY_HEADING_RE.match(raw_line)
+        if heading_match:
+            heading = heading_match.group(1).strip()
+            if heading.lower() != "summary":
+                current_section = heading
+                stack.clear()
+            continue
+
+        list_match = _SUMMARY_LIST_ITEM_RE.match(raw_line)
+        if list_match:
+            indent_level = len(list_match.group(1).expandtabs(4))
+            title = list_match.group(2).strip()
+            raw_target = list_match.group(3).strip()
+            if not raw_target:
+                continue
+            html_rel = md_rel_to_html_rel(raw_target)
+            while stack and stack[-1][0] >= indent_level:
+                stack.pop()
+            parents = tuple((p_title, p_html) for _, p_title, p_html in stack)
+            chapters[html_rel] = SummaryChapter(
+                html_rel=html_rel,
+                title=title,
+                section=current_section,
+                parents=parents,
+            )
+            stack.append((indent_level, title, html_rel))
+            continue
+
+        link_match = _SUMMARY_LINK_RE.match(raw_line.strip())
+        if link_match:
+            title = link_match.group(1).strip()
+            raw_target = link_match.group(2).strip()
+            if not raw_target:
+                continue
+            html_rel = md_rel_to_html_rel(raw_target)
+            chapters[html_rel] = SummaryChapter(
+                html_rel=html_rel,
+                title=title,
+                section=current_section,
+                parents=(),
+            )
+            stack.clear()
+
+    return chapters
+
+
+def _chapter_url(rel_posix: str, docs_base_url: str) -> str:
+    norm = rel_posix.replace("\\", "/").lstrip("./")
+    if norm == "index.html":
+        return docs_base_url
+    return f"{docs_base_url}{norm}"
+
+
+def build_chapter_json_ld(
+    *,
+    rel_posix: str,
+    title: str,
+    description: str,
+    canonical_url: str,
+    image_url: str,
+    card: SocialCardMeta,
+    date_modified: str,
+    book_title: str,
+    book_description: str,
+    language: str,
+    docs_base_url: str,
+    primary_origin: str,
+    publisher_name: str,
+    git_repo_url: str,
+    summary_chapters: Mapping[str, SummaryChapter],
+) -> dict[str, Any]:
+    """Build a Schema.org ``@graph`` JSON-LD payload for a canonical mdBook chapter."""
+    norm_primary = primary_origin.rstrip("/")
+    org_id = f"{norm_primary}/#organization"
+    org_ref = {"@id": org_id}
+    website_id = f"{docs_base_url}#website"
+    website_ref = {"@id": website_id}
+
+    org_node: dict[str, Any] = {
+        "@type": "Organization",
+        "@id": org_id,
+        "name": publisher_name,
+        "url": f"{norm_primary}/",
+        "logo": {
+            "@type": "ImageObject",
+            "url": f"{norm_primary}/assets/ordinality-logo.png",
+            "width": DEFAULT_LOGO_WIDTH,
+            "height": DEFAULT_LOGO_HEIGHT,
+        },
+        "sameAs": [git_repo_url],
+    }
+    website_node: dict[str, Any] = {
+        "@type": "WebSite",
+        "@id": website_id,
+        "url": docs_base_url,
+        "name": book_title,
+        "description": book_description,
+        "publisher": org_ref,
+        "inLanguage": language,
+    }
+    image_obj: dict[str, Any] = {
+        "@type": "ImageObject",
+        "url": image_url,
+        "width": card.width,
+        "height": card.height,
+    }
+
+    chapter_meta = summary_chapters.get(rel_posix)
+    if rel_posix == "index.html":
+        page_node: dict[str, Any] = {
+            "@type": "CollectionPage",
+            "@id": f"{canonical_url}#collection",
+            "name": title,
+            "description": description,
+            "url": canonical_url,
+            "mainEntityOfPage": {"@type": "WebPage", "@id": canonical_url},
+            "image": image_obj,
+            "dateModified": date_modified,
+            "inLanguage": language,
+            "author": org_ref,
+            "publisher": org_ref,
+            "isPartOf": website_ref,
+        }
+    else:
+        page_node = {
+            "@type": "TechArticle",
+            "@id": f"{canonical_url}#article",
+            "headline": title,
+            "description": description,
+            "url": canonical_url,
+            "mainEntityOfPage": {"@type": "WebPage", "@id": canonical_url},
+            "image": image_obj,
+            "dateModified": date_modified,
+            "inLanguage": language,
+            "author": org_ref,
+            "publisher": org_ref,
+            "isPartOf": website_ref,
+        }
+        if chapter_meta is not None and chapter_meta.section:
+            page_node["articleSection"] = chapter_meta.section
+
+    root_entry = summary_chapters.get("index.html")
+    root_name = root_entry.title if root_entry is not None else book_title
+    crumbs: list[tuple[str, str]] = [(root_name, docs_base_url)]
+    if rel_posix != "index.html":
+        if chapter_meta is not None:
+            for parent_title, parent_html in chapter_meta.parents:
+                if parent_html != "index.html":
+                    crumbs.append((parent_title, _chapter_url(parent_html, docs_base_url)))
+            crumbs.append((chapter_meta.title, canonical_url))
+        else:
+            suffix = f" - {book_title}"
+            clean_title = title[: -len(suffix)].strip() if title.endswith(suffix) else title
+            crumbs.append((clean_title or title, canonical_url))
+
+    breadcrumb_node: dict[str, Any] = {
+        "@type": "BreadcrumbList",
+        "@id": f"{canonical_url}#breadcrumb",
+        "itemListElement": [
+            {
+                "@type": "ListItem",
+                "position": idx,
+                "name": name,
+                "item": url,
+            }
+            for idx, (name, url) in enumerate(crumbs, start=1)
+        ],
+    }
+
+    return {
+        "@context": "https://schema.org",
+        "@graph": [org_node, website_node, page_node, breadcrumb_node],
+    }
