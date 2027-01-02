@@ -602,46 +602,40 @@ impl<'a> Scan<'a> {
             return Ok(());
         }
         // Fast path: unchanged file matching its WC_State record (Requirement 8.7).
-        if let Some((rec, id)) = known {
-            let current_fp = meta.fingerprint();
-            if self
-                .input
-                .old_state
-                .is_fresh(rec, meta.len(), mtime, current_fp)
+        if let Some((rec, id)) = known
+            && let Some(fp) = meta.fresh_fingerprint_if_unchanged(self.input.old_state, rec, mtime)
+        {
+            if git_link_target.is_none()
+                && let (Some(oi), Some((ok, ot)), Some(ri)) =
+                    (lookup.old_idx, lookup.old_entry, lookup.rec_idx)
+                && let PathState::Normal(entry) = &rec.state
+                && ok == entry.kind
+                && *ot == entry.target
+                && rec.size == meta.len()
+                && rec.mtime_ns == mtime
+                && rec.fingerprint == fp
             {
-                let fp = meta.file_fingerprint(&abs, meta.len(), mtime);
-                if git_link_target.is_none()
-                    && let (Some(oi), Some((ok, ot)), Some(ri)) =
-                        (lookup.old_idx, lookup.old_entry, lookup.rec_idx)
-                    && let PathState::Normal(entry) = &rec.state
-                    && ok == entry.kind
-                    && *ot == entry.target
-                    && rec.size == meta.len()
-                    && rec.mtime_ns == mtime
-                    && rec.fingerprint == fp
-                {
-                    if let Some(slot) = self.visited_old.get_mut(oi) {
-                        *slot = true;
-                    }
-                    if let Some(slot) = self.visited_records.get_mut(ri) {
-                        *slot = true;
-                    }
-                    return Ok(());
+                if let Some(slot) = self.visited_old.get_mut(oi) {
+                    *slot = true;
                 }
-                self.apply_file_outcome(
-                    FileOutcome {
-                        path: path.to_vec(),
-                        size: meta.len(),
-                        mtime,
-                        fingerprint: fp,
-                        kind,
-                        git_link_target,
-                        old_state: state,
-                    },
-                    id.clone(),
-                )?;
+                if let Some(slot) = self.visited_records.get_mut(ri) {
+                    *slot = true;
+                }
                 return Ok(());
             }
+            self.apply_file_outcome(
+                FileOutcome {
+                    path: path.to_vec(),
+                    size: meta.len(),
+                    mtime,
+                    fingerprint: fp,
+                    kind,
+                    git_link_target,
+                    old_state: state,
+                },
+                id.clone(),
+            )?;
+            return Ok(());
         }
         #[cfg(any(test, debug_assertions))]
         super::helpers::note_file_open();
@@ -684,13 +678,13 @@ impl<'a> Scan<'a> {
                 }
                 Err(err) => return Err(err.into()),
             };
-            let fp = post_read_file_fingerprint(&file, &open_meta, &abs, size, open_mtime);
+            let fp = post_read_file_fingerprint(&file, &open_meta, size, open_mtime);
             return self.enqueue_small_file(encoded, make_outcome(size, fp));
         }
         if open_len < CHUNK_THRESHOLD {
             match read_small_file_blob(&mut file, open_len) {
                 Ok(SmallFileBlob::Blob { encoded, len: size }) => {
-                    let fp = post_read_file_fingerprint(&file, &open_meta, &abs, size, open_mtime);
+                    let fp = post_read_file_fingerprint(&file, &open_meta, size, open_mtime);
                     return self.enqueue_small_file(encoded, make_outcome(size, fp));
                 }
                 Ok(SmallFileBlob::ReachedThreshold { prefix }) => {
@@ -699,7 +693,7 @@ impl<'a> Scan<'a> {
                             Read::Stored(id, size) => (id, size),
                             Read::Gone | Read::Failed => return Ok(()),
                         };
-                    let fp = post_read_file_fingerprint(&file, &open_meta, &abs, size, open_mtime);
+                    let fp = post_read_file_fingerprint(&file, &open_meta, size, open_mtime);
                     return self.apply_file_outcome(make_outcome(size, fp), id);
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -716,7 +710,7 @@ impl<'a> Scan<'a> {
             Read::Stored(id, size) => (id, size),
             Read::Gone | Read::Failed => return Ok(()),
         };
-        let fp = post_read_file_fingerprint(&file, &open_meta, &abs, size, open_mtime);
+        let fp = post_read_file_fingerprint(&file, &open_meta, size, open_mtime);
         self.apply_file_outcome(make_outcome(size, fp), id)
     }
 

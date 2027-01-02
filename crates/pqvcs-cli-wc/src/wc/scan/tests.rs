@@ -841,10 +841,8 @@ fn subsecond_fingerprint_avoids_rehash_within_one_second_and_verifies_wc_state()
     );
     assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
     assert_eq!(state(&f), saved);
-
     // Fast stat verifier succeeds on unchanged working copy.
     assert!(verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
-
     // Detects added unignored file.
     write(&f, "extra.txt", b"new");
     assert!(!verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
@@ -927,3 +925,5 @@ mod replay;
 mod retention;
 mod scoped;
 mod syncfs_coalesce;
+#[cfg(windows)]
+mod windows_metadata_reuse;

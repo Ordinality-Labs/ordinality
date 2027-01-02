@@ -83,11 +83,11 @@ pub const fn is_regular_file_attributes(attrs: u32) -> bool {
     (attrs & NON_REGULAR_ATTRS) == 0
 }
 
-/// Converts a Windows `FILETIME` (100-ns ticks since 1601-01-01 UTC) into
-/// nanoseconds since the Unix epoch (1970-01-01 UTC), returning `0` for zero,
-/// pre-epoch, or overflowing timestamps.
-const fn filetime_to_unix_ns(ft: FILETIME) -> u64 {
-    let ticks = ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+/// Converts Windows `FILETIME` 100-ns ticks since 1601-01-01 UTC (as returned
+/// by `std::os::windows::fs::MetadataExt::creation_time`) into nanoseconds
+/// since the Unix epoch (1970-01-01 UTC), returning `0` for zero, pre-epoch,
+/// or overflowing timestamps.
+pub const fn filetime_ticks_to_unix_ns(ticks: u64) -> u64 {
     let Some(since_unix_100ns) = ticks.checked_sub(WINDOWS_EPOCH_OFFSET_100NS) else {
         return 0;
     };
@@ -97,10 +97,18 @@ const fn filetime_to_unix_ns(ft: FILETIME) -> u64 {
     }
 }
 
+/// Converts a Windows `FILETIME` (100-ns ticks since 1601-01-01 UTC) into
+/// nanoseconds since the Unix epoch (1970-01-01 UTC), returning `0` for zero,
+/// pre-epoch, or overflowing timestamps.
+const fn filetime_to_unix_ns(ft: FILETIME) -> u64 {
+    let ticks = ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+    filetime_ticks_to_unix_ns(ticks)
+}
+
 /// Queries [`WindowsFileInfo`] from an already-open `File` handle via
 /// `GetFileType` and `GetFileInformationByHandle`. Returns `Ok(None)` if the
 /// handle is not a non-reparse regular disk file.
-fn query_regular_file_info(file: &File) -> io::Result<Option<WindowsFileInfo>> {
+pub fn regular_file_info_for_file(file: &File) -> io::Result<Option<WindowsFileInfo>> {
     let handle = file.as_raw_handle();
     // SAFETY: `handle` is borrowed from a live `std::fs::File` for the
     // duration of this call.
@@ -135,16 +143,89 @@ fn query_regular_file_info(file: &File) -> io::Result<Option<WindowsFileInfo>> {
     }))
 }
 
+#[cfg(any(test, debug_assertions))]
+mod path_probe_tracker {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    static ACTIVE_WATCHERS: AtomicUsize = AtomicUsize::new(0);
+    static WATCHERS: Mutex<Vec<(PathBuf, Arc<AtomicUsize>)>> = Mutex::new(Vec::new());
+
+    /// Scoped counter tracking `regular_file_info_for_path` calls under a root
+    /// directory across all threads (including parallel scan workers).
+    #[derive(Debug)]
+    pub struct RegularFileInfoPathWatcher {
+        count: Arc<AtomicUsize>,
+    }
+
+    impl RegularFileInfoPathWatcher {
+        /// Starts counting `regular_file_info_for_path` calls for paths under
+        /// `root`.
+        pub fn under(root: &Path) -> Self {
+            let count = Arc::new(AtomicUsize::new(0));
+            if let Ok(mut guard) = WATCHERS.lock() {
+                guard.push((root.to_path_buf(), Arc::clone(&count)));
+                ACTIVE_WATCHERS.fetch_add(1, Ordering::Relaxed);
+            }
+            Self { count }
+        }
+
+        /// Returns the number of matching `regular_file_info_for_path` calls
+        /// observed so far.
+        pub fn count(&self) -> usize {
+            self.count.load(Ordering::Relaxed)
+        }
+
+        /// Resets the observed call count to zero.
+        pub fn reset(&self) {
+            self.count.store(0, Ordering::Relaxed);
+        }
+    }
+
+    impl Drop for RegularFileInfoPathWatcher {
+        fn drop(&mut self) {
+            if let Ok(mut guard) = WATCHERS.lock() {
+                let before = guard.len();
+                guard.retain(|(_, c)| !Arc::ptr_eq(c, &self.count));
+                let removed = before.saturating_sub(guard.len());
+                if removed > 0 {
+                    ACTIVE_WATCHERS.fetch_sub(removed, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    pub(super) fn note_path_query(path: &Path) {
+        if ACTIVE_WATCHERS.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        if let Ok(guard) = WATCHERS.lock() {
+            for (root, counter) in guard.iter() {
+                if path.starts_with(root) {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(test, debug_assertions))]
+#[doc(hidden)]
+pub use path_probe_tracker::RegularFileInfoPathWatcher;
+
 /// Queries [`WindowsFileInfo`] for `path` without following reparse points and
 /// without requesting read or write data access (`access_mode(0)`). Returns
 /// `Ok(None)` if `path` is a reparse point or non-regular file.
 pub fn regular_file_info_for_path(path: &Path) -> io::Result<Option<WindowsFileInfo>> {
+    #[cfg(any(test, debug_assertions))]
+    path_probe_tracker::note_path_query(path);
     let file = OpenOptions::new()
         .access_mode(0)
         .share_mode(SHARE_ALL)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
-    query_regular_file_info(&file)
+    regular_file_info_for_file(&file)
 }
 
 /// Opens `path` with metadata-only access (`access_mode(0)`) without following
@@ -337,7 +418,7 @@ pub fn open_regular_file_read_nofollow(path: &Path) -> io::Result<Option<(File, 
         .share_mode(SHARE_ALL)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
-    match query_regular_file_info(&file)? {
+    match regular_file_info_for_file(&file)? {
         Some(info) => Ok(Some((file, info))),
         None => Ok(None),
     }
@@ -476,7 +557,7 @@ pub(crate) struct WindowsOplogProvenance {
 pub(crate) fn oplog_provenance_from_file(
     file: &File,
 ) -> io::Result<Option<WindowsOplogProvenance>> {
-    let Some(info) = query_regular_file_info(file)? else {
+    let Some(info) = regular_file_info_for_file(file)? else {
         return Ok(None);
     };
     let mut basic = MaybeUninit::<FILE_BASIC_INFO>::uninit();
