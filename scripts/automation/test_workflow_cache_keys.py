@@ -790,15 +790,15 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 next_step = "- name: Run actions/sign"
             else:
                 slug, cache_id = ("verify-proof", "verify_proof_target_cache") if job_name == "linux_verify_proof_action" else ("verify-provenance", "verify_provenance_target_cache")
-                self.assertEqual(body.count('cache: "false"'), 3)
-                self.assertIn("needs.scope.outputs.cache_bucket", body); self.assertNotIn("${{ github.sha }}", body)
-                for hook in (f'--restore-mtimes --target "${{RUNNER_TEMP}}/ord-{slug}-target" --repo .', f'--prepare --target "${{RUNNER_TEMP}}/ord-{slug}-target" --marker "${{RUNNER_TEMP}}/{slug}-target-cache-marker.json"', f'--target "${{RUNNER_TEMP}}/ord-{slug}-target" --repo . --marker "${{RUNNER_TEMP}}/{slug}-target-cache-marker.json"'):
-                    self.assertIn(f"python3 scripts/prune-target-cache.py {hook}", body)
-                save_if = f"if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.{cache_id}.outputs.cache-hit != 'true'"
+                self.assertEqual(body.count('cache: "false"'), 3); self.assertIn("needs.scope.outputs.cache_bucket", body); self.assertNotIn("${{ github.sha }}", body)
+                for tok in ("- name: Compute ord binary cache key", "python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli", "- name: Restore ord binary cache", "key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}"): self.assertIn(tok, body)
+                self.assertLess(body.index("- name: Compute ord binary cache key"), body.index("- name: Restore ord binary cache")); self.assertLess(body.index("- name: Restore ord binary cache"), body.index("- name: Verify downloaded ord binary")); self.assertLess(body.index("- name: Verify downloaded ord binary"), body.index("- name: Setup pinned Rust toolchain"))
+                for hook in (f'--restore-mtimes --target "${{RUNNER_TEMP}}/ord-{slug}-target" --repo .', f'--prepare --target "${{RUNNER_TEMP}}/ord-{slug}-target" --marker "${{RUNNER_TEMP}}/{slug}-target-cache-marker.json"', f'--target "${{RUNNER_TEMP}}/ord-{slug}-target" --repo . --marker "${{RUNNER_TEMP}}/{slug}-target-cache-marker.json"'): self.assertIn(f"python3 scripts/prune-target-cache.py {hook}", body)
+                save_if = f"if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.{cache_id}.outputs.cache-hit != 'true'"
                 self.assertEqual(body.count(save_if), 3)
                 for step_name in ("Setup pinned Rust toolchain", "Setup CI tools", "Cache Cargo registry and tools", "Export GitHub Actions cache env", "Configure sccache", "Restore AWS-LC static prefix", f"Restore {slug} target cache"):
                     m = re.search(rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)", body, flags=re.MULTILINE | re.DOTALL)
-                    self.assertTrue(m is not None and "needs.scope.outputs.linux_rust != 'true'" in m.group(1), f"{step_name} must be gated on linux_rust != 'true'")
+                    self.assertTrue(m is not None and "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'" in m.group(1), f"{step_name} must be gated on linux_rust != 'true' && ord_cache cache-hit != 'true'")
                 next_step = "- name: Prepare bootstrap placeholder for source-build"
                 self.assertLess(body.index(f"- name: Restore {slug} target cache"), body.index(f"- name: Restore source mtimes from {slug} target cache"))
                 self.assertLess(body.index(f"- name: Restore source mtimes from {slug} target cache"), body.index(f"- name: Prepare {slug} target cache pruning"))
