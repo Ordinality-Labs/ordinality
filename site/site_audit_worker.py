@@ -640,8 +640,8 @@ console.log(JSON.stringify({ errors, statusFaq }));
     status_path = site_dir / "status.html"
     expected_faq = _extract_status_limitations_pairs(status_path) if status_path.is_file() else []
     actual_faq = [tuple(pair) for pair in (payload.get("statusFaq") or [])]
-    if len(expected_faq) != 5:
-        errors.append(f"site/status.html: expected 5 limitations entries, found {len(expected_faq)}")
+    if len(expected_faq) != 6:
+        errors.append(f"site/status.html: expected 6 limitations entries, found {len(expected_faq)}")
     elif actual_faq != expected_faq:
         errors.append(
             "worker runtime: /status/ FAQPage entries do not match visible limitations in site/status.html"

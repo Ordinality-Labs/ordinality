@@ -68,7 +68,7 @@ class SiteAuditMetadataTests(unittest.TestCase):
             )
             under_budget = '"Too short description for the home page."'
             text = text.replace(
-                '"Ordinality 0.1.0 early developer preview status for macOS, Linux, and Windows: Git colocation, ord-tui, VS Code, and draft format limits."',
+                '"Ordinality 0.1.0 preview status for macOS, Linux, Windows: CI verification actions, ord-tui, ord-mcp, editors/neovim, and sandbox caveats."',
                 over_budget,
                 1,
             ).replace(

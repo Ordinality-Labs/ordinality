@@ -56,13 +56,24 @@ class SiteAuditLlmsTests(unittest.TestCase):
 
             self.assertLessEqual(
                 len(llms_full_bytes),
-                42734,
-                f"Expected /llms-full.txt <= 42,734 bytes, got {len(llms_full_bytes)}",
+                46000,
+                f"Expected /llms-full.txt <= 46,000 bytes, got {len(llms_full_bytes)}",
             )
-            self.assertIn("sidecars/ord-mcp/README.md", llms_txt)
-            self.assertIn("editors/neovim/README.md", llms_txt)
-            self.assertIn("ord-tui", llms_txt)
-            self.assertIn("editors/vscode", llms_txt)
+            for expected_surface in (
+                "sidecars/ord-mcp/README.md",
+                "editors/neovim/README.md",
+                "ord-tui",
+                "editors/vscode",
+                "actions/verify-proof/README.md",
+                "actions/verify-provenance/README.md",
+                "examples/parallel-agents-demo/README.md",
+                "examples/ci",
+                "deploy/appliance/README.md",
+                "deploy/helm/ordinality-appliance/README.md",
+                "LICENSE-COMMERCIAL",
+                "SUPPORT.md",
+            ):
+                self.assertIn(expected_surface, llms_txt)
 
             for cli in (
                 "`ord proof verify <proof.ocp> --trust-anchors <dir>`",
