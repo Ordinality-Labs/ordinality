@@ -223,6 +223,10 @@ def load_workspace_graph_from_cache(
     return None if loaded is None else loaded[0]
 
 
+WINDOWS_PR_CORE_MAX_SHARDS = 6
+MACOS_PR_CORE_MAX_SHARDS = 2
+
+
 class LinuxTestPlan(NamedTuple):
     fail_closed: bool
     packages: tuple[str, ...]
@@ -230,7 +234,14 @@ class LinuxTestPlan(NamedTuple):
     shard_matrix: str
 
 
-def load_linux_shard_package_weights(weights_path: Path | None) -> dict[str, float]:
+class PrCoreTestPlan(NamedTuple):
+    fail_closed: bool
+    packages: tuple[str, ...]
+    shard_count: int
+    shard_matrix: str
+
+
+def load_shard_package_weights(weights_path: Path | None) -> dict[str, float]:
     if weights_path is None or not weights_path.is_file():
         return {}
     try:
@@ -248,18 +259,57 @@ def load_linux_shard_package_weights(weights_path: Path | None) -> dict[str, flo
     return totals
 
 
+load_linux_shard_package_weights = load_shard_package_weights
+
+
 def compute_linux_shard_count(packages: Iterable[str], *, weights_path: Path | None = None) -> int:
     pkg_set = set(packages)
     count = len(pkg_set)
     if count == 0:
         return 4
     count_shards = 1 if count <= 8 else (2 if count <= 20 else (3 if count <= 40 else 4))
-    pkg_weights = load_linux_shard_package_weights(weights_path)
+    pkg_weights = load_shard_package_weights(weights_path)
     total_weight = sum(pkg_weights.get(pkg, 0.0) for pkg in pkg_set)
     weight_shards = 1 if total_weight < 15.0 else (2 if total_weight < 60.0 else (3 if total_weight < 120.0 else 4))
     return max(count_shards, weight_shards)
 
 
-def format_shard_matrix(shard_count: int) -> str:
-    clamped = max(1, min(4, int(shard_count)))
+def compute_windows_pr_core_shard_count(
+    packages: Iterable[str], *, weights_path: Path | None = None
+) -> int:
+    pkg_set = set(packages)
+    if not pkg_set:
+        return WINDOWS_PR_CORE_MAX_SHARDS
+    pkg_weights = load_shard_package_weights(weights_path)
+    if not pkg_weights:
+        return WINDOWS_PR_CORE_MAX_SHARDS
+    total_weight = sum(pkg_weights.get(pkg, 0.0) for pkg in pkg_set)
+    if total_weight < 30.0:
+        return 1
+    if total_weight < 90.0:
+        return 2
+    if total_weight < 200.0:
+        return 3
+    if total_weight < 350.0:
+        return 4
+    if total_weight < 500.0:
+        return 5
+    return WINDOWS_PR_CORE_MAX_SHARDS
+
+
+def compute_macos_pr_core_shard_count(
+    packages: Iterable[str], *, weights_path: Path | None = None
+) -> int:
+    pkg_set = set(packages)
+    if not pkg_set:
+        return MACOS_PR_CORE_MAX_SHARDS
+    pkg_weights = load_shard_package_weights(weights_path)
+    if not pkg_weights:
+        return MACOS_PR_CORE_MAX_SHARDS
+    total_weight = sum(pkg_weights.get(pkg, 0.0) for pkg in pkg_set)
+    return 1 if total_weight < 45.0 else MACOS_PR_CORE_MAX_SHARDS
+
+
+def format_shard_matrix(shard_count: int, *, max_shards: int = 4) -> str:
+    clamped = max(1, min(max(1, int(max_shards)), int(shard_count)))
     return "[" + ",".join(str(i) for i in range(1, clamped + 1)) + "]"

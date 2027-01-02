@@ -470,6 +470,173 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
                 )
                 self.assertEqual(res.returncode, expected_rc, res.stdout + res.stderr)
 
+    def test_scoped_pr_core_plans_dynamic_shards_and_ensure_cli(self) -> None:
+        win_leaf = ci_scope_graph.compute_windows_pr_core_plan(ROOT, ["crates/pqvcs-sign/src/lib.rs"])
+        self.assertFalse(win_leaf.fail_closed)
+        self.assertEqual(win_leaf.packages, ("pqvcs-sign",))
+        self.assertEqual(win_leaf.shard_count, 1)
+        self.assertEqual(win_leaf.shard_matrix, "[1]")
+
+        win_leaf_with_cli = ci_scope_graph.compute_windows_pr_core_plan(
+            ROOT, ["crates/pqvcs-sign/src/lib.rs"], ensure_cli=True
+        )
+        self.assertFalse(win_leaf_with_cli.fail_closed)
+        self.assertIn("pqvcs-sign", win_leaf_with_cli.packages)
+        self.assertIn("pqvcs-cli", win_leaf_with_cli.packages)
+
+        mac_leaf = ci_scope_graph.compute_macos_pr_core_plan(ROOT, ["crates/pqvcs-sign/src/lib.rs"])
+        self.assertFalse(mac_leaf.fail_closed)
+        self.assertEqual(mac_leaf.packages, ("pqvcs-sign",))
+        self.assertEqual(mac_leaf.shard_count, 1)
+        self.assertEqual(mac_leaf.shard_matrix, "[1]")
+
+        mac_cli = ci_scope_graph.compute_macos_pr_core_plan(ROOT, ["crates/pqvcs-cli/src/lib.rs"])
+        self.assertFalse(mac_cli.fail_closed)
+        self.assertEqual(mac_cli.packages, ("pqvcs-cli",))
+        self.assertGreaterEqual(mac_cli.shard_count, 1)
+        self.assertLessEqual(mac_cli.shard_count, 2)
+
+        win_kernel = ci_scope_graph.compute_windows_pr_core_plan(ROOT, ["crates/pqvcs-kernel/src/lib.rs"])
+        self.assertFalse(win_kernel.fail_closed)
+        self.assertTrue(set(win_kernel.packages).issubset(ci_scope_graph.WINDOWS_PR_CORE_ROOTS))
+        self.assertIn("pqvcs-kernel", win_kernel.packages)
+        self.assertIn("pqvcs-cli", win_kernel.packages)
+        self.assertGreaterEqual(win_kernel.shard_count, 2)
+        self.assertLessEqual(win_kernel.shard_count, 6)
+
+        for fail_closed_paths in (["Cargo.toml"], ["unknown/top-level/file.txt"], []):
+            w_fc = ci_scope_graph.compute_windows_pr_core_plan(ROOT, fail_closed_paths)
+            m_fc = ci_scope_graph.compute_macos_pr_core_plan(ROOT, fail_closed_paths)
+            self.assertTrue(w_fc.fail_closed)
+            self.assertEqual((w_fc.shard_count, w_fc.shard_matrix), (6, "[1,2,3,4,5,6]"))
+            self.assertTrue(m_fc.fail_closed)
+            self.assertEqual((m_fc.shard_count, m_fc.shard_matrix), (2, "[1,2]"))
+
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn(".config/*-shard-weights.json", workflow_text)
+        for out_name in (
+            "windows_pr_core_packages", "windows_pr_core_shard_matrix", "windows_pr_core_shard_count",
+            "macos_pr_core_packages", "macos_pr_core_shard_matrix", "macos_pr_core_shard_count",
+        ):
+            self.assertIn(f"{out_name}: ${{{{ steps.scope.outputs.{out_name} }}}}", workflow_text)
+
+    def test_ci_scope_sh_emits_scoped_pr_core_outputs_and_fails_closed(self) -> None:
+        repo, base_sha = self.init_workspace_repo()
+        (repo / ".config").mkdir(parents=True, exist_ok=True)
+        for wf in ("windows-shard-weights.json", "macos-shard-weights.json"):
+            (repo / ".config" / wf).write_text((ROOT / ".config" / wf).read_text(encoding="utf-8"), encoding="utf-8")
+
+        def commit_on_base(branch: str, edits: dict[str, str]) -> str:
+            git(repo, "checkout", "-B", branch, base_sha)
+            for rel, content in edits.items():
+                path = repo / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            git(repo, "add", *edits.keys())
+            git(repo, "commit", "-m", f"edit {branch}")
+            return git(repo, "rev-parse", "HEAD")
+
+        sign_sha = commit_on_base("sign-only", {"crates/pqvcs-sign/src/lib.rs": "// scoped sign edit\n"})
+        scoped = self.run_gha_mode(
+            repo, {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": sign_sha}, mode="check", include_metadata=True
+        )
+        self.assertEqual(scoped["windows_pr_core"], "true")
+        self.assertEqual(scoped["windows_pr_core_packages"], "pqvcs-sign")
+        self.assertEqual(scoped["windows_pr_core_shard_count"], "1")
+        self.assertEqual(scoped["windows_pr_core_shard_matrix"], "[1]")
+        self.assertEqual(scoped["macos_pr_core"], "true")
+        self.assertEqual(scoped["macos_pr_core_packages"], "pqvcs-sign")
+        self.assertEqual(scoped["macos_pr_core_shard_count"], "1")
+        self.assertEqual(scoped["macos_pr_core_shard_matrix"], "[1]")
+
+        # Visual tool edit + leaf crate edit must retain pqvcs-cli in PR-core plans.
+        sign_tui_sha = commit_on_base(
+            "sign-tui", {"crates/pqvcs-sign/src/lib.rs": "// scoped sign edit\n", "sidecars/ord-tui/src/main.rs": "// tui edit\n"}
+        )
+        with_tui = self.run_gha_mode(
+            repo, {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": sign_tui_sha}, mode="check", include_metadata=True
+        )
+        self.assertEqual(with_tui["ord_tui"], "true")
+        self.assertIn("pqvcs-cli", with_tui["windows_pr_core_packages"].split(","))
+        self.assertIn("pqvcs-cli", with_tui["macos_pr_core_packages"].split(","))
+
+        # full-ci, push, and same-repo mergify merge-queue must fail closed to all + max shards.
+        for label, extra in (
+            ("full_ci", {"EVENT_NAME": "pull_request", "FULL_CI": "true"}),
+            ("push", {"EVENT_NAME": "push"}),
+            ("mergify_mq", {"EVENT_NAME": "pull_request", "HEAD_REF": "mergify/merge-queue/main/pr-1", "HEAD_REPO": "org/repo", "GH_REPO": "org/repo"}),
+        ):
+            with self.subTest(fail_closed=label):
+                fc = self.run_gha_mode(
+                    repo, {**extra, "BASE_SHA": base_sha, "HEAD_SHA": sign_sha}, mode="check", include_metadata=True
+                )
+                self.assertEqual(fc["windows_pr_core_packages"], "all")
+                self.assertEqual(fc["windows_pr_core_shard_count"], "6")
+                self.assertEqual(fc["windows_pr_core_shard_matrix"], "[1,2,3,4,5,6]")
+                self.assertEqual(fc["macos_pr_core_packages"], "all")
+                self.assertEqual(fc["macos_pr_core_shard_count"], "2")
+                self.assertEqual(fc["macos_pr_core_shard_matrix"], "[1,2]")
+
+    def test_partition_upload_manifest_and_ignore_macos_shard_overhead(self) -> None:
+        from scripts import partition_nextest_archive as pna
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            out_dir = tmp_path / "out"
+            upload_manifest = tmp_path / "upload-manifest.json"
+            slices = [
+                pna.ArchiveSliceSpec("shards", "1", "macos-pr-core-archive-shard-1.tar.zst", ("pkg::t",), ("pkg",)),
+                pna.ArchiveSliceSpec("shards", "2", "macos-pr-core-archive-shard-2.tar.zst", ("pkg::t2",), ("pkg",)),
+            ]
+            entries = pna.write_upload_manifest(
+                upload_manifest_path=upload_manifest,
+                archive_prefix="macos-pr-core-archive",
+                output_dir=out_dir,
+                slices=slices,
+                helper_name="macos-pr-core-helpers",
+                helper_paths=[str(tmp_path / "list.json"), str(tmp_path / "cargo-nextest")],
+                extra_artifacts=[("macos-ord-binary", "target/debug/ord")],
+            )
+            loaded = json.loads(upload_manifest.read_text(encoding="utf-8"))
+            self.assertEqual(loaded, entries)
+            self.assertEqual([e["name"] for e in loaded], [
+                "macos-pr-core-helpers", "macos-pr-core-archive-shard-1", "macos-pr-core-archive-shard-2", "macos-ord-binary",
+            ])
+            self.assertEqual(loaded[1]["compressionLevel"], 0)
+            self.assertEqual(loaded[1]["retentionDays"], 1)
+            self.assertEqual(pna.parse_upload_extra_artifacts(["a=b/c"]), [("a", "b/c")])
+            with self.assertRaises(pna.PartitionArchiveError):
+                pna.parse_upload_extra_artifacts(["missing_equals"])
+
+            list_json = tmp_path / "list.json"
+            list_json.write_text(json.dumps({
+                "rust-suites": {
+                    "pkg::a": {"package-name": "pkg", "binary-name": "a", "binary-id": "pkg::a", "status": "listed",
+                               "testcases": {
+                                   "t1": {"ignored": False, "filter-match": {"status": "matches"}},
+                                   "t2": {"ignored": False, "filter-match": {"status": "matches"}},
+                               }},
+                }
+            }), encoding="utf-8")
+            weights_json = tmp_path / "weights.json"
+            weights_json.write_text(json.dumps({
+                "schema_version": 1, "default_weight_secs": 1.0, "shard_overhead_secs": {"1": 9999.0},
+                "test_weights_secs": {"pkg::a::t1": 1.0}, "module_weights_secs": {}, "binary_weights_secs": {},
+            }), encoding="utf-8")
+            with_oh = pna.build_macos_weighted_slices(
+                test_list_json=list_json, weights_file=weights_json, shard_count=2, runner_concurrency=3,
+                base_config=ROOT / ".config" / "nextest.toml", archive_prefix="p", extra_shard_bins={},
+                ignore_manifest_shard_overhead=False,
+            )
+            no_oh = pna.build_macos_weighted_slices(
+                test_list_json=list_json, weights_file=weights_json, shard_count=2, runner_concurrency=3,
+                base_config=ROOT / ".config" / "nextest.toml", archive_prefix="p", extra_shard_bins={},
+                ignore_manifest_shard_overhead=True,
+            )
+            self.assertEqual(with_oh[0].binary_ids, ())
+            self.assertEqual(no_oh[0].binary_ids, ("pkg::a",))
+            self.assertEqual(no_oh[1].binary_ids, ("pkg::a",))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -252,25 +252,33 @@ class CiScopeMacosContractsMixin:
             "CARGO_PROFILE_DEV_STRIP: symbols",
             "CARGO_PROFILE_TEST_STRIP: symbols",
             "rust-target-macosbuild-",
-            '"$MACOS_PR_CORE_PACKAGES"',
-            "macos_pr_core_target_args=(--tests)",
+            "MACOS_PR_CORE_SCOPED_PACKAGES: ${{ needs.scope.outputs.macos_pr_core_packages || 'all' }}",
+            "MACOS_PR_CORE_SHARD_COUNT: ${{ needs.scope.outputs.macos_pr_core_shard_count || '2' }}",
+            "INCLUDE_ORD_BINARY: ${{ (needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true') && 'true' || 'false' }}",
+            "bash scripts/macos-pr-core-build.sh",
+            "uses: ./actions/batch-upload-artifacts",
+            "manifest-file: ${{ runner.temp }}/macos-pr-core-upload-manifest.json",
+        ):
+            self.assertIn(token, macos_pr_core_build_body)
+        macos_pr_core_script = (ROOT / "scripts" / "macos-pr-core-build.sh").read_text(encoding="utf-8")
+        for token in (
+            "$MACOS_PR_CORE_PACKAGES",
+            "target_args=(--tests)",
             "scripts/cargo-tee-active-units.sh",
             "ORD_REAL_CARGO",
             "ORD_ACTIVE_UNITS_FILE",
-            'cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
-            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
+            "scripts/check-archive-bin-allowlist.py --print-provider-packages",
+            "scripts/partition-nextest-archive.py",
+            "--target-dir",
+            "--macos-weighted",
+            "--ignore-manifest-shard-overhead",
+            "--upload-manifest-output",
+            "--upload-helper-name macos-pr-core-helpers",
+            "macos-ord-binary=${target_dir}/debug/ord",
             "macos-pr-core-list.json",
-            "name: macos-pr-core-archive",
-            "name: macos-ord-binary",
-            "path: target/debug/ord",
-            "compression-level: 0",
-            "retention-days: 1",
-            "if-no-files-found: error",
         ):
-            self.assertIn(token, macos_pr_core_build_body)
-        self.assertNotIn("cargo build", macos_pr_core_build_body)
+            self.assertIn(token, macos_pr_core_script)
         self.assertNotIn("Build macOS PR core crates on Apple Silicon", macos_pr_core_build_body)
-        self.assertNotIn("scripts/check-archive-bin-allowlist.py", macos_pr_core_build_body)
         self.assertNotIn("--print-bins", macos_pr_core_build_body)
         self.assertNotIn("- name: Save target cache", macos_pr_core_build_body)
 
@@ -282,19 +290,21 @@ class CiScopeMacosContractsMixin:
             self.assertNotIn("rust-target-build-", macos_ui_body)
 
         for token in (
-            "name: check (macos pr core shard ${{ matrix.shard }}/2)",
+            "name: check (macos pr core shard ${{ matrix.shard }})",
             "needs: [scope, macos_pr_core_build]",
             macos_pr_core_if,
-            "shard: [1, 2]",
+            "shard: ${{ fromJSON(needs.scope.outputs.macos_pr_core_shard_matrix || '[1,2]') }}",
             "fail-fast: false",
             "PROPTEST_CASES: 32",
-            "name: macos-pr-core-archive",
+            "name: macos-pr-core-helpers",
+            "name: macos-pr-core-archive-shard-${{ matrix.shard }}",
             "scripts/automation/macos_weighted_shard.py",
             "--weights-file .config/macos-shard-weights.json",
             "--ignore-manifest-shard-overhead",
-            "--shard-count 2",
+            '--shard-count "${{ needs.scope.outputs.macos_pr_core_shard_count || \'2\' }}"',
             "--runner-concurrency 3",
             "cargo-nextest nextest run",
+            '--archive-file "${RUNNER_TEMP}/macos-pr-core-archive-shard-${{ matrix.shard }}.tar.zst"',
             "--profile ci-weighted-shard",
         ):
             self.assertIn(token, macos_pr_core_shard_body)
@@ -590,11 +600,11 @@ class CiScopeMacosContractsMixin:
 
         pr_core_if = "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')"
         pr_core_build_body = self._extract_check_workflow_job_body(workflow_text, "windows_pr_core_build")
-        for needle in ("runs-on: windows-latest", pr_core_if, "./scripts/check.ps1 -CiPrCore -CiBuild", "name: windows-pr-core-archive", "name: windows-ord-binary", "path: target/debug/ord.exe", "compression-level: 0", "retention-days: 1", "if-no-files-found: error"):
+        for needle in ("runs-on: windows-latest", pr_core_if, "./scripts/check.ps1 -CiPrCore -CiBuild", "scripts/partition-nextest-archive.py", "windows-pr-core-helpers", "windows-ord-binary=target/debug/ord.exe", "uses: ./actions/batch-upload-artifacts", "manifest-file: ${{ runner.temp }}/windows-pr-core-upload-manifest.json"):
             self.assertIn(needle, pr_core_build_body)
 
         pr_core_shard_body = self._extract_check_workflow_job_body(workflow_text, "windows_pr_core_shard")
-        for needle in ("needs: [scope, windows_pr_core_build]", "runs-on: windows-latest", pr_core_if, "PROPTEST_CASES: 32", "name: windows-pr-core-archive", "./scripts/check.ps1 -CiPrCore", "-ArchiveFile", "-TestListJson"):
+        for needle in ("needs: [scope, windows_pr_core_build]", "runs-on: windows-latest", pr_core_if, "PROPTEST_CASES: 32", "name: windows-pr-core-helpers", "name: windows-pr-core-archive-shard-${{ matrix.shard }}", "./scripts/check.ps1 -CiPrCore", "-ArchiveFile", "-TestListJson"):
             self.assertIn(needle, pr_core_shard_body)
 
         toolchain_action = (

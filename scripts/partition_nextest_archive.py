@@ -518,6 +518,7 @@ def build_macos_weighted_slices(
     archive_prefix: str,
     extra_shard_bins: Mapping[str, Sequence[str]],
     archive_ext: str = ".tar.zst",
+    ignore_manifest_shard_overhead: bool = False,
 ) -> list[ArchiveSliceSpec]:
     try:
         from scripts.automation import macos_weighted_shard as mws
@@ -548,6 +549,7 @@ def build_macos_weighted_slices(
         weights,
         runner_concurrency=runner_concurrency,
         threads_required_rules=rules,
+        ignore_manifest_shard_overhead=ignore_manifest_shard_overhead,
     )
 
     slices: list[ArchiveSliceSpec] = []
@@ -576,6 +578,75 @@ def build_macos_weighted_slices(
     return slices
 
 
+def parse_upload_extra_artifacts(raw_args: Sequence[str]) -> list[tuple[str, str]]:
+    extras: list[tuple[str, str]] = []
+    for item in raw_args:
+        if "=" not in item:
+            raise PartitionArchiveError(f"--upload-extra-artifact expects NAME=PATH, got {item!r}")
+        name, path = item.split("=", 1)
+        name = name.strip()
+        path = path.strip()
+        if not name or not path:
+            raise PartitionArchiveError(
+                f"--upload-extra-artifact expects non-empty NAME=PATH, got {item!r}"
+            )
+        extras.append((name, path))
+    return extras
+
+
+def write_upload_manifest(
+    *,
+    upload_manifest_path: Path,
+    archive_prefix: str,
+    output_dir: Path,
+    slices: Sequence[ArchiveSliceSpec],
+    helper_name: str | None = None,
+    helper_paths: Sequence[str] = (),
+    extra_artifacts: Sequence[tuple[str, str]] = (),
+    retention_days: int = 1,
+) -> list[dict[str, object]]:
+    entries: list[dict[str, object]] = []
+    if helper_name:
+        cleaned_helpers = [p.strip() for p in helper_paths if p.strip()]
+        if not cleaned_helpers:
+            raise PartitionArchiveError("--upload-helper-name requires at least one --upload-helper-path")
+        entries.append(
+            {
+                "name": helper_name,
+                "paths": cleaned_helpers,
+                "retentionDays": retention_days,
+            }
+        )
+    elif helper_paths:
+        raise PartitionArchiveError("--upload-helper-path requires --upload-helper-name")
+
+    for sl in slices:
+        artifact_name = (
+            f"{archive_prefix}-shard-{sl.entry_id}"
+            if sl.section == "shards"
+            else f"{archive_prefix}-{sl.entry_id}"
+        )
+        entries.append(
+            {
+                "name": artifact_name,
+                "paths": [str(output_dir / sl.output_filename)],
+                "compressionLevel": 0,
+                "retentionDays": retention_days,
+            }
+        )
+    for name, path in extra_artifacts:
+        entries.append(
+            {
+                "name": name,
+                "paths": [path],
+                "retentionDays": retention_days,
+            }
+        )
+    upload_manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    upload_manifest_path.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+    return entries
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Partition nextest test binaries into per-shard `.tar.zst` archives."
@@ -590,8 +661,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--zstd-level", default=None, help="Zstd compression level (default: ORD_NEXTEST_ZSTD_LEVEL or 1).")
     parser.add_argument("--repo-root", type=Path, default=ROOT, help="Repository root directory.")
     parser.add_argument("--manifest-output", type=Path, default=None, help="Optional output path for shard manifest JSON.")
+    parser.add_argument("--upload-manifest-output", type=Path, default=None, help="Optional output path for batch-upload-artifacts JSON manifest.")
+    parser.add_argument("--upload-helper-name", default=None, help="Optional shared helper artifact name for --upload-manifest-output.")
+    parser.add_argument("--upload-helper-path", action="append", default=[], help="Helper file path for --upload-helper-name (repeatable).")
+    parser.add_argument("--upload-extra-artifact", action="append", default=[], metavar="NAME=PATH", help="Extra artifact entry for --upload-manifest-output (repeatable).")
     parser.add_argument("--shard-plan", type=Path, default=None, help="Path to precomputed shard plan JSON.")
     parser.add_argument("--macos-weighted", action="store_true", help="Compute macOS weighted shard plan directly.")
+    parser.add_argument("--ignore-manifest-shard-overhead", action="store_true", help="Ignore shard_overhead_secs in weights manifest (for --macos-weighted).")
     parser.add_argument("--test-list-json", type=Path, default=None, help="Precomputed nextest list JSON (for --macos-weighted).")
     parser.add_argument("--weights-file", type=Path, default=Path(".config/macos-shard-weights.json"))
     parser.add_argument("--shard-count", type=int, default=4)
@@ -606,6 +682,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         zstd_level = resolve_zstd_level(args.zstd_level)
         extra_shard_bins = parse_extra_shard_bins(args.extra_shard_bin)
+        upload_extra_artifacts = parse_upload_extra_artifacts(args.upload_extra_artifact)
         if args.archive_file is not None and args.target_dir is not None:
             raise PartitionArchiveError("--archive-file and --target-dir are mutually exclusive")
         if args.archive_file is None and args.target_dir is None:
@@ -631,6 +708,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 shard_count=args.shard_count, runner_concurrency=args.runner_concurrency,
                 base_config=args.base_config, archive_prefix=args.archive_prefix,
                 extra_shard_bins=extra_shard_bins, archive_ext=archive_ext,
+                ignore_manifest_shard_overhead=args.ignore_manifest_shard_overhead,
             )
         else:
             raise PartitionArchiveError("either --shard-plan or --macos-weighted is required")
@@ -652,6 +730,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 archive_file=args.archive_file, slices=slices, output_dir=args.output_dir,
                 repo_root=args.repo_root.resolve(), zstd_level=zstd_level,
                 manifest_output=args.manifest_output,
+            )
+        if args.upload_manifest_output is not None:
+            write_upload_manifest(
+                upload_manifest_path=args.upload_manifest_output,
+                archive_prefix=args.archive_prefix,
+                output_dir=args.output_dir,
+                slices=slices,
+                helper_name=args.upload_helper_name,
+                helper_paths=args.upload_helper_path,
+                extra_artifacts=upload_extra_artifacts,
             )
     except PartitionArchiveError as exc:
         print(f"error: {exc}", file=sys.stderr)

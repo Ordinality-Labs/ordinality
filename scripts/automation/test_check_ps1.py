@@ -172,10 +172,10 @@ class CheckPs1ActiveUnitsTest(
     def test_check_ps1_declares_ci_pr_core_mode_with_core_crates_and_proptest_cases(self) -> None:
         text = read_check_ps1_text(CHECK_PS1)
         for needle in (
-            "[switch]$CiPrCore", '$prCoreTargetArgs = @("--tests")',
+            "[switch]$CiPrCore", '[string]$ScopePrCorePackages = "all"', '$prCoreTargetArgs = @("--tests")',
             "$isPrCoreArchiveBuild = ($CiBuild -and $CiPrCore -and $CiLane -eq \"\")",
             'if ($CiPrCore -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "32" }',
-            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $activePrCoreBuildPackages + $prCoreTargetArgs + $featureArgs)', 'Invoke-NextestBinariesMetadata "cargo nextest list (Windows PR core binaries metadata)" (@("--locked") + $cargoWrapperArgs + $activePrCoreBuildPackages + $prCoreTargetArgs + $featureArgs) $BinariesMetadataJson',
             "} elseif ($CiPrCore) {",
             'Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E "not test(/prop_/)" }',
             '"-p", "pqvcs-kernel"', '"-p", "pqvcs-kernel-store"', '"-p", "pqvcs-keystore"', '"-p", "pqvcs-sign"',

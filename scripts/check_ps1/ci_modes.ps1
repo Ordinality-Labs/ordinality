@@ -199,6 +199,25 @@ if ($CiBuild) {
             Record-CargoJsonUnits "record active Cargo units ($name)" { cargo test @listArgs --no-run --message-format=json-render-diagnostics }
         }
     }
+    function Write-WindowsShardPlanJson([string]$testListPath, [string]$planOutputPath, [int]$shardCount, [bool]$includeE5) {
+        Step "compute Windows weighted shard plan ($shardCount shards)" {
+            $planListJson = [IO.File]::ReadAllText($testListPath)
+            $planPart = Resolve-WindowsShardPartition -listJson $planListJson -shard 1 -shardCount $shardCount -workspaceRoot (Get-Location).Path -runnerThreads (Resolve-WindowsShardRunnerThreads)
+            $shardsMap = [ordered]@{}
+            for ($s = 1; $s -le $shardCount; $s++) {
+                $binSet = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
+                $pkgSet = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
+                foreach ($t in $planPart.AllShardBuckets[$s]) { [void]$binSet.Add([string]$t.BinaryId); [void]$pkgSet.Add($(if ($t.PackageName) { [string]$t.PackageName } else { ([string]$t.BinaryId).Split("::")[0] })) }
+                $shardsMap["$s"] = [ordered]@{ binary_ids = @($binSet); packages = @($pkgSet); test_count = $planPart.AllShardBuckets[$s].Count }
+            }
+            $planObj = [ordered]@{ schema_version = 1; platform = "windows"; shard_count = $shardCount; shards = $shardsMap }
+            if ($includeE5) {
+                $e5PkgNames = @($e5Packages | Where-Object { $_ -ne "-p" })
+                $planObj["extra_archives"] = [ordered]@{ e5 = [ordered]@{ output_filename = "windows-e5-nextest-archive.tar.zst"; binary_ids = @(); packages = $e5PkgNames; packages_match = $e5PkgNames; extra_bins = @("ord") } }
+            }
+            Write-TextUtf8NoBom $planOutputPath (($planObj | ConvertTo-Json -Depth 6) + "`n")
+        }
+    }
     $nextestZstdLevelRaw = if ([string]::IsNullOrWhiteSpace($env:ORD_NEXTEST_ZSTD_LEVEL)) { "1" } else { $env:ORD_NEXTEST_ZSTD_LEVEL.Trim() }
     $nextestZstdLevelInt = 0
     if (-not [int]::TryParse($nextestZstdLevelRaw, [ref]$nextestZstdLevelInt) -or $nextestZstdLevelInt -lt 1 -or $nextestZstdLevelInt -gt 19) { throw "ORD_NEXTEST_ZSTD_LEVEL must be an integer between 1 and 19, got: '$nextestZstdLevelRaw'" }
@@ -214,11 +233,45 @@ if ($CiBuild) {
         if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter } } else { Step "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter } }
     } elseif ($CiPrCore) {
         $prCoreTargetArgs = @("--tests")
-        Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)
+        $activePrCoreBuildPackages = @($activePrCorePackages)
+        if ($ScopePrCorePackages.Trim() -ne "all") {
+            $pythonCommand = Resolve-PythonCommand "PR-core allowlist provider package resolution"
+            $providerLines = @(& $pythonCommand scripts/check-archive-bin-allowlist.py --print-provider-packages @activePrCorePackages)
+            if ($LASTEXITCODE -ne 0) { throw "check-archive-bin-allowlist.py --print-provider-packages failed with exit code $LASTEXITCODE." }
+            $seenBuildPkgs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            foreach ($tok in $activePrCoreBuildPackages) { if ($tok -ne "-p") { [void]$seenBuildPkgs.Add($tok) } }
+            foreach ($line in $providerLines) {
+                $prov = $line.Trim()
+                if ($prov -ne "" -and $seenBuildPkgs.Add($prov)) {
+                    $activePrCoreBuildPackages += @("-p", $prov)
+                }
+            }
+        }
+        if ($BinariesMetadataJson -ne "") {
+            Invoke-NextestBinariesMetadata "cargo nextest list (Windows PR core binaries metadata)" (@("--locked") + $cargoWrapperArgs + $activePrCoreBuildPackages + $prCoreTargetArgs + $featureArgs) $BinariesMetadataJson
+            $metaParent = Split-Path -Parent $CargoMetadataJson; if ($metaParent -and -not (Test-Path -LiteralPath $metaParent)) { New-Item -ItemType Directory -Force -Path $metaParent | Out-Null }
+            Step "cargo metadata (Windows PR core direct packaging)" { $metaOut = (cargo metadata --format-version 1 --locked | Out-String); if ($LASTEXITCODE -eq 0) { Write-TextUtf8NoBom $CargoMetadataJson $metaOut } }
+        } else {
+            Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $activePrCoreBuildPackages + $prCoreTargetArgs + $featureArgs)
+        }
+        if ($activePrCorePackages -contains "pqvcs-cli") {
+            $ordExeName = if ($IsLinux -or $IsMacOS) { "ord" } else { "ord.exe" }
+            $ordCandidate = Join-Path (Join-Path (Resolve-CargoTargetDir) "debug") $ordExeName
+            if (-not (Test-Path -LiteralPath $ordCandidate -PathType Leaf)) {
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                    Record-CargoJsonUnits "cargo build (pqvcs-cli ord)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-cli --bin ord }
+                } else {
+                    Step "cargo build (pqvcs-cli ord)" { cargo build @cargoWrapperArgs --locked -p pqvcs-cli --bin ord }
+                }
+            }
+        }
         if ($TestListJson -ne "") {
             Step "cargo nextest list (precomputed Windows PR core list)" {
-                $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs @prCorePackages @prCoreTargetArgs @featureArgs -E "not test(/prop_/)" --message-format json | Out-String)
+                $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs @activePrCorePackages @prCoreTargetArgs @featureArgs -E "not test(/prop_/)" --message-format json | Out-String)
                 if ($LASTEXITCODE -eq 0) { Write-TextUtf8NoBom $TestListJson $listOut }
+            }
+            if ($ShardPlanJson -ne "") {
+                Write-WindowsShardPlanJson $TestListJson $ShardPlanJson $CiShardCount $false
             }
         }
     } else {
@@ -236,23 +289,7 @@ if ($CiBuild) {
                 if ($LASTEXITCODE -eq 0) { Write-TextUtf8NoBom $TestListJson $listOut }
             }
             if ($ShardPlanJson -ne "") {
-                Step "compute Windows weighted shard plan ($CiShardCount shards)" {
-                    $planListJson = [IO.File]::ReadAllText($TestListJson)
-                    $planPart = Resolve-WindowsShardPartition -listJson $planListJson -shard 1 -shardCount $CiShardCount -workspaceRoot (Get-Location).Path -runnerThreads (Resolve-WindowsShardRunnerThreads)
-                    $shardsMap = [ordered]@{}
-                    for ($s = 1; $s -le $CiShardCount; $s++) {
-                        $binSet = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
-                        $pkgSet = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
-                        foreach ($t in $planPart.AllShardBuckets[$s]) { [void]$binSet.Add([string]$t.BinaryId); [void]$pkgSet.Add($(if ($t.PackageName) { [string]$t.PackageName } else { ([string]$t.BinaryId).Split("::")[0] })) }
-                        $shardsMap["$s"] = [ordered]@{ binary_ids = @($binSet); packages = @($pkgSet); test_count = $planPart.AllShardBuckets[$s].Count }
-                    }
-                    $planObj = [ordered]@{ schema_version = 1; platform = "windows"; shard_count = $CiShardCount; shards = $shardsMap }
-                    if ($ScopeE5 -ne "false") {
-                        $e5PkgNames = @($e5Packages | Where-Object { $_ -ne "-p" })
-                        $planObj["extra_archives"] = [ordered]@{ e5 = [ordered]@{ output_filename = "windows-e5-nextest-archive.tar.zst"; binary_ids = @(); packages = $e5PkgNames; packages_match = $e5PkgNames; extra_bins = @("ord") } }
-                    }
-                    Write-TextUtf8NoBom $ShardPlanJson (($planObj | ConvertTo-Json -Depth 6) + "`n")
-                }
+                Write-WindowsShardPlanJson $TestListJson $ShardPlanJson $CiShardCount ($ScopeE5 -ne "false")
             }
         }
         if ($FirewallGraphJson -ne "") {
@@ -287,8 +324,8 @@ if ($CiBuild) {
         $workspaceRoot = (Get-Location).Path
         Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E "not test(/prop_/)" }
     } else {
-        Step-TestRun "cargo nextest run (Windows PR core crates)$prCoreShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @prCorePartitionArgs @prCorePackages @featureArgs -E "not test(/prop_/)" }
-        if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (Windows PR core crates)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @prCorePackages @featureArgs } }
+        Step-TestRun "cargo nextest run (Windows PR core crates)$prCoreShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @prCorePartitionArgs @activePrCorePackages @featureArgs -E "not test(/prop_/)" }
+        if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (Windows PR core crates)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @activePrCorePackages @featureArgs } }
     }
 } elseif ($CiLane -ne "") {
     if (Test-StepEnabled "E5") {

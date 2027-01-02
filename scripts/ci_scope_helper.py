@@ -319,6 +319,39 @@ class HelperDispatcher:
             if (linux_test.fail_closed or not linux_test.packages)
             else ",".join(linux_test.packages)
         )
+        include_cli = bool(
+            req.get("include_cli", False)
+            or visual_tool_lanes["ord_tui"]
+            or visual_tool_lanes["vscode_extension"]
+        )
+        win_pr_core = _graph_mod.compute_windows_pr_core_plan_for_graph(
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
+            ensure_cli=include_cli,
+            weights_path=Path(repo_root) / ".config" / "windows-shard-weights.json",
+        )
+        win_pr_core_pkgs = (
+            "all"
+            if (win_pr_core.fail_closed or not win_pr_core.packages)
+            else ",".join(win_pr_core.packages)
+        )
+        mac_pr_core = _graph_mod.compute_macos_pr_core_plan_for_graph(
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
+            ensure_cli=include_cli,
+            weights_path=Path(repo_root) / ".config" / "macos-shard-weights.json",
+        )
+        mac_pr_core_pkgs = (
+            "all"
+            if (mac_pr_core.fail_closed or not mac_pr_core.packages)
+            else ",".join(mac_pr_core.packages)
+        )
         return {
             "ok": True,
             "fault": bool(lanes["fault"]),
@@ -346,6 +379,12 @@ class HelperDispatcher:
             "linux_test_packages": linux_pkgs,
             "linux_shard_matrix": linux_test.shard_matrix,
             "linux_shard_count": str(linux_test.shard_count),
+            "windows_pr_core_packages": win_pr_core_pkgs,
+            "windows_pr_core_shard_matrix": win_pr_core.shard_matrix,
+            "windows_pr_core_shard_count": str(win_pr_core.shard_count),
+            "macos_pr_core_packages": mac_pr_core_pkgs,
+            "macos_pr_core_shard_matrix": mac_pr_core.shard_matrix,
+            "macos_pr_core_shard_count": str(mac_pr_core.shard_count),
         }
 
     @staticmethod
@@ -529,6 +568,34 @@ def format_worker_plan_stdout(
     lines.append(f"linux_test_packages={linux_pkgs}")
     lines.append(f"linux_shard_matrix={linux_test.shard_matrix}")
     lines.append(f"linux_shard_count={linux_test.shard_count}")
+    win_pr_core = _graph_mod.compute_windows_pr_core_plan_for_graph(
+        graph,
+        raw_paths,
+        **kw,
+        weights_path=repo_root / ".config" / "windows-shard-weights.json",
+    )
+    win_pr_pkgs = (
+        "all"
+        if (win_pr_core.fail_closed or not win_pr_core.packages)
+        else ",".join(win_pr_core.packages)
+    )
+    lines.append(f"windows_pr_core_packages={win_pr_pkgs}")
+    lines.append(f"windows_pr_core_shard_matrix={win_pr_core.shard_matrix}")
+    lines.append(f"windows_pr_core_shard_count={win_pr_core.shard_count}")
+    mac_pr_core = _graph_mod.compute_macos_pr_core_plan_for_graph(
+        graph,
+        raw_paths,
+        **kw,
+        weights_path=repo_root / ".config" / "macos-shard-weights.json",
+    )
+    mac_pr_pkgs = (
+        "all"
+        if (mac_pr_core.fail_closed or not mac_pr_core.packages)
+        else ",".join(mac_pr_core.packages)
+    )
+    lines.append(f"macos_pr_core_packages={mac_pr_pkgs}")
+    lines.append(f"macos_pr_core_shard_matrix={mac_pr_core.shard_matrix}")
+    lines.append(f"macos_pr_core_shard_count={mac_pr_core.shard_count}")
     plan = _graph_mod.compute_worker_plan(repo_root, raw_paths, **kw)
     lines.append(f"FAIL_CLOSED={int(plan.fail_closed)}")
     if not plan.fail_closed:
