@@ -314,10 +314,23 @@ struct ParsedEnvelopeFrame {
     digest_prefix: usize,
 }
 
+thread_local! {
+    static CHANGE_PROOF_ENVELOPE_DECODE_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Total number of change-proof envelope frame decodes on the current thread.
+/// Used by regression tests to ensure offline verifiers decode each `.ocp`
+/// envelope at most once.
+#[doc(hidden)]
+pub fn change_proof_envelope_decode_count() -> u64 {
+    CHANGE_PROOF_ENVELOPE_DECODE_COUNT.with(std::cell::Cell::get)
+}
+
 fn parse_envelope_frame(
     bytes: &[u8],
     work_limit: usize,
 ) -> Result<ParsedEnvelopeFrame, PccRefusal> {
+    CHANGE_PROOF_ENVELOPE_DECODE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     if bytes.len() > PCC_MAX_BYTES {
         return Err(refusal(RefusalCode::PccResourceLimit, "envelope.bytes"));
     }
@@ -407,9 +420,16 @@ fn parse_envelope_frame(
     })
 }
 
-pub(crate) struct DecodedEnvelopeWithDigests {
+/// Decoded canonical envelope together with its full-byte and projected
+/// SHA-384 digests computed in a single streaming pass.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct DecodedEnvelopeWithDigests {
+    /// Decoded canonical envelope.
     pub envelope: ProofEnvelope,
+    /// Full SHA-384 over all encoded envelope bytes.
     pub envelope_digest: Digest384,
+    /// Versioned envelope digest projected by the result record.
     pub projected_envelope_digest: Digest384,
 }
 
@@ -418,7 +438,8 @@ pub(crate) struct DecodedEnvelopeWithDigests {
 /// state at `evidence_digest_end` to avoid hashing the covered prefix twice),
 /// and computing `projected_envelope_digest` directly over the verified prefix
 /// slice without re-encoding `canonical_envelope_prefix`.
-pub(crate) fn decode_with_work_limit_and_digests(
+#[doc(hidden)]
+pub fn decode_with_work_limit_and_digests(
     bytes: &[u8],
     work_limit: usize,
 ) -> Result<DecodedEnvelopeWithDigests, PccRefusal> {
