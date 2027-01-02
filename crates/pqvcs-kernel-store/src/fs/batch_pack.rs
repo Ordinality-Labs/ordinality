@@ -13,14 +13,16 @@ use super::super::pack_cache::PackReadSnapshot;
 use super::batch::{BatchState, FsStoreBatch, StagedWrite};
 #[cfg(debug_assertions)]
 use super::batch_get_hook;
-use super::{existing_loose_object_is_valid, read_object, FsStore};
+use super::{read_object, FsStore};
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::{try_map_parallel_with_bytes, verified, ObjectStore};
 
 mod config;
+mod stage;
 pub use config::BatchPackConfig;
 use config::DEFAULT_DIRECT_PACK_BYTE_THRESHOLD;
+pub(super) use stage::{stage_direct_pack_payloads, stage_direct_pack_slice};
 
 /// Hard cap on pre-promotion in-memory staging bytes (32 MiB) so custom
 /// `BatchPackConfig` values with `byte_threshold == 0` or `> 32 MiB` cannot
@@ -560,181 +562,6 @@ pub(super) fn try_stage_single_direct_pack(
         compress_and_emit_pack_items(batch, store, items)?;
     }
     Ok(true)
-}
-
-/// Streams a batch of `(ObjectId, &[u8])` items directly into the batch's
-/// [`StreamingPackWriter`] in bounded `<= 16 MiB` parallel-compressed chunks.
-///
-/// Any object whose on-disk loose file is corrupt is routed to loose staging so
-/// corrupt loose copies are repaired on disk.
-pub(super) fn stage_direct_pack_slice(
-    batch: &FsStoreBatch<'_>,
-    store: &FsStore,
-    items: &[(ObjectId, &[u8])],
-) -> Result<(), KernelError> {
-    stage_direct_pack_iter(
-        batch,
-        store,
-        items.len(),
-        items
-            .iter()
-            .map(|&(ref id, bytes)| (id.clone(), DirectPackBytes::Borrowed(bytes))),
-    )
-}
-
-/// Streams a batch of owned `(ObjectId, PayloadBytes)` items directly into the
-/// batch's [`StreamingPackWriter`] without copying payload buffers.
-pub(super) fn stage_direct_pack_payloads(
-    batch: &FsStoreBatch<'_>,
-    store: &FsStore,
-    items: Vec<(ObjectId, PayloadBytes)>,
-) -> Result<(), KernelError> {
-    let len = items.len();
-    stage_direct_pack_iter(
-        batch,
-        store,
-        len,
-        items
-            .into_iter()
-            .map(|(id, bytes)| (id, DirectPackBytes::Payload(bytes))),
-    )
-}
-
-enum DirectPackBytes<'a> {
-    Borrowed(&'a [u8]),
-    Payload(PayloadBytes),
-}
-
-impl DirectPackBytes<'_> {
-    fn as_slice(&self) -> &[u8] {
-        match self {
-            Self::Borrowed(bytes) => bytes,
-            Self::Payload(bytes) => bytes.as_slice(),
-        }
-    }
-
-    fn into_payload(self) -> PayloadBytes {
-        match self {
-            Self::Borrowed(bytes) => PayloadBytes::Shared(Arc::from(bytes)),
-            Self::Payload(bytes) => bytes,
-        }
-    }
-}
-
-fn stage_direct_pack_iter<'a>(
-    batch: &FsStoreBatch<'_>,
-    store: &FsStore,
-    capacity: usize,
-    items: impl Iterator<Item = (ObjectId, DirectPackBytes<'a>)>,
-) -> Result<(), KernelError> {
-    let mut to_pack: Vec<(ObjectId, DirectPackBytes<'a>)> = Vec::with_capacity(capacity);
-    let mut seen_in_call: HashSet<ObjectId> = HashSet::with_capacity(capacity);
-
-    let cached_snapshot = {
-        let state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.pack_snapshot.clone()
-    };
-    let (pack_snapshot, loaded_snapshot) = match cached_snapshot {
-        Some(snapshot) => (snapshot, false),
-        None => (store.pack_index_snapshot()?, true),
-    };
-    if loaded_snapshot {
-        let mut state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.pack_snapshot.is_none() {
-            state.pack_snapshot = Some(pack_snapshot.clone());
-        }
-    }
-
-    for (id, bytes) in items {
-        if !seen_in_call.insert(id.clone()) {
-            continue;
-        }
-        let target = store.object_path(&id);
-        let dir = target
-            .parent()
-            .ok_or_else(|| io::Error::other("object path has no parent directory"))?
-            .to_path_buf();
-
-        let (already_staged, known_dir, missing_dir) = {
-            let state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
-            (
-                state.contains_staged_or_packed(&id),
-                state.known_dirs.contains(&dir),
-                state.missing_dirs.contains(&dir),
-            )
-        };
-        if already_staged {
-            continue;
-        }
-
-        let dir_existed = if known_dir {
-            true
-        } else if missing_dir {
-            false
-        } else {
-            let exists = dir.try_exists()?;
-            let mut state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if exists {
-                state.known_dirs.insert(dir.clone());
-            } else {
-                state.missing_dirs.insert(dir.clone());
-            }
-            exists
-        };
-
-        if dir_existed && target.try_exists()? {
-            if existing_loose_object_is_valid(&target, &id)? {
-                continue;
-            }
-            // Repair corrupt loose file on disk rather than hiding it in a pack.
-            batch.stage_prepared_with_options(id, target, bytes.as_slice(), true)?;
-            continue;
-        }
-
-        if pack_snapshot.contains(&id)? {
-            continue;
-        }
-
-        to_pack.push((id, bytes));
-    }
-
-    if to_pack.is_empty() {
-        return Ok(());
-    }
-
-    // Promote any pre-promotion in-memory objects in parallel outside the lock
-    // before streaming the incoming batch.
-    let to_promote = {
-        let mut state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.promoted = true;
-        let drained = drain_mem_staged(&mut state);
-        register_in_flight(&mut state, &drained);
-        drained
-    };
-    if !to_promote.is_empty() {
-        compress_and_emit_pack_items(batch, store, to_promote)?;
-    }
-
-    // Stream in bounded chunks (<= 16 MiB) so parallel compression memory stays bounded.
-    let max_chunk = StreamingPackWriter::max_chunk_bytes();
-    let mut pending = to_pack.into_iter().peekable();
-    while pending.peek().is_some() {
-        let mut chunk_items: Vec<(ObjectId, PayloadBytes)> = Vec::new();
-        let mut chunk_bytes = 0usize;
-        while let Some((_, next_bytes)) = pending.peek() {
-            let item_len = next_bytes.as_slice().len();
-            if !chunk_items.is_empty() && chunk_bytes.saturating_add(item_len) > max_chunk {
-                break;
-            }
-            chunk_bytes = chunk_bytes.saturating_add(item_len);
-            if let Some((id, bytes)) = pending.next() {
-                chunk_items.push((id, bytes.into_payload()));
-            }
-        }
-        encode_and_emit_chunk(batch, store, chunk_items, None)?;
-    }
-
-    Ok(())
 }
 
 /// Reads an object from in-memory staging, loose staging, in-progress direct

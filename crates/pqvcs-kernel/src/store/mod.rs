@@ -274,6 +274,14 @@ impl<S: ObjectStore + ?Sized> ObjectStore for &S {
         (**self).contains(id)
     }
 
+    fn contains_batch(&self, ids: &[&ObjectId]) -> Result<Vec<bool>, KernelError> {
+        (**self).contains_batch(ids)
+    }
+
+    fn begin_write_batch(&self) -> Option<Box<dyn ObjectWriteBatch + '_>> {
+        (**self).begin_write_batch()
+    }
+
     fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
         (**self).put_batch(encoded)
     }

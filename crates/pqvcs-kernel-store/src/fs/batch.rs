@@ -34,6 +34,7 @@ use pqvcs_kernel::store::{
     PARALLEL_MIN_BYTES,
 };
 
+mod contains;
 mod loose;
 
 /// Maximum number of temporary files held open per staging chunk on non-Linux
@@ -683,6 +684,10 @@ impl ObjectStore for FsStoreBatch<'_> {
             return Ok(false);
         }
         Ok(self.store.loose_path_exists(&target)?)
+    }
+
+    fn contains_batch(&self, ids: &[&ObjectId]) -> Result<Vec<bool>, KernelError> {
+        self.contains_batch_impl(ids)
     }
 
     fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {

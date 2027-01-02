@@ -6,6 +6,7 @@ mod reference;
 mod test_dir;
 mod vector_file;
 
+mod batch_contains_and_pack_stage;
 mod chunk_fs;
 mod golden_loose;
 mod golden_pack;
