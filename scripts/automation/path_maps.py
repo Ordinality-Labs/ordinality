@@ -585,11 +585,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/pr_status.py": ("test_pr_status",),
     "scripts/automation/ghcr_attestation_test_support.py": ("test_preview_release", "test_release_distribution"),
-    "scripts/automation/publish_shard_weights_pr.py": (
-        "test_m7_probe_timing_and_publish",
-        "test_publish_shard_weights_pr",
-        "test_windows_shard_weights",
-    ),
+    "scripts/automation/publish_shard_weights_pr.py": ("test_m7_probe_timing_and_publish", "test_publish_shard_weights_pr", "test_windows_shard_weights"),
+    "scripts/automation/release_guard_test_support.py": ("test_install_ord", "test_preview_release", "test_release_distribution"),
     "scripts/automation/release_workflow_test_support.py": ("test_preview_release", "test_release_distribution"),
     "scripts/automation/vscode_publish_bundle_test_support.py": ("test_preview_release", "test_release_distribution"),
     "scripts/automation/workflow_npm_pins_support.py": (
