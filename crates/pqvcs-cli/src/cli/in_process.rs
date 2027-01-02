@@ -125,7 +125,11 @@ fn execute_fast_path_in_process(
             || base_ctx.stderr_is_terminal(),
         )
     };
-    let _stderr_color_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    let _stderr_color_guard =
+        helpers::set_stderr_color_guard(presentation.resolve_stderr_color_with(
+            || base_ctx.stderr_is_terminal(),
+            || pqvcs_cli_runtime::VtEnableResult::Enabled,
+        ));
     let result = run_fast_path(
         fast,
         Some(caller_cwd),
@@ -397,7 +401,11 @@ where
             || base_ctx.stderr_is_terminal(),
         )
     };
-    let _stderr_color_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    let _stderr_color_guard =
+        helpers::set_stderr_color_guard(presentation.resolve_stderr_color_with(
+            || base_ctx.stderr_is_terminal(),
+            || pqvcs_cli_runtime::VtEnableResult::Enabled,
+        ));
     let result = run_with_sinks(
         &cli,
         Some(caller_cwd),

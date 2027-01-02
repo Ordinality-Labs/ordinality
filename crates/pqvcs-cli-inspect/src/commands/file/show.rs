@@ -4,7 +4,6 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use super::super::integrate::load_change;
-use super::super::log::print;
 use super::super::promisor_hydrate::open_show_file;
 use super::super::wc_overlay::resolve_read_only_revision;
 use super::super::RunContext;
@@ -88,8 +87,9 @@ pub(super) fn run(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError>
         let truncated = total_size > u64::try_from(captured.len()).unwrap_or(u64::MAX);
         let rev_hex = hex::encode(resolved.rev_id.digest());
         let path_str = bytes_to_json_str(&joined_path);
-        let rendered = encode_show_json(&rev_hex, &path_str, total_size, &captured, truncated);
-        return print(&rendered, ctx);
+        return json::print_success_stream(ctx, "file show", |w| {
+            write_show_json(w, &rev_hex, &path_str, total_size, &captured, truncated);
+        });
     }
 
     let mut out = ctx.stdout_writer();
@@ -114,42 +114,48 @@ pub(super) fn run(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError>
     Ok(())
 }
 
-/// Encodes a bounded `file show` payload into an `ordinality.cli.v1` JSON envelope.
-pub(crate) fn encode_show_json(
+/// Writes a bounded `file show` JSON data object directly into `w` without
+/// materializing intermediate content or envelope `String` copies.
+pub(super) fn write_show_json<S: json::JsonSink>(
+    w: &mut json::JsonWriter<S>,
     rev_hex: &str,
     path_str: &str,
     total_size: u64,
     captured: &[u8],
     truncated: bool,
-) -> String {
-    let (encoding, content, returned_bytes, is_truncated) =
-        select_encoding_and_content(captured, truncated);
-    let capacity = 256usize
-        .saturating_add(path_str.len())
-        .saturating_add(content.len());
-    json::success_stream("file show", capacity, |w| {
-        w.object(|data| {
-            data.field_str("revision", rev_hex);
-            data.field_str("path", path_str);
-            data.field_u64("size", total_size);
-            data.field_u64("returned_bytes", returned_bytes);
-            data.field_bool("truncated", is_truncated);
-            data.field_str("encoding", encoding);
-            data.field_str("content", &content);
-        });
-    })
+) {
+    let (content, returned_bytes, is_truncated) = select_show_content(captured, truncated);
+    w.object(|data| {
+        data.field_str("revision", rev_hex);
+        data.field_str("path", path_str);
+        data.field_u64("size", total_size);
+        data.field_u64("returned_bytes", returned_bytes);
+        data.field_bool("truncated", is_truncated);
+        match content {
+            ShowContent::Utf8(text) => {
+                data.field_str("encoding", "utf8");
+                data.field_str("content", text);
+            }
+            ShowContent::Base64(bytes) => {
+                data.field_str("encoding", "base64");
+                data.field_str_with("content", |s| write_base64_chunks(bytes, s));
+            }
+        }
+    });
 }
 
-fn select_encoding_and_content(
-    captured: &[u8],
-    truncated: bool,
-) -> (&'static str, String, u64, bool) {
+enum ShowContent<'a> {
+    Utf8(&'a str),
+    Base64(&'a [u8]),
+}
+
+fn select_show_content(captured: &[u8], truncated: bool) -> (ShowContent<'_>, u64, bool) {
     let has_nul = captured.contains(&0);
     if !has_nul {
         match std::str::from_utf8(captured) {
             Ok(text) => {
                 let len = u64::try_from(captured.len()).unwrap_or(u64::MAX);
-                return ("utf8", text.to_owned(), len, truncated);
+                return (ShowContent::Utf8(text), len, truncated);
             }
             Err(err) if truncated && err.error_len().is_none() => {
                 let valid_len = err.valid_up_to();
@@ -157,22 +163,35 @@ fn select_encoding_and_content(
                     && let Ok(text) = std::str::from_utf8(valid_bytes)
                 {
                     let len = u64::try_from(valid_len).unwrap_or(u64::MAX);
-                    return ("utf8", text.to_owned(), len, true);
+                    return (ShowContent::Utf8(text), len, true);
                 }
             }
             Err(_) => {}
         }
     }
 
-    let encoded = encode_base64(captured);
     let len = u64::try_from(captured.len()).unwrap_or(u64::MAX);
-    ("base64", encoded, len, truncated)
+    (ShowContent::Base64(captured), len, truncated)
 }
 
-/// Encodes raw bytes as standard RFC 4648 base64 with `=` padding.
-pub(crate) fn encode_base64(input: &[u8]) -> String {
-    let out_len = input.len().div_ceil(3).saturating_mul(4);
-    let mut out = String::with_capacity(out_len);
+fn write_base64_chunks<S: json::JsonSink>(
+    input: &[u8],
+    out: &mut pqvcs_kernel::json::JsonString<'_, S>,
+) {
+    // 3072 input bytes (1024 triples) encode to 4096 base64 ASCII bytes.
+    let mut buf = [0u8; 4096];
+    for block in input.chunks(3072) {
+        let written = encode_base64_into(block, &mut buf);
+        if let Some(slice) = buf.get(..written)
+            && let Ok(text) = std::str::from_utf8(slice)
+        {
+            out.push_str(text);
+        }
+    }
+}
+
+fn encode_base64_into(input: &[u8], dst: &mut [u8]) -> usize {
+    let mut pos = 0usize;
     for chunk in input.chunks(3) {
         let b0 = u32::from(*chunk.first().unwrap_or(&0));
         let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
@@ -184,26 +203,35 @@ pub(crate) fn encode_base64(input: &[u8]) -> String {
         let i2 = ((triple >> 6) & 0x3f) as usize;
         let i3 = (triple & 0x3f) as usize;
 
-        if let Some(&c) = BASE64_ALPHABET.get(i0) {
-            out.push(char::from(c));
-        }
-        if let Some(&c) = BASE64_ALPHABET.get(i1) {
-            out.push(char::from(c));
-        }
-        if chunk.len() > 1 {
-            if let Some(&c) = BASE64_ALPHABET.get(i2) {
-                out.push(char::from(c));
-            }
+        let c0 = *BASE64_ALPHABET.get(i0).unwrap_or(&b'A');
+        let c1 = *BASE64_ALPHABET.get(i1).unwrap_or(&b'A');
+        let c2 = if chunk.len() > 1 {
+            *BASE64_ALPHABET.get(i2).unwrap_or(&b'A')
         } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            if let Some(&c) = BASE64_ALPHABET.get(i3) {
-                out.push(char::from(c));
-            }
+            b'='
+        };
+        let c3 = if chunk.len() > 2 {
+            *BASE64_ALPHABET.get(i3).unwrap_or(&b'A')
         } else {
-            out.push('=');
+            b'='
+        };
+
+        for ch in [c0, c1, c2, c3] {
+            if let Some(slot) = dst.get_mut(pos) {
+                *slot = ch;
+                pos = pos.saturating_add(1);
+            }
         }
     }
-    out
+    pos
+}
+
+/// Encodes raw bytes as standard RFC 4648 base64 with `=` padding.
+#[cfg(test)]
+pub(super) fn encode_base64(input: &[u8]) -> String {
+    let out_len = input.len().div_ceil(3).saturating_mul(4);
+    let mut buf = vec![0u8; out_len];
+    let written = encode_base64_into(input, &mut buf);
+    buf.truncate(written);
+    String::from_utf8(buf).unwrap_or_default()
 }

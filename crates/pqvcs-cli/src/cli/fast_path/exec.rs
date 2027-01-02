@@ -17,7 +17,6 @@ use crate::commands::who::{self, WhoArgs};
 use crate::commands::{OutputBuffer, RunContext};
 use crate::term::Presentation;
 use crate::CliError;
-use pqvcs_cli_core::helpers;
 use pqvcs_cli_inspect::commands::context::ContextArgs;
 
 pub(in crate::cli) fn run_fast_path(
@@ -284,7 +283,7 @@ pub(in crate::cli) fn execute_fast_path_binary(
             &startup.ui_prefs,
         )
     };
-    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    let _stderr_guard = presentation.install_stderr_color_guard();
     let result = run_fast_path(
         fast,
         None,

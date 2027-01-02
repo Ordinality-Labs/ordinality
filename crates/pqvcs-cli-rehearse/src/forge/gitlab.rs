@@ -37,6 +37,9 @@ pub(crate) struct GitLabAdapter;
 
 impl GitLabAdapter {
     fn native_auth(target: &ForgeTarget) -> Option<ForgeAuth> {
+        if !crate::forge::http::native_transport_available() {
+            return None;
+        }
         resolve_auth(ForgeKind::GitLab, gitlab_http::host_for(target))
     }
 

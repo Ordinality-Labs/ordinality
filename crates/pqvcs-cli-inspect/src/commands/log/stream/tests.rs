@@ -54,7 +54,7 @@ fn eager_json<S: ObjectStore>(listing: &mut Listing<'_, S>, query: &RevisionQuer
         }
     };
     listing
-        .finish_eager_selection(selected, view.as_ref(), query, &mut changes)
+        .finish_eager_selection_string(selected, view.as_ref(), query, &mut changes)
         .unwrap()
 }
 
