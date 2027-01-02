@@ -89,6 +89,7 @@ mod backend_rekor_batch_cache;
 mod backend_smoke;
 mod bundle_and_dsse;
 mod bundle_proofs;
+mod bundle_validation;
 mod cold_start_entropy;
 mod format_doc;
 mod prop_display;

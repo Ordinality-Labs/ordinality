@@ -709,29 +709,6 @@ fn pqbundle_header_validation_rejects_mismatched_media_type_kind_and_empty_times
             ),
             "must not be empty",
         ),
-        (
-            "missing-vm",
-            sig_text.replacen(r#","verification_material":{}"#, "", 1),
-            "verification_material",
-        ),
-        (
-            "unknown-root-key",
-            sig_text.replacen(
-                r#""verification_material":{}"#,
-                r#""verification_material":{},"extra_root":true"#,
-                1,
-            ),
-            "unknown bundle field",
-        ),
-        (
-            "unknown-vm-key",
-            sig_text.replacen(
-                r#""verification_material":{}"#,
-                r#""verification_material":{"extra_vm":true}"#,
-                1,
-            ),
-            "unknown verification_material field",
-        ),
     ] {
         let p = dir.join(format!("sig-{name}.pqbundle"));
         fs::write(&p, &text).unwrap();
@@ -773,29 +750,6 @@ fn pqbundle_header_validation_rejects_mismatched_media_type_kind_and_empty_times
             ),
             "must not be empty",
         ),
-        (
-            "missing-vm",
-            dsse_text.replacen(r#","verification_material":{}"#, "", 1),
-            "verification_material",
-        ),
-        (
-            "unknown-root-key",
-            dsse_text.replacen(
-                r#""verification_material":{}"#,
-                r#""verification_material":{},"extra_root":true"#,
-                1,
-            ),
-            "unknown bundle field",
-        ),
-        (
-            "unknown-vm-key",
-            dsse_text.replacen(
-                r#""verification_material":{}"#,
-                r#""verification_material":{"extra_vm":true}"#,
-                1,
-            ),
-            "unknown verification_material field",
-        ),
     ] {
         let p = dir.join(format!("dsse-{name}.pqbundle"));
         fs::write(&p, &text).unwrap();
@@ -810,70 +764,6 @@ fn pqbundle_header_validation_rejects_mismatched_media_type_kind_and_empty_times
         ]);
         assert!(!out.status.success(), "dsse case {name} must fail");
         assert!(String::from_utf8_lossy(&out.stderr).contains(needle));
-        assert!(!run_cli(&["inspect", p.to_str().unwrap()]).status.success());
     }
-
-    // Valid bundles with empty `{}` and `null` optional verification_material fields must still pass.
-    let sig_nulls = dir.join("sig-null-vm.pqbundle");
-    fs::write(
-        &sig_nulls,
-        sig_text.replacen(
-            r#""verification_material":{}"#,
-            r#""verification_material":{"oidc_attestation":null,"tlog_proof":null,"rfc3161_timestamp_b64":null,"revocation_manifest":null}"#,
-            1,
-        ),
-    )
-    .unwrap();
-    assert!(
-        run_cli(&[
-            "verify",
-            "--bundle",
-            sig_nulls.to_str().unwrap(),
-            "--key",
-            &key_id,
-            "--offline",
-            artifact.to_str().unwrap(),
-        ])
-        .status
-        .success(),
-        "signature bundle with null verification_material fields must verify"
-    );
-    assert!(
-        run_cli(&["inspect", sig_nulls.to_str().unwrap()])
-            .status
-            .success(),
-        "signature bundle with null verification_material fields must inspect"
-    );
-
-    let dsse_nulls = dir.join("dsse-null-vm.pqbundle");
-    fs::write(
-        &dsse_nulls,
-        dsse_text.replacen(
-            r#""verification_material":{}"#,
-            r#""verification_material":{"oidc_attestation":null,"tlog_proof":null,"rfc3161_timestamp_b64":null,"revocation_manifest":null}"#,
-            1,
-        ),
-    )
-    .unwrap();
-    assert!(
-        run_cli(&[
-            "verify-attestation",
-            "--bundle",
-            dsse_nulls.to_str().unwrap(),
-            "--key",
-            &key_id,
-            "--offline",
-            artifact.to_str().unwrap(),
-        ])
-        .status
-        .success(),
-        "DSSE bundle with null verification_material fields must verify"
-    );
-    assert!(
-        run_cli(&["inspect", dsse_nulls.to_str().unwrap()])
-            .status
-            .success(),
-        "DSSE bundle with null verification_material fields must inspect"
-    );
     let _ = fs::remove_dir_all(&dir);
 }
