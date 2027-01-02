@@ -8,6 +8,8 @@ import type * as vscode from "vscode";
 import {
   ConflictCodeLensProvider,
   findConflictBlocks,
+  findConflictBlocksFromLines,
+  parseConflictBlocksFromLines,
 } from "../src/conflictCodeLens";
 import type * as ExtensionModule from "../src/extension";
 import { createMockOrdScript, createVscodeHarness } from "./scmWorkflowsHarness";
@@ -384,6 +386,58 @@ test("findConflictBlocks fails closed on partial, unclosed, or mismatched marker
     ].join("\n")
   );
   assert.deepEqual(blocks, []);
+
+  const unclosed = parseConflictBlocksFromLines(["<<<<<<< ours", "a", "=======", "b"]);
+  assert.deepEqual(unclosed.blocks, []);
+  assert.match(unclosed.error ?? "", /Unclosed conflict block/);
+
+  const strayMulti = parseConflictBlocksFromLines(["+++++++ side 1", "orphan"]);
+  assert.deepEqual(strayMulti.blocks, []);
+  assert.match(strayMulti.error ?? "", /Stray conflict marker/);
+});
+
+test("findConflictBlocksFromLines records marker lines and per-section ranges for all four conflict formats", () => {
+  const undoBlocks = findConflictBlocksFromLines([
+    "const header = 1;", "<<<<<<< current", "const x = 'c1';", "const x2 = 'c2';",
+    "||||||| after agent run", "const x = 'after';", "=======", "const x = 'before';", ">>>>>>> before agent run",
+  ]);
+  assert.deepEqual(undoBlocks[0].markerLines, [1, 4, 6, 8]);
+  assert.deepEqual(undoBlocks[0].sections, [
+    { selector: "current", role: "current", startLine: 2, endLine: 3 },
+    { selector: "after", role: "base", startLine: 5, endLine: 5 },
+    { selector: "before", role: "incoming", startLine: 7, endLine: 7 },
+  ]);
+
+  const mergeBlocks = findConflictBlocksFromLines([
+    "<<<<<<< ours\r", "||||||| base\r", "base line\r", "=======\r", "t1\r", "t2\r", ">>>>>>> theirs\r",
+  ]);
+  assert.deepEqual(mergeBlocks[0].availableSides, ["ours", "base", "theirs"]);
+  assert.deepEqual(mergeBlocks[0].markerLines, [0, 1, 3, 6]);
+  assert.deepEqual(mergeBlocks[0].sections, [
+    { selector: "base", role: "base", startLine: 2, endLine: 2 },
+    { selector: "theirs", role: "incoming", startLine: 4, endLine: 5 },
+  ]);
+
+  const rebaseBlocks = findConflictBlocksFromLines([
+    "<<<<<<< ours (destination)", "dest", "=======", "rebased", ">>>>>>> theirs (rebased)",
+  ]);
+  assert.deepEqual(rebaseBlocks[0].markerLines, [0, 2, 4]);
+  assert.deepEqual(rebaseBlocks[0].sections, [
+    { selector: "ours", role: "current", startLine: 1, endLine: 1 },
+    { selector: "theirs", role: "incoming", startLine: 3, endLine: 3 },
+  ]);
+
+  const multiBlocks = findConflictBlocksFromLines([
+    "intro", "<<<<<<< conflict (3 sides)", "+++++++ side 1", "a1", "a2",
+    "------- base 1", "base", "+++++++ side 2", "b1", "+++++++ side 3", "c1", ">>>>>>> conflict ends",
+  ]);
+  assert.deepEqual(multiBlocks[0].markerLines, [1, 2, 5, 7, 9, 11]);
+  assert.deepEqual(multiBlocks[0].sections, [
+    { selector: "side-1", role: "multi", startLine: 3, endLine: 4 },
+    { selector: "base-1", role: "base", startLine: 6, endLine: 6 },
+    { selector: "side-2", role: "multi", startLine: 8, endLine: 8 },
+    { selector: "side-3", role: "multi", startLine: 10, endLine: 10 },
+  ]);
 });
 
 test("ConflictCodeLensProvider numbers multi-hunk blocks 1-based and omits Take Base when absent", () => {

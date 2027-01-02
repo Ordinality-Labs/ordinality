@@ -4,6 +4,22 @@ import type { ResolveConflictAction } from "./recoveryCommands";
 
 export type ConflictBlockKind = "undo-run" | "merge" | "rebase" | "multi";
 
+export type ConflictSectionRole = "current" | "base" | "incoming" | "multi";
+
+export type ConflictMarkerRole = "current" | "common" | "incoming";
+
+export interface ConflictSection {
+  readonly selector: string;
+  readonly role: ConflictSectionRole;
+  readonly startLine: number;
+  readonly endLine: number;
+}
+
+export interface ConflictMarker {
+  readonly line: number;
+  readonly role: ConflictMarkerRole;
+}
+
 export interface ConflictBlock {
   readonly hunkIndex: number;
   readonly kind: ConflictBlockKind;
@@ -11,6 +27,14 @@ export interface ConflictBlock {
   readonly endLine: number;
   readonly availableSides: readonly string[];
   readonly sidesCount?: number;
+  readonly markerLines: readonly number[];
+  readonly markers: readonly ConflictMarker[];
+  readonly sections: readonly ConflictSection[];
+}
+
+export interface ConflictParseResult {
+  readonly blocks: ConflictBlock[];
+  readonly error?: string;
 }
 
 interface Diff3MarkerSpec {
@@ -50,6 +74,13 @@ const STACKED_MULTI_SIDE_RE = /^\+{7} side ([1-9]\d*)$/;
 const STACKED_MULTI_BASE_RE = /^-{7} base ([1-9]\d*)$/;
 const STACKED_MULTI_END = ">>>>>>> conflict ends";
 
+interface MutableConflictSection {
+  readonly selector: string;
+  readonly role: ConflictSectionRole;
+  readonly startLine: number;
+  endLine: number;
+}
+
 type OpenCandidate =
   | {
       readonly kind: "diff3";
@@ -57,12 +88,24 @@ type OpenCandidate =
       readonly startLine: number;
       seenBase: boolean;
       seenOther: boolean;
+      readonly markerLines: number[];
+      readonly markers: ConflictMarker[];
+      readonly currentStart: number;
+      currentEnd?: number;
+      baseStart?: number;
+      baseEnd?: number;
+      otherStart?: number;
     }
   | {
       readonly kind: "multi";
       readonly startLine: number;
       readonly sidesCount: number;
       readonly availableSides: string[];
+      readonly markerLines: number[];
+      readonly markers: ConflictMarker[];
+      readonly sections: ConflictSection[];
+      activeSection?: MutableConflictSection;
+      sideMarkerOrdinal: number;
     };
 
 function matchOpeningLine(line: string, lineIndex: number): OpenCandidate | undefined {
@@ -74,6 +117,9 @@ function matchOpeningLine(line: string, lineIndex: number): OpenCandidate | unde
         startLine: lineIndex,
         seenBase: false,
         seenOther: false,
+        markerLines: [lineIndex],
+        markers: [{ line: lineIndex, role: "current" }],
+        currentStart: lineIndex + 1,
       };
     }
   }
@@ -84,13 +130,22 @@ function matchOpeningLine(line: string, lineIndex: number): OpenCandidate | unde
       startLine: lineIndex,
       sidesCount: Number.parseInt(multiMatch[1], 10),
       availableSides: [],
+      markerLines: [lineIndex],
+      markers: [{ line: lineIndex, role: "current" }],
+      sections: [],
+      sideMarkerOrdinal: 0,
     };
   }
   return undefined;
 }
 
 function isKnownClosingOrSeparatorOutsideBlock(line: string): boolean {
-  if (line === STACKED_MULTI_END || line === "=======") {
+  if (
+    line === STACKED_MULTI_END ||
+    line === "=======" ||
+    STACKED_MULTI_SIDE_RE.test(line) ||
+    STACKED_MULTI_BASE_RE.test(line)
+  ) {
     return true;
   }
   for (const spec of DIFF3_MARKER_SPECS) {
@@ -101,7 +156,9 @@ function isKnownClosingOrSeparatorOutsideBlock(line: string): boolean {
   return false;
 }
 
-export function findConflictBlocksFromLines(lines: readonly string[]): ConflictBlock[] {
+export function parseConflictBlocksFromLines(
+  lines: readonly string[]
+): ConflictParseResult {
   const blocks: ConflictBlock[] = [];
   let current: OpenCandidate | undefined;
 
@@ -113,7 +170,10 @@ export function findConflictBlocksFromLines(lines: readonly string[]): ConflictB
     if (maybeOpen) {
       if (current) {
         // Fail closed on nested or unclosed conflict markers.
-        return [];
+        return {
+          blocks: [],
+          error: `Nested or unclosed conflict marker at line ${i + 1}.`,
+        };
       }
       current = maybeOpen;
       continue;
@@ -121,7 +181,10 @@ export function findConflictBlocksFromLines(lines: readonly string[]): ConflictB
 
     if (!current) {
       if (isKnownClosingOrSeparatorOutsideBlock(line)) {
-        return [];
+        return {
+          blocks: [],
+          error: `Stray conflict marker outside block at line ${i + 1}.`,
+        };
       }
       continue;
     }
@@ -129,50 +192,124 @@ export function findConflictBlocksFromLines(lines: readonly string[]): ConflictB
     if (current.kind === "diff3") {
       if (line === current.spec.base) {
         if (current.seenBase || current.seenOther) {
-          return [];
+          return {
+            blocks: [],
+            error: `Unexpected base conflict marker at line ${i + 1}.`,
+          };
         }
         current.seenBase = true;
+        current.currentEnd = i - 1;
+        current.baseStart = i + 1;
+        current.markerLines.push(i);
+        current.markers.push({ line: i, role: "common" });
       } else if (line === current.spec.other) {
         if (current.seenOther) {
-          return [];
+          return {
+            blocks: [],
+            error: `Duplicate separator marker at line ${i + 1}.`,
+          };
         }
         current.seenOther = true;
+        if (current.seenBase) {
+          current.baseEnd = i - 1;
+        } else {
+          current.currentEnd = i - 1;
+        }
+        current.otherStart = i + 1;
+        current.markerLines.push(i);
+        current.markers.push({ line: i, role: "common" });
       } else if (line === current.spec.end) {
         if (!current.seenOther) {
-          return [];
+          return {
+            blocks: [],
+            error: `Closing conflict marker before '=======' at line ${i + 1}.`,
+          };
         }
-        const availableSides =
-          current.spec.kind === "undo-run"
-            ? current.seenBase
-              ? ["current", "after", "before"]
-              : ["current", "before"]
-            : current.seenBase
-              ? ["ours", "base", "theirs"]
-              : ["ours", "theirs"];
+        current.markerLines.push(i);
+        current.markers.push({ line: i, role: "incoming" });
+
+        const isUndo = current.spec.kind === "undo-run";
+        const oursSelector = isUndo ? "current" : "ours";
+        const baseSelector = isUndo ? "after" : "base";
+        const theirsSelector = isUndo ? "before" : "theirs";
+
+        const availableSides = current.seenBase
+          ? [oursSelector, baseSelector, theirsSelector]
+          : [oursSelector, theirsSelector];
+
+        const sections: ConflictSection[] = [];
+        if (
+          current.currentEnd !== undefined &&
+          current.currentStart <= current.currentEnd
+        ) {
+          sections.push({
+            selector: oursSelector,
+            role: "current",
+            startLine: current.currentStart,
+            endLine: current.currentEnd,
+          });
+        }
+        if (
+          current.seenBase &&
+          current.baseStart !== undefined &&
+          current.baseEnd !== undefined &&
+          current.baseStart <= current.baseEnd
+        ) {
+          sections.push({
+            selector: baseSelector,
+            role: "base",
+            startLine: current.baseStart,
+            endLine: current.baseEnd,
+          });
+        }
+        if (current.otherStart !== undefined && current.otherStart <= i - 1) {
+          sections.push({
+            selector: theirsSelector,
+            role: "incoming",
+            startLine: current.otherStart,
+            endLine: i - 1,
+          });
+        }
+
         blocks.push({
           hunkIndex: blocks.length + 1,
           kind: current.spec.kind,
           startLine: current.startLine,
           endLine: i,
           availableSides,
+          markerLines: current.markerLines,
+          markers: current.markers,
+          sections,
         });
         current = undefined;
-      } else if (
-        line === STACKED_MULTI_END ||
-        (() => {
-          const activeSpec = current.spec;
-          return DIFF3_MARKER_SPECS.some(
-            (spec) => spec !== activeSpec && line === spec.end
-          );
-        })()
-      ) {
-        // Mismatched closing marker: fail closed.
-        return [];
+      } else if (isKnownClosingOrSeparatorOutsideBlock(line)) {
+        // Mismatched closing or foreign marker inside diff3 block: fail closed.
+        return {
+          blocks: [],
+          error: `Mismatched conflict marker inside ${current.spec.kind} block at line ${i + 1}.`,
+        };
       }
     } else if (line === STACKED_MULTI_END) {
-      if (current.availableSides.length === 0) {
-        return [];
+      if (current.activeSection) {
+        current.activeSection.endLine = i - 1;
+        if (current.activeSection.startLine <= current.activeSection.endLine) {
+          current.sections.push({
+            selector: current.activeSection.selector,
+            role: current.activeSection.role,
+            startLine: current.activeSection.startLine,
+            endLine: current.activeSection.endLine,
+          });
+        }
+        current.activeSection = undefined;
       }
+      if (current.availableSides.length === 0) {
+        return {
+          blocks: [],
+          error: `Stacked multi-sided conflict starting at line ${current.startLine + 1} has no sides.`,
+        };
+      }
+      current.markerLines.push(i);
+      current.markers.push({ line: i, role: "incoming" });
       blocks.push({
         hunkIndex: blocks.length + 1,
         kind: "multi",
@@ -180,37 +317,92 @@ export function findConflictBlocksFromLines(lines: readonly string[]): ConflictB
         endLine: i,
         availableSides: current.availableSides,
         sidesCount: current.sidesCount,
+        markerLines: current.markerLines,
+        markers: current.markers,
+        sections: current.sections,
       });
       current = undefined;
     } else {
       const sideMatch = STACKED_MULTI_SIDE_RE.exec(line);
       if (sideMatch) {
+        if (current.activeSection) {
+          current.activeSection.endLine = i - 1;
+          if (current.activeSection.startLine <= current.activeSection.endLine) {
+            current.sections.push({
+              selector: current.activeSection.selector,
+              role: current.activeSection.role,
+              startLine: current.activeSection.startLine,
+              endLine: current.activeSection.endLine,
+            });
+          }
+        }
+        current.sideMarkerOrdinal += 1;
+        current.markerLines.push(i);
+        current.markers.push({
+          line: i,
+          role: current.sideMarkerOrdinal % 2 === 1 ? "current" : "incoming",
+        });
         const key = `side-${sideMatch[1]}`;
         if (!current.availableSides.includes(key)) {
           current.availableSides.push(key);
         }
+        current.activeSection = {
+          selector: key,
+          role: "multi",
+          startLine: i + 1,
+          endLine: i,
+        };
         continue;
       }
       const baseMatch = STACKED_MULTI_BASE_RE.exec(line);
       if (baseMatch) {
+        if (current.activeSection) {
+          current.activeSection.endLine = i - 1;
+          if (current.activeSection.startLine <= current.activeSection.endLine) {
+            current.sections.push({
+              selector: current.activeSection.selector,
+              role: current.activeSection.role,
+              startLine: current.activeSection.startLine,
+              endLine: current.activeSection.endLine,
+            });
+          }
+        }
+        current.markerLines.push(i);
+        current.markers.push({ line: i, role: "common" });
         const key = `base-${baseMatch[1]}`;
         if (!current.availableSides.includes(key)) {
           current.availableSides.push(key);
         }
+        current.activeSection = {
+          selector: key,
+          role: "base",
+          startLine: i + 1,
+          endLine: i,
+        };
         continue;
       }
-      if (DIFF3_MARKER_SPECS.some((spec) => line === spec.end)) {
-        return [];
+      if (isKnownClosingOrSeparatorOutsideBlock(line)) {
+        return {
+          blocks: [],
+          error: `Mismatched conflict marker inside multi-sided block at line ${i + 1}.`,
+        };
       }
     }
   }
 
   // Unclosed marker block at EOF: fail closed.
   if (current) {
-    return [];
+    return {
+      blocks: [],
+      error: `Unclosed conflict block starting at line ${current.startLine + 1}.`,
+    };
   }
 
-  return blocks;
+  return { blocks };
+}
+
+export function findConflictBlocksFromLines(lines: readonly string[]): ConflictBlock[] {
+  return parseConflictBlocksFromLines(lines).blocks;
 }
 
 export function findConflictBlocks(text: string): ConflictBlock[] {
@@ -220,7 +412,7 @@ export function findConflictBlocks(text: string): ConflictBlock[] {
   return findConflictBlocksFromLines(text.split(/\r?\n/));
 }
 
-function getDocumentLines(document: vscode.TextDocument): string[] {
+export function getDocumentLines(document: vscode.TextDocument): string[] {
   if (
     typeof document.lineCount === "number" &&
     typeof document.lineAt === "function"
