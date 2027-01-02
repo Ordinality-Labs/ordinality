@@ -84,9 +84,133 @@
     }
   }
 
+  function parseHashRoute(rawHash, rawSearch, allViews) {
+    var cleaned = String(rawHash || '').replace(/^#/, '');
+    var searchStr = rawSearch !== undefined ? String(rawSearch || '') : String((window.location && window.location.search) || '');
+    var cleanSearch = searchStr.replace(/^\?/, '');
+    if (!cleaned && !cleanSearch) return { view: null, repo: null, rev: null, cli: false, unknownView: null, search: '' };
+    var parts = cleaned ? cleaned.split('?') : ['', ''], rawView = parts[0] || null;
+    var unknownView = rawView && allViews.indexOf(rawView) === -1 ? rawView : null;
+    var hashParams = parts[1] ? new URLSearchParams(parts[1]) : null;
+    var searchParams = cleanSearch ? new URLSearchParams(cleanSearch) : null;
+    var repo = (hashParams && hashParams.has('repo') ? hashParams.get('repo') : null) || (searchParams ? searchParams.get('repo') : null);
+    var rev = (hashParams && hashParams.has('rev') ? hashParams.get('rev') : null) || (searchParams ? searchParams.get('rev') : null);
+    var rawCli = hashParams && hashParams.has('cli') ? hashParams.get('cli') : (searchParams ? searchParams.get('cli') : null);
+    var cli = rawCli === '1' || (rawCli !== null && rawCli.toLowerCase() === 'true');
+    return { view: unknownView ? 'working-copy' : rawView, repo: repo, rev: rev, cli: cli, unknownView: unknownView, search: parts[1] || '' };
+  }
+
+  function stripCliQueryFromUrl(hashUrl) {
+    var nextUrl = hashUrl;
+    if (window.location && window.location.search) {
+      var searchParams = new URLSearchParams(window.location.search);
+      if (searchParams.has('cli')) {
+        searchParams.delete('cli');
+        var qs = searchParams.toString();
+        nextUrl = window.location.pathname + (qs ? '?' + qs : '') + hashUrl;
+      }
+    }
+    return nextUrl;
+  }
+
+  function isEditableTarget(el) {
+    if (!el || el.nodeType !== 1) return false;
+    var tag = el.tagName ? el.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+    if (el.isContentEditable) return true;
+    return Boolean(el.closest && el.closest('[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'));
+  }
+
+  function bindCommandPalette(opts) {
+    var paletteAcController = null;
+    var paletteAcLoading = false;
+    function ensurePaletteAutocomplete() {
+      if (paletteAcController) return paletteAcController;
+      if (window.OrdCliDrawerAutocomplete && typeof window.OrdCliDrawerAutocomplete.create === 'function') {
+        paletteAcController = window.OrdCliDrawerAutocomplete.create({
+          containerId: 'command-palette-input-shell',
+          formId: 'command-palette-form',
+          inputId: 'command-palette-input',
+          popoverId: 'command-palette-autocomplete-popover',
+          placement: 'bottom',
+          overlayId: 'command-palette-autocomplete',
+          maxSuggestions: 5,
+          getState: opts.getState,
+          escapeHtml: opts.escapeHtml,
+          announceStatus: opts.announceStatus,
+          onExecute: opts.onExecute
+        });
+        paletteAcController.ensureAutocompleteElements();
+        return paletteAcController;
+      }
+      return null;
+    }
+    function loadPaletteAutocompleteIfNeeded(refreshAfterLoad) {
+      if (ensurePaletteAutocomplete() || paletteAcLoading || !window.OrdWorkbenchLoader || !opts.coreHelpers) return;
+      paletteAcLoading = true;
+      opts.coreHelpers.loadChunkWithRecovery(['command-router', 'cli-drawer'], {
+        styles: ['cli-drawer'],
+        errorKey: 'cli-drawer',
+        container: opts.coreHelpers.getCliChunkErrorContainer,
+        label: 'command palette autocomplete',
+        onLoaded: function () {
+          paletteAcLoading = false;
+          var ctrl = ensurePaletteAutocomplete();
+          var inputEl = document.getElementById('command-palette-input');
+          if (ctrl && refreshAfterLoad && inputEl && document.activeElement === inputEl) {
+            ctrl.updateAutocomplete(inputEl.value);
+          }
+        },
+        onRetry: function () { paletteAcLoading = false; loadPaletteAutocompleteIfNeeded(refreshAfterLoad); }
+      });
+    }
+    function focusCommandPalette() {
+      var paletteInput = document.getElementById('command-palette-input');
+      if (!paletteInput) return;
+      if (opts.mobileNavCtrl && typeof opts.mobileNavCtrl.isExpanded === 'function' && !opts.mobileNavCtrl.isExpanded() && window.innerWidth <= 960) {
+        opts.mobileNavCtrl.setExpanded(true);
+      }
+      paletteInput.focus();
+      if (typeof paletteInput.select === 'function') paletteInput.select();
+      loadPaletteAutocompleteIfNeeded(false);
+    }
+
+    ensurePaletteAutocomplete();
+    var paletteInputEl = document.getElementById('command-palette-input');
+    if (paletteInputEl) {
+      paletteInputEl.addEventListener('focus', function () { loadPaletteAutocompleteIfNeeded(false); });
+      paletteInputEl.addEventListener('input', function () {
+        if (!ensurePaletteAutocomplete()) loadPaletteAutocompleteIfNeeded(true);
+      });
+    }
+    document.addEventListener('keydown', function (e) {
+      if (e.defaultPrevented) return;
+      var key = String(e.key || '').toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && key === 'k') {
+        e.preventDefault();
+        focusCommandPalette();
+        return;
+      }
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key === '/' && !isEditableTarget(e.target || document.activeElement)) {
+        e.preventDefault();
+        focusCommandPalette();
+      }
+    });
+    return {
+      closeAutocomplete: function () {
+        if (paletteAcController) paletteAcController.closeAutocomplete();
+      }
+    };
+  }
+
   window.OrdMobileChrome = {
     formatShortRepoLabel: formatShortRepoLabel,
     syncMobileContextPill: syncMobileContextPill,
     initStickyMastheadObserver: initStickyMastheadObserver
+  };
+  window.OrdCommandPalette = {
+    parseHashRoute: parseHashRoute,
+    stripCliQueryFromUrl: stripCliQueryFromUrl,
+    bindCommandPalette: bindCommandPalette
   };
 })();

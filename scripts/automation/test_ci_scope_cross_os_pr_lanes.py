@@ -80,7 +80,7 @@ class CrossOsPrLaneGraphUnitTest(unittest.TestCase):
 
     def test_root_sets_match_check_ps1_and_check_yml(self) -> None:
         ps1_text = CHECK_PS1.read_text(encoding="utf-8")
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow_text = (CHECK_WORKFLOW.parent / "macos-checks.yml").read_text(encoding="utf-8")
 
         self.assertEqual(ci_scope_graph.WINDOWS_PR_CORE_ROOTS, frozenset(_extract_ps1_pr_core_packages(ps1_text)))
         self.assertEqual(
@@ -293,9 +293,7 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
                     self.assertIn(token, proc.stdout)
 
     def test_gate_scripts_accept_scoped_skips_and_fail_closed(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-
-        linux_gate = _extract_gate_script(workflow_text, "linux")
+        linux_gate = (ROOT / "scripts" / "ci-gate-linux.sh").read_text(encoding="utf-8")
         base_linux_env = {
             "EVENT_NAME": "pull_request",
             "FULL_CI": "false",
@@ -372,7 +370,7 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
                 )
                 self.assertEqual(res.returncode, expected_rc, res.stdout + res.stderr)
 
-        windows_gate = _extract_gate_script(workflow_text, "windows")
+        windows_gate = (ROOT / "scripts" / "ci-gate-windows.sh").read_text(encoding="utf-8")
         base_windows_env = {
             "EVENT_NAME": "pull_request",
             "FULL_CI": "false",
@@ -425,7 +423,7 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
                 )
                 self.assertEqual(res.returncode, expected_rc, res.stdout + res.stderr)
 
-        macos_gate = _extract_gate_script(workflow_text, "macos")
+        macos_gate = (ROOT / "scripts" / "ci-gate-macos.sh").read_text(encoding="utf-8")
         base_macos_env = {
             "EVENT_NAME": "pull_request",
             "FULL_CI": "false",
@@ -560,11 +558,10 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
         self.assertIn("pqvcs-cli", with_tui["windows_pr_core_packages"].split(","))
         self.assertIn("pqvcs-cli", with_tui["macos_pr_core_packages"].split(","))
 
-        # full-ci, push, and same-repo mergify merge-queue must fail closed to all + max shards.
+        # full-ci and push must fail closed to all + max shards.
         for label, extra in (
             ("full_ci", {"EVENT_NAME": "pull_request", "FULL_CI": "true"}),
             ("push", {"EVENT_NAME": "push"}),
-            ("mergify_mq", {"EVENT_NAME": "pull_request", "HEAD_REF": "mergify/merge-queue/main/pr-1", "HEAD_REPO": "org/repo", "GH_REPO": "org/repo"}),
         ):
             with self.subTest(fail_closed=label):
                 fc = self.run_gha_mode(
@@ -576,6 +573,27 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
                 self.assertEqual(fc["macos_pr_core_packages"], "all")
                 self.assertEqual(fc["macos_pr_core_shard_count"], "2")
                 self.assertEqual(fc["macos_pr_core_shard_matrix"], "[1,2]")
+
+        # Same-repo mergify merge-queue PRs stay graph-scoped rather than forcing all.
+        mq = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "pull_request",
+                "HEAD_REF": "mergify/merge-queue/main/pr-1",
+                "HEAD_REPO": "org/repo",
+                "GH_REPO": "org/repo",
+                "BASE_SHA": base_sha,
+                "HEAD_SHA": sign_sha,
+            },
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(mq["windows_pr_core_packages"], "pqvcs-sign")
+        self.assertEqual(mq["windows_pr_core_shard_count"], "1")
+        self.assertEqual(mq["windows_pr_core_shard_matrix"], "[1]")
+        self.assertEqual(mq["macos_pr_core_packages"], "pqvcs-sign")
+        self.assertEqual(mq["macos_pr_core_shard_count"], "1")
+        self.assertEqual(mq["macos_pr_core_shard_matrix"], "[1]")
 
     def test_partition_upload_manifest_and_ignore_macos_shard_overhead(self) -> None:
         from scripts import partition_nextest_archive as pna

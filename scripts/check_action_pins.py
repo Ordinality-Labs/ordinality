@@ -13,11 +13,17 @@ references pinned by `@sha256:<64-hex>` digest.
 
 from __future__ import annotations
 
+import argparse
 from dataclasses import dataclass
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+try:
+    from scripts.audit_root import add_root_arguments, resolve_audit_root
+except ModuleNotFoundError:
+    from audit_root import add_root_arguments, resolve_audit_root  # type: ignore[import-not-found,no-redef]
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DIRS = (
@@ -85,13 +91,14 @@ def iter_yaml_files(paths: list[Path]) -> list[Path]:
     return files
 
 
-def check_file(path: Path) -> tuple[int, list[str]]:
+def check_file(path: Path, root: Path | None = None) -> tuple[int, list[str]]:
     external_count = 0
     errors: list[str] = []
     block_indent: int | None = None
+    base_root = ROOT if root is None else root
 
     try:
-        rel = path.resolve().relative_to(ROOT)
+        rel = path.resolve().relative_to(base_root.resolve())
     except ValueError:
         rel = path
 
@@ -383,10 +390,11 @@ def dependabot_pattern_matches(pattern: str, rel_dir: str) -> bool:
     return _glob_to_regex(norm_pattern).match(norm_dir) is not None
 
 
-def _composite_action_dir(path: Path) -> str | None:
+def _composite_action_dir(path: Path, root: Path | None = None) -> str | None:
     """Return the repo-relative directory for a YAML file under `actions/` or `.github/actions/`."""
+    base_root = ROOT if root is None else root
     try:
-        rel = path.resolve().relative_to(ROOT.resolve())
+        rel = path.resolve().relative_to(base_root.resolve())
     except ValueError:
         return None
     parts = rel.parts
@@ -695,9 +703,44 @@ def validate_documented_action_pins(
     return len(pins), errors
 
 
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Verify GitHub Action SHA pins, Dependabot coverage, and documented action pins."
+    )
+    add_root_arguments(parser, default=None)
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        help="Optional YAML files or directories to scan (defaults to .github/workflows, .github/actions, and actions).",
+    )
+    return parser.parse_args(argv)
+
+
 def main(argv: list[str]) -> int:
-    check_dependabot = not argv
-    targets = [Path(arg) for arg in argv] if argv else list(DEFAULT_DIRS)
+    parsed = _parse_args(argv)
+    if parsed.root is not None:
+        try:
+            repo_root = resolve_audit_root(parsed.root, ROOT)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        default_dirs = [
+            repo_root / ".github" / "workflows",
+            repo_root / ".github" / "actions",
+            repo_root / "actions",
+        ]
+    else:
+        repo_root = ROOT
+        default_dirs = list(DEFAULT_DIRS)
+
+    check_dependabot = not parsed.paths
+    if parsed.paths:
+        targets = [
+            (repo_root / Path(arg)) if (parsed.root is not None and not Path(arg).is_absolute()) else Path(arg)
+            for arg in parsed.paths
+        ]
+    else:
+        targets = default_dirs
     files = iter_yaml_files(targets)
 
     total_external = 0
@@ -705,21 +748,21 @@ def main(argv: list[str]) -> int:
     action_dirs_with_external_uses: set[str] = set()
 
     for path in files:
-        count, errors = check_file(path)
+        count, errors = check_file(path, root=repo_root)
         total_external += count
         all_errors.extend(errors)
         if check_dependabot and count > 0:
-            action_dir = _composite_action_dir(path)
+            action_dir = _composite_action_dir(path, root=repo_root)
             if action_dir is not None:
                 action_dirs_with_external_uses.add(action_dir)
 
     doc_pin_count = 0
     if check_dependabot:
-        dependabot_path = ROOT / ".github" / "dependabot.yml"
+        dependabot_path = repo_root / ".github" / "dependabot.yml"
         all_errors.extend(
             check_dependabot_coverage(action_dirs_with_external_uses, dependabot_path)
         )
-        doc_pin_count, doc_pin_errors = validate_documented_action_pins(ROOT)
+        doc_pin_count, doc_pin_errors = validate_documented_action_pins(repo_root)
         all_errors.extend(doc_pin_errors)
 
     if all_errors:

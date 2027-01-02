@@ -296,17 +296,26 @@ $ ord agent checkpoint show before-refactor --stat
 $ ord agent checkpoint diff before-refactor --stat
 $ ord agent checkpoint diff before-refactor after-refactor -- src/
 $ ord agent rollback before-refactor --dry-run
-$ ord agent rollback before-refactor
-$ ord agent rollback --to-start
+$ ord agent rollback before-refactor -y
+$ ord agent rollback --to-start -y
 ```
+
+Because `ord agent rollback` mutates the working copy, it prints a tree preview
+and prompts `[y/N/d/s]` (`y`/`yes` to apply, `N` to cancel, `d`/`diff` for a
+unified patch, `s`/`stat` for a diffstat; `--stat` and `-p`/`--patch` also print
+those upfront) on interactive human terminals. Inside non-interactive shells,
+active agent runs, or `--json` mode, omitting `-y`/`--yes` fails closed with
+`NeedsYes` (`confirmation_required`), so automated sessions must pass `-y` or
+`--yes`.
 
 Supervisors can also inspect checkpoints read-only via `ord agent show <run>`,
 `ord agent checkpoint list --run <run>`, `ord agent checkpoint show <name>
 --run <run> --stat --patch`, or `ord agent checkpoint diff <from> [<to>] --run
-<run> [--stat] [-- <path>...]`, and restore a checkpoint with `ord agent
-rollback <name> --run <run>`. Inside an active agent run, `ord undo` and
-`ord undo --op` stop at the run's `run start` boundary so pre-run human
-operations cannot be undone by an agent.
+<run> [--stat] [-- <path>...]`, and restore a checkpoint interactively with
+`ord agent rollback <name> --run <run>` (or pass `-y`/`--yes` in scripts and
+`--json` mode). Inside an active agent run, `ord undo` and `ord undo --op` stop
+at the run's `run start` boundary so pre-run human operations cannot be undone
+by an agent.
 
 To clear inherited deny rules for a single exceptional run while keeping an
 explicit CLI deny rule, combine `--profile`, `--no-default-deny`, and
