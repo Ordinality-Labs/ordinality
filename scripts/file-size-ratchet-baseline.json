@@ -345,7 +345,6 @@
     "crates/pqvcs-cli-git/tests/unit/git_index/dirc_codec.rs": 801,
     "crates/pqvcs-cli-git/tests/unit/git_index/part_1.rs": 886,
     "crates/pqvcs-cli-git/tests/unit/git_index_refresh.rs": 987,
-    "crates/pqvcs-cli-git/tests/unit/git_index_refresh_hints.rs": 909,
     "crates/pqvcs-cli-git/tests/unit/git_mapping.rs": 840,
     "crates/pqvcs-cli-git/tests/unit/git_objects.rs": 956,
     "crates/pqvcs-cli-git/tests/unit/git_objects_pack.rs": 998,
