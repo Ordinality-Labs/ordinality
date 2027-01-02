@@ -67,6 +67,8 @@ pub mod wc;
 #[cfg(windows)]
 pub mod windows_file_info;
 #[cfg(windows)]
+pub mod windows_find_entry;
+#[cfg(windows)]
 mod windows_owner;
 pub mod workspace_registry;
 
