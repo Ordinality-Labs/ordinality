@@ -30,17 +30,18 @@ pub(crate) use self::agent_stashes::{complete_checkpoints_in_dir, complete_runs_
 use self::fix_tools::complete_fix_tools;
 #[cfg(test)]
 pub(super) use self::fix_tools::complete_fix_tools_in_dir;
-#[cfg(test)]
-pub(super) use self::in_process::rewrite_leading_command_alias;
 pub(super) use self::in_process::try_handle_env_completion_in_process;
+#[cfg(test)]
+pub(super) use self::in_process::{
+    append_root_command_alias_candidates, rewrite_leading_command_alias,
+};
 use self::in_process::{completion_cwd, run_process_env_completion};
 use self::revsets::append_revset_candidates;
 #[cfg(test)]
 pub(super) use self::revsets::REVSET_FUNCTION_COMPLETIONS;
 #[cfg(test)]
 pub(super) use self::scope::{
-    build_completion_command, build_shallow_completion_command,
-    build_shallow_completion_command_with_aliases, classify_completion_scope,
+    build_completion_command, build_shallow_completion_command, classify_completion_scope,
     classify_completion_scope_words, CompletionScope,
 };
 pub(crate) use self::static_values::{complete_config_keys, complete_op_types};

@@ -8,7 +8,7 @@ use pqvcs_cli_test_support::lib_fixture::EnvGuard;
 use pqvcs_cli_test_support::TestDir as TempDir;
 
 use super::complete::{
-    build_shallow_completion_command_with_aliases, classify_completion_scope_words,
+    append_root_command_alias_candidates, classify_completion_scope_words,
     complete_revisions_in_dir, rewrite_leading_command_alias, CompletionScope,
     REVSET_FUNCTION_COMPLETIONS,
 };
@@ -147,14 +147,19 @@ fn root_completion_lists_global_and_local_command_aliases_with_local_override() 
         "user aliases must not appear under `ord help`: {help_cands:?}"
     );
 
-    // Built-in command names injected into alias map are excluded from shallow root stubs.
+    // Built-in command names injected into alias map are excluded from root alias candidates.
     let mut raw_aliases = BTreeMap::new();
     raw_aliases.insert("log".to_owned(), "status".to_owned());
     raw_aliases.insert("help".to_owned(), "status".to_owned());
     raw_aliases.insert("ll".to_owned(), "log -n 10".to_owned());
-    let shallow = build_shallow_completion_command_with_aliases(false, &raw_aliases);
-    assert_eq!(shallow.get_subcommands().count(), TopCommand::ALL.len() + 2);
-    assert!(shallow.find_subcommand("ll").is_some());
+    let mut alias_cands = Vec::new();
+    append_root_command_alias_candidates("", &raw_aliases, &mut alias_cands);
+    assert_eq!(alias_cands.len(), 1);
+    assert_eq!(alias_cands[0].get_value(), "ll");
+    assert_eq!(
+        alias_cands[0].get_help().map(ToString::to_string),
+        Some("alias: log -n 10".to_owned())
+    );
 }
 
 #[test]

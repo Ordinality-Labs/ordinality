@@ -7,11 +7,13 @@ use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use clap_complete::engine::CompletionCandidate;
 use clap_complete::env::Shells;
-use pqvcs_cli_core::prefs::{expand_command_alias, LayeredPreferences};
+use pqvcs_cli_core::prefs::{expand_command_alias, is_builtin_command, LayeredPreferences};
 use pqvcs_cli_core::repo::{LockProbeStatus, Repo};
 
-use super::scope::{build_completion_command_with_aliases, classify_completion_scope_words};
+use super::super::dispatch::{scan_leading_global_flags, LeadingScan, TopCommand};
+use super::scope::{build_completion_command, classify_completion_scope_words, CompletionScope};
 
 thread_local! {
     static COMPLETION_CWD: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
@@ -220,6 +222,54 @@ pub(in crate::cli) fn rewrite_leading_command_alias(
     *cursor_index = cursor_index.saturating_add(shift);
 }
 
+/// Returns the current UTF-8 prefix when `scope` is [`CompletionScope::ShallowRoot`]
+/// and the cursor sits at the root subcommand position (not completing a flag,
+/// flag value, `--` escape, or anything after an existing command token).
+fn root_alias_prefix(
+    scope: CompletionScope,
+    words: &[OsString],
+    cursor_index: usize,
+) -> Option<String> {
+    if scope != CompletionScope::ShallowRoot {
+        return None;
+    }
+    let prefix_end = cursor_index.min(words.len());
+    let prefix = words.get(..prefix_end)?;
+    if !matches!(scan_leading_global_flags(prefix, 1), LeadingScan::EndOfArgs) {
+        return None;
+    }
+    let current = match words.get(cursor_index) {
+        Some(raw) => raw.to_str()?,
+        None => "",
+    };
+    if current.starts_with('-') {
+        return None;
+    }
+    Some(current.to_owned())
+}
+
+/// Appends prefix-matched effective user command aliases as completion
+/// candidates (excluding built-in commands and `help`) with escaped
+/// `alias: <target>` help text.
+pub(in crate::cli) fn append_root_command_alias_candidates(
+    prefix: &str,
+    command_aliases: &BTreeMap<String, String>,
+    completions: &mut Vec<CompletionCandidate>,
+) {
+    for (name, target) in command_aliases {
+        if is_builtin_command(name) || TopCommand::from_name(name).is_some() || name == "help" {
+            continue;
+        }
+        if !name.starts_with(prefix) {
+            continue;
+        }
+        let escaped = crate::display::escape(target.as_bytes());
+        completions.push(
+            CompletionCandidate::new(name.as_str()).help(Some(format!("alias: {escaped}").into())),
+        );
+    }
+}
+
 fn run_env_completion<W: Write>(
     shell_env: &OsStr,
     complete_index: Option<&OsStr>,
@@ -296,15 +346,19 @@ fn run_env_completion<W: Write>(
     .or_else(|| cwd.map(Path::to_path_buf));
 
     let scope = classify_completion_scope_words(&args, index);
+    let alias_prefix = root_alias_prefix(scope, &args, index);
     let _cwd_guard = CompletionCwdGuard::enter(effective_cwd.as_deref());
-    let mut cmd = build_completion_command_with_aliases(scope, &command_aliases);
+    let mut cmd = build_completion_command(scope);
     cmd.build();
 
-    let Ok(completions) =
+    let Ok(mut completions) =
         clap_complete::engine::complete(&mut cmd, args, index, effective_cwd.as_deref())
     else {
         return true;
     };
+    if let Some(prefix) = alias_prefix.as_deref() {
+        append_root_command_alias_candidates(prefix, &command_aliases, &mut completions);
+    }
     match shell_name {
         "bash" | "elvish" => {
             for (i, candidate) in completions.iter().enumerate() {
