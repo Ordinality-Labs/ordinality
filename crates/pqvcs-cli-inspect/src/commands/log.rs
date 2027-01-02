@@ -635,14 +635,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         )?;
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         if query.format != LogFormat::Text {
-            let files_by_rev = collect_html_export_files(
-                query.format,
-                self.repo,
-                ordered,
-                changes,
-                &mut tree_cache,
-                query.stat,
-            )?;
+            let files_by_rev =
+                collect_html_export_files(query, self.repo, ordered, changes, &mut tree_cache)?;
             let input = ExportInput {
                 format: query.format,
                 mode: super::log_export::ExportMode::Log,
