@@ -753,7 +753,7 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
         self.assertEqual(len(configs), 1)
         config = configs[0]
         for event_name, expected_a, expected_b in (
-            ("push", "repro-refs/heads/main", "repro-refs/heads/main"),
+            ("push", "repro-5001", "repro-5002"),
             ("workflow_dispatch", "repro-5001", "repro-5002"),
         ):
             with self.subTest(event_name=event_name):
