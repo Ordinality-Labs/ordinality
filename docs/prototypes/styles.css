@@ -1122,13 +1122,13 @@ button.badge.badge-danger { border-color: var(--danger-border); }
 }
 
 .command-output-pre {
-  margin: 0;
+  margin: 0; padding: var(--space-1) 0 var(--space-3);
   color: var(--ink);
   white-space: pre-wrap;
-  line-height: 1.45;
+  line-height: 18px;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  max-height: 120px;
+  max-height: 148px;
   overflow-y: auto;
 }
 

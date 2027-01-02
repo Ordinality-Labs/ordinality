@@ -142,15 +142,21 @@
 }
 
 .btn-patch-cmd-primary {
-  background: var(--cobalt);
-  border-color: var(--cobalt);
-  color: var(--on-accent);
+  background: var(--cobalt-tint);
+  border-color: var(--accent-border);
+  color: var(--cobalt);
 }
 
 .btn-patch-cmd-primary:hover {
-  background: var(--cobalt-hover);
+  background: var(--accent-fixed);
+  border-color: var(--cobalt);
+  color: var(--cobalt-hover);
+}
+
+.btn-patch-cmd-primary:active {
+  background: var(--accent-fixed);
   border-color: var(--cobalt-hover);
-  color: var(--on-accent);
+  color: var(--cobalt-hover);
 }
 
 .hunk-absorb-target {

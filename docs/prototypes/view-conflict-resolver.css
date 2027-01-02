@@ -513,14 +513,18 @@ textarea.hunk-card-editor:focus-visible {
 .resolver-workbench.is-proof-collapsed .resolver-left { width: 176px; }
 .resolver-workbench.is-proof-collapsed .resolver-center { border-right: none; }
 
+.resolver-right .rail-header {
+  padding: var(--space-1-5) var(--space-2-5);
+}
+
 .proof-cmd-strip {
-  padding: var(--space-2-5) var(--space-3);
+  padding: var(--space-1-5) var(--space-2-5);
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--space-2);
+  gap: var(--space-1-5);
 }
 
 .proof-cmd-row {
@@ -543,19 +547,57 @@ textarea.hunk-card-editor:focus-visible {
   flex-shrink: 0;
 }
 
-.proof-rail-actions {
-  display: flex;
+.resolver-right .proof-cmd-row {
   align-items: center;
+  gap: var(--space-1);
+}
+
+.resolver-right .proof-cmd-row .code-chip {
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.resolver-right .proof-cmd-row.is-expanded {
   flex-wrap: wrap;
-  gap: var(--space-1-5);
+  align-items: flex-start;
+}
+
+.resolver-right .proof-cmd-row.is-expanded .code-chip {
+  flex: 1 0 100%;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+
+.resolver-right .proof-cmd-row .btn-sm {
+  flex-shrink: 0;
+  padding: var(--space-0-5) var(--space-1-5);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.proof-rail-actions {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-1);
   width: 100%;
 }
 
 .proof-rail-actions .btn-sm {
-  flex: 1 1 auto;
+  display: block;
+  min-width: 0;
   padding: var(--space-0-5) var(--space-1-5);
   font-size: var(--text-xs);
+  line-height: 20px;
+  text-align: center;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .proof-rail-status {
@@ -568,6 +610,16 @@ textarea.hunk-card-editor:focus-visible {
 
 .proof-rail-status.is-warn {
   color: var(--warn);
+}
+
+.resolver-right .receipt-list {
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2-5);
+}
+
+.resolver-right .receipt-row-split,
+.resolver-right .receipt-row-btn {
+  padding: var(--space-1-5) var(--space-2);
 }
 
 .kv-table {
@@ -600,18 +652,18 @@ textarea.hunk-card-editor:focus-visible {
 }
 
 .attestation-box {
-  padding: var(--space-3);
+  padding: var(--space-2) var(--space-2-5);
 }
 
 .attestation-card {
-  margin-top: var(--space-2);
-  padding: var(--space-2-5);
+  margin-top: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2);
   background: var(--surface-low);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  line-height: 18px;
+  line-height: 16px;
   color: var(--ink-muted);
 }
 
@@ -627,17 +679,17 @@ textarea.hunk-card-editor:focus-visible {
 }
 
 .resolver-right-footer {
-  padding: var(--space-3);
+  padding: var(--space-2) var(--space-2-5);
   border-top: 1px solid var(--border);
   background: var(--panel);
 }
 
 .save-feedback {
-  margin-top: var(--space-2);
+  margin-top: var(--space-1);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   color: var(--ink-muted);
-  min-height: 16px;
+  min-height: 14px;
 }
 
 /* Technique C31/C32/C33: Co-located responsive reflow for lazy chunk loading */
