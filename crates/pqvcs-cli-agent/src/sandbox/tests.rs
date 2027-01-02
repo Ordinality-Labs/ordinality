@@ -448,7 +448,7 @@ fn prepare_unix_socket_path_respects_sun_path_limit_with_fallback() {
 #[test]
 fn linux_allowlist_isolates_netns_blocks_direct_canary_and_allows_proxy_connect() {
     use std::ffi::{OsStr, OsString};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, UdpSocket};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::thread;
@@ -467,7 +467,7 @@ fn linux_allowlist_isolates_netns_blocks_direct_canary_and_allows_proxy_connect(
         return;
     };
 
-    // Canary listener on host loopback (NOT in allowlist).
+    // Canary TCP listener on host loopback (NOT in allowlist).
     let canary_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let canary_port = canary_listener.local_addr().unwrap().port();
     canary_listener.set_nonblocking(true).unwrap();
@@ -482,6 +482,30 @@ fn linux_allowlist_isolates_netns_blocks_direct_canary_and_allows_proxy_connect(
                     canary_hit_bg.store(true, Ordering::SeqCst);
                     break;
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    // Canary UDP listener on host loopback (NOT in allowlist).
+    let canary_udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let canary_udp_port = canary_udp.local_addr().unwrap().port();
+    canary_udp.set_nonblocking(true).unwrap();
+    let canary_udp_hit = Arc::new(AtomicBool::new(false));
+    let canary_udp_hit_bg = Arc::clone(&canary_udp_hit);
+    let canary_udp_stop_bg = Arc::clone(&canary_stop);
+    let canary_udp_thread = thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        while !canary_udp_stop_bg.load(Ordering::Relaxed) {
+            match canary_udp.recv_from(&mut buf) {
+                Ok((n, _)) if n > 0 => {
+                    canary_udp_hit_bg.store(true, Ordering::SeqCst);
+                    break;
+                }
+                Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(10));
                 }
@@ -543,6 +567,7 @@ fn linux_allowlist_isolates_netns_blocks_direct_canary_and_allows_proxy_connect(
 import os, socket, sys, urllib.parse
 
 canary_port = {canary_port}
+canary_udp_port = {canary_udp_port}
 allowed_port = {allowed_port}
 
 # 1. Direct TCP to host canary MUST fail inside isolated netns.
@@ -563,6 +588,21 @@ try:
     sys.exit(11)
 except OSError:
     pass
+
+# 2b. Direct UDP to host loopback canary and external DNS MUST NOT escape isolated netns.
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    u.sendto(b"ORD_UDP_BYPASS_CANARY", ("127.0.0.1", canary_udp_port))
+except OSError:
+    pass
+try:
+    u.sendto(b"ORD_DNS_PROBE", ("1.1.1.1", 53))
+    sys.stderr.write("ERROR: direct external UDP/DNS send succeeded!\n")
+    sys.exit(12)
+except OSError:
+    pass
+finally:
+    u.close()
 
 # 3. HTTP_PROXY must be set and reachable inside the isolated netns.
 proxy_url = os.environ.get("HTTP_PROXY", "")
@@ -609,15 +649,21 @@ assert marker == b"ORD_ALLOWED_OK", f"expected ORD_ALLOWED_OK, got {{marker!r}}"
     let status = sandboxed.wait().unwrap();
     drop(sandboxed);
 
+    thread::sleep(Duration::from_millis(50));
     canary_stop.store(true, Ordering::Relaxed);
     allowed_stop.store(true, Ordering::Relaxed);
     let _ = canary_thread.join();
+    let _ = canary_udp_thread.join();
     let _ = allowed_thread.join();
     let _ = std::fs::remove_dir_all(&base);
 
     assert!(
         !canary_hit.load(Ordering::SeqCst),
         "host canary listener must never receive a connection from allowlist sandbox"
+    );
+    assert!(
+        !canary_udp_hit.load(Ordering::SeqCst),
+        "host UDP canary listener must never receive a datagram from allowlist sandbox"
     );
     assert!(
         status.success(),
