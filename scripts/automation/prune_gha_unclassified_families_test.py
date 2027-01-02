@@ -16,11 +16,12 @@ class PruneGhaUnclassifiedFamiliesMixin:
             "playwright-venv",
             "ci-tools",
             "homebrew-bash",
+            "neovim",
         )
         for family in new_families:
             self.assertIn(family, mod.FAMILY_ORDER)
             self.assertNotIn(family, mod.AGE_ONLY_FAMILIES)
-        for pinned_family in ("rust-toolchain", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash"):
+        for pinned_family in ("rust-toolchain", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash", "neovim"):
             self.assertIn(pinned_family, mod.SUPERSEDED_ONLY_FAMILIES)
         for standard_family in ("node-cache",):
             self.assertNotIn(standard_family, mod.SUPERSEDED_ONLY_FAMILIES)
@@ -46,6 +47,8 @@ class PruneGhaUnclassifiedFamiliesMixin:
             ("ci-tools-Windows-X64-sccache-0.21.0-nextest-0.9.152-mold-3.0.0-deny-0.22.3", ("ci-tools", "ci-tools-Windows-X64")),
             ("ci-tools-macOS-ARM64-sccache-0.21.0-nextest-0.9.152-mold-3.0.0-deny-0.22.3", ("ci-tools", "ci-tools-macOS-ARM64")),
             ("homebrew-bash-macOS-ARM64-v1", ("homebrew-bash", "homebrew-bash-macOS-ARM64")),
+            ("neovim-Linux-X64-v0.10.4", ("neovim", "neovim-Linux-X64")),
+            ("neovim-Linux-X64-v0.10.4-95aaa8e89473", ("neovim", "neovim-Linux-X64")),
         ):
             self.assertEqual(mod.classify_cache_key(key), expected, key)
 
@@ -74,6 +77,8 @@ class PruneGhaUnclassifiedFamiliesMixin:
             "ci-tools-Linux-X64-",
             "homebrew-bash-macOS-ARM64",
             "homebrew-bash-macOS-ARM64-",
+            "neovim-Linux-X64",
+            "neovim-Linux-X64-",
         ):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
 
@@ -106,6 +111,8 @@ class PruneGhaUnclassifiedFamiliesMixin:
             self._cache_entry(10602, "refs/heads/main", "ci-tools-Linux-X64-sccache-0.21.0-nextest-0.9.152-mold-3.0.0-deny-0.22.3", "2026-11-10T01:00:00Z", "2026-11-10T01:00:00Z", 35 * mib),
             self._cache_entry(10701, "refs/heads/main", "homebrew-bash-macOS-ARM64-v1", "2026-11-01T01:00:00Z", "2026-11-01T01:00:00Z", 4 * mib),
             self._cache_entry(10702, "refs/heads/main", "homebrew-bash-macOS-ARM64-v2", "2026-11-10T01:00:00Z", "2026-11-10T01:00:00Z", 4 * mib),
+            self._cache_entry(10751, "refs/heads/main", "neovim-Linux-X64-v0.10.4", "2026-11-01T01:00:00Z", "2026-11-01T01:00:00Z", 11 * mib),
+            self._cache_entry(10752, "refs/heads/main", "neovim-Linux-X64-v0.10.4-95aaa8e89473", "2026-11-10T01:00:00Z", "2026-11-10T01:00:00Z", 11 * mib),
             # Excluded toolchain caches remain unclassified and untouched even when 60 days old with duplicates
             self._cache_entry(10801, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc1", "2026-11-01T01:00:00Z", "2026-11-01T01:00:00Z", 200 * mib),
             self._cache_entry(10802, "refs/heads/main", "ord-verify-provenance-toolchain-Linux-X64-tc1", "2026-11-01T01:00:00Z", "2026-11-01T01:00:00Z", 200 * mib),
@@ -120,11 +127,11 @@ class PruneGhaUnclassifiedFamiliesMixin:
         )
         self.assertEqual(
             {e["id"] for e in plan.kept},
-            {10202, 10204, 10302, 10304, 10402, 10502, 10602, 10702},
+            {10202, 10204, 10302, 10304, 10402, 10502, 10602, 10702, 10752},
         )
         self.assertEqual(
             {a.entry["id"] for a in plan.to_delete},
-            {10101, 10102, 10103, 10201, 10203, 10205, 10301, 10303, 10401, 10501, 10601, 10701},
+            {10101, 10102, 10103, 10201, 10203, 10205, 10301, 10303, 10401, 10501, 10601, 10701, 10751},
         )
         reasons = {a.entry["id"]: a.reason for a in plan.to_delete}
         for retired_id in (10101, 10102, 10103):
@@ -134,6 +141,7 @@ class PruneGhaUnclassifiedFamiliesMixin:
         self.assertIn("stale main cache in node-cache-Windows-X64-npm", reasons[10205])
         self.assertEqual(reasons[10301], "superseded in rust-toolchain-Linux-X64")
         self.assertEqual(reasons[10303], "superseded in rust-toolchain-Linux-X64-rust-analyzer")
+        self.assertEqual(reasons[10751], "superseded in neovim-Linux-X64")
         self.assertEqual(plan.unclassified_count, 2)
         self.assertEqual(plan.unclassified_bytes, 400 * mib)
 
@@ -149,6 +157,7 @@ class PruneGhaUnclassifiedFamiliesMixin:
             "family=playwright-venv: keeping 1 (",
             "family=ci-tools: keeping 1 (",
             "family=homebrew-bash: keeping 1 (",
+            "family=neovim: keeping 1 (",
             "unclassified on refs/heads/main: 2 (400.0 MiB)",
         ):
             self.assertIn(token, dry.stdout)

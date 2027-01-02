@@ -5928,7 +5928,7 @@ jobs:
         id: npm_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/AppData/Local/npm-cache
+          path: ${{ runner.temp }}/npm-cache
           key: node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-${{ hashFiles('editors/vscode/package-lock.json') }}
           restore-keys: |
             node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-
@@ -5946,6 +5946,8 @@ jobs:
       - name: Test and package VS Code extension
         working-directory: editors/vscode
         shell: pwsh
+        env:
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-cache
         run: |
           npm ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -5960,7 +5962,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
-          path: ~/AppData/Local/npm-cache
+          path: ${{ runner.temp }}/npm-cache
           key: ${{ steps.npm_cache.outputs.cache-primary-key }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
@@ -7453,7 +7455,7 @@ jobs:
 
   prune_target_caches:
     name: prune target caches
-    needs: [linux_appliance_container, linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, linux_verify_provenance_action, linux_ord_tui, linux_ord_mcp, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default_build, windows_ord_tui, macos_build, macos_clippy, macos_secondary, macos_ord_tui]
+    needs: [linux_appliance_container, linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, linux_verify_provenance_action, linux_ord_tui, linux_ord_mcp, linux_neovim_plugin, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default_build, windows_ord_tui, macos_build, macos_clippy, macos_secondary, macos_ord_tui]
     if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     concurrency:
       group: prune-target-caches-${{ github.ref }}

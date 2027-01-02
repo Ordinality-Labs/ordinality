@@ -444,6 +444,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
         self.assertIn("name: linux-ord-binary", neovim_body)
         self.assertIn("key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}", neovim_body)
         self.assertIn("uses: ./actions/restore-aws-lc-prefix", neovim_body)
+        self.assertIn("uses: ./actions/restore-zstd-prefix", neovim_body)
         self.assertIn("uses: ./actions/setup-ci-tools", neovim_body)
         self.assertIn("ORD_BUILD_COMMIT: ci-build", neovim_body)
 
@@ -489,6 +490,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
 
         prune_body = extract_job_body(text, "prune_target_caches")
         self.assertIn("linux_ord_tui", prune_body)
+        self.assertIn("linux_neovim_plugin", prune_body)
 
     def test_linux_gate_enforces_visual_tool_results_across_scenarios(self) -> None:
         text = CHECK_YML.read_text(encoding="utf-8")
@@ -694,6 +696,20 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                 else:
                     self.assertIn("id: windows_linker", body)
                     self.assertIn("steps.windows_linker.outputs.rustflags_hash", body)
+                if job_name == "windows_vscode_extension":
+                    self.assertNotIn("~/AppData/Local/npm-cache", body)
+                    self.assertRegex(
+                        body,
+                        r"- name: Restore npm cache\n(?:      (?:  |\s*$).*\n)*?          path: \$\{\{ runner\.temp \}\}/npm-cache\n",
+                    )
+                    self.assertRegex(
+                        body,
+                        r"- name: Test and package VS Code extension\n(?:      (?:  |\s*$).*\n)*?          NPM_CONFIG_CACHE: \$\{\{ runner\.temp \}\}/npm-cache\n",
+                    )
+                    self.assertRegex(
+                        body,
+                        r"- name: Save npm cache\n(?:      (?:  |\s*$).*\n)*?          path: \$\{\{ runner\.temp \}\}/npm-cache\n",
+                    )
                 self.assertNotIn("- name: Save target cache", body)
 
         windows_gate = extract_job_body(text, "windows")
