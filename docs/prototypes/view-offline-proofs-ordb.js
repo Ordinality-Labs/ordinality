@@ -24,7 +24,7 @@
           '<button type="button" class="btn btn-sm" id="ordb-create-toggle-btn" aria-expanded="false" aria-controls="ordb-create-panel">+ Create</button>' +
           '</div>' +
           '<form class="ordb-create-panel is-hidden" id="ordb-create-panel" aria-label="Create signed .ordb history bundle">' +
-          '<div class="ordb-create-title-row"><h3 class="section-label">CREATE .ORDB BUNDLE</h3><button type="button" class="link-btn" id="ordb-create-cancel-btn">Cancel</button></div>' +
+          '<div class="ordb-create-title-row"><h3 class="ordb-create-title">CREATE .ORDB BUNDLE</h3><button type="button" class="link-btn" id="ordb-create-cancel-btn">Cancel</button></div>' +
           '<div class="ordb-field"><label class="ordb-field-label" for="ordb-create-revset">Revset</label><input type="text" class="ordb-input" id="ordb-create-revset" value="main..feature" placeholder="main..feature"></div>' +
           '<div class="ordb-field"><label class="ordb-field-label" for="ordb-create-output">Output (--output)</label><input type="text" class="ordb-input" id="ordb-create-output" value="handoff-v2.5.ordb" placeholder="handoff-v2.5.ordb"></div>' +
           '<div class="ordb-checkbox-row"><label class="ordb-checkbox-label"><input type="checkbox" id="ordb-create-no-refs"><span>--no-refs</span></label><label class="ordb-checkbox-label"><input type="checkbox" id="ordb-create-no-tags"><span>--no-tags</span></label></div>' +
@@ -455,8 +455,123 @@
       if (footerVersion) footerVersion.textContent = selected.version || 'ordinality-bundle/v2';
     }
 
+    function registerBundleCommandAdapter() {
+      var readFlag = function (args, flag) {
+        for (var i = 0; i < args.length; i += 1) {
+          if (args[i] === flag && i + 1 < args.length) return args[i + 1];
+          if (args[i].indexOf(flag + '=') === 0) return args[i].slice(flag.length + 1);
+        }
+        return null;
+      };
+      var findBundle = function (args) {
+        var list = ev.getHistoryBundles();
+        for (var i = 0; i < args.length; i += 1) {
+          var tok = args[i];
+          if (tok === '--output' || tok === '--prefix' || tok === '--branch' || tok === '--revision') { i += 1; continue; }
+          if (tok.charAt(0) === '-') continue;
+          var match = list.find(function (b) { return b.bundleId === tok || b.filePath === tok; });
+          if (match) return match;
+        }
+        return ev.getSelectedOrdbBundle();
+      };
+      var adapterObj = {
+        label: 'Offline Proofs',
+        view: 'offline-proofs',
+        verbs: ['bundle'],
+        help: [
+          'ord bundle create main..feature --output handoff.ordb --json | ord bundle verify release-v2.4.ordb --trusted-only --json | ord bundle list-refs release-v2.4.ordb --json | ord bundle import release-v2.4.ordb --prefix incoming/ --json'
+        ],
+        suggestions: [
+          { cmd: 'ord bundle verify release-v2.4.ordb --trusted-only --json', label: 'Offline Proofs', view: 'offline-proofs' },
+          { cmd: 'ord bundle list-refs release-v2.4.ordb --json', label: 'Offline Proofs', view: 'offline-proofs' },
+          { cmd: 'ord bundle import release-v2.4.ordb --prefix incoming/ --json', label: 'Offline Proofs', view: 'offline-proofs' },
+          { cmd: 'ord bundle create main..feature --output handoff-v2.5.ordb --json', label: 'Offline Proofs', view: 'offline-proofs' }
+        ],
+        execute: function (parsed) {
+          var args = (parsed && parsed.args) || [];
+          var sub = args[0] ? String(args[0]).toLowerCase() : '';
+          var rest = args.slice(1);
+          var wantsJson = rest.indexOf('--json') !== -1;
+          if (!sub || sub === '--help' || sub === '-h') {
+            var isHelpFlag = sub === '--help' || sub === '-h';
+            return {
+              output: ['Usage:', 'ord', 'bundle', '<create|verify|list-refs|import>', '[OPTIONS]'].join(' '),
+              exitCode: isHelpFlag ? 0 : 2,
+              announcement: 'Bundle usage shown.',
+              isError: !isHelpFlag
+            };
+          }
+          if (sub === 'create') {
+            var revset = rest.find(function (t) { return t.charAt(0) !== '-'; }) || 'main..feature';
+            var outPath = readFlag(rest, '--output') || 'handoff-v2.5.ordb';
+            var createMsg = 'Created signed bundle ' + outPath + ' from revset ' + revset + ' (ordinality-bundle/v2).';
+            return { output: createMsg, exitCode: 0, announcement: createMsg, isError: false };
+          }
+          var bundle = findBundle(rest);
+          if (!bundle) {
+            var missingMsg = 'error: no .ordb bundle found.';
+            return { output: missingMsg, exitCode: 1, announcement: missingMsg, isError: true };
+          }
+          var baseOpts = ev.getOrdbOptions(bundle);
+          var opts = Object.assign({}, baseOpts);
+          if (rest.indexOf('--trusted-only') !== -1) opts.trustedOnly = true;
+          if (rest.indexOf('--local-trust-only') !== -1) opts.localTrustOnly = true;
+          if (rest.indexOf('--allow-untrusted') !== -1) opts.allowUntrusted = true;
+          if (rest.indexOf('--no-tags') !== -1) opts.noTags = true;
+          if (rest.indexOf('--force') !== -1) opts.force = true;
+          var prefixArg = readFlag(rest, '--prefix');
+          var branchArg = readFlag(rest, '--branch');
+          var revArg = readFlag(rest, '--revision');
+          if (prefixArg !== null) opts.prefix = prefixArg;
+          if (branchArg !== null) opts.branch = branchArg;
+          if (revArg !== null) opts.revision = revArg;
+          var evalRes = ev.evaluateOrdbBundle(bundle, opts);
+          if (sub === 'verify') {
+            var verifyText = evalRes.verifyOk
+              ? 'VERIFIED (exit 0) for ' + bundle.filePath + ' (' + bundle.revisions + ' revisions).'
+              : 'REFUSED (exit 1) for ' + bundle.filePath + ': ' + (evalRes.hasRevoked ? 'revoked signer (fail closed)' : 'untrusted signer under --trusted-only') + '.';
+            return {
+              output: wantsJson ? ev.buildOrdbVerifyJson(bundle, evalRes) : verifyText,
+              exitCode: evalRes.verifyExitCode,
+              announcement: verifyText,
+              isError: !evalRes.verifyOk
+            };
+          }
+          if (sub === 'list-refs') {
+            var listText = evalRes.hasRevoked
+              ? 'REFUSED (exit 1): revoked signer fails closed in bundle list-refs.'
+              : 'Listed ' + (bundle.branches || []).length + ' branch(es), ' + (bundle.tags || []).length + ' tag(s), ' + (bundle.tips || []).length + ' tip(s) for ' + bundle.filePath + '.';
+            return {
+              output: wantsJson ? ev.buildOrdbListRefsJson(bundle, evalRes) : listText,
+              exitCode: evalRes.hasRevoked ? 1 : 0,
+              announcement: listText,
+              isError: evalRes.hasRevoked
+            };
+          }
+          if (sub === 'import') {
+            var importText = evalRes.importOk
+              ? 'IMPORTED (exit 0) ' + bundle.filePath + ' -> ' + (evalRes.branchOverride || evalRes.mappedBranches.map(function (b) { return b.mappedRef; }).join(', ') || 'objects only') + '.'
+              : 'IMPORT REFUSED (exit 1) for ' + bundle.filePath + ': ' + evalRes.importError;
+            return { output: importText, exitCode: evalRes.importExitCode, announcement: importText, isError: !evalRes.importOk };
+          }
+          return {
+            output: ['Usage:', 'ord', 'bundle', '<create|verify|list-refs|import>', '[OPTIONS]'].join(' '),
+            exitCode: 2,
+            announcement: 'Bundle command exited 2.',
+            isError: true
+          };
+        }
+      };
+      if (window.OrdCommandRouter && typeof window.OrdCommandRouter.registerAdapter === 'function') {
+        window.OrdCommandRouter.registerAdapter('offline-proofs-bundle', adapterObj);
+      } else if (window.OrdWorkbenchCoreHelpers && typeof window.OrdWorkbenchCoreHelpers.registerCommandAdapter === 'function') {
+        window.OrdWorkbenchCoreHelpers.registerCommandAdapter('offline-proofs-bundle', adapterObj);
+      }
+    }
+
     function bindEvents() {
       ensureOrdbDom();
+      registerBundleCommandAdapter();
       if (window.OrdOfflineProofsOrdbEvents && typeof window.OrdOfflineProofsOrdbEvents.bind === 'function') {
         window.OrdOfflineProofsOrdbEvents.bind(ctx, {
           ev: ev,
