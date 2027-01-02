@@ -364,7 +364,17 @@ pub fn rewrite_tree_with_replacements(
     if replacements.is_empty() {
         return Ok(tree_id.clone());
     }
-    rewrite_tree_inner(store, tree_id, b"", replacements)
+    let mut ancestor_dirs: HashSet<&[u8]> = HashSet::new();
+    for key in replacements.keys() {
+        for (idx, &byte) in key.path.iter().enumerate() {
+            if byte == b'/'
+                && let Some(dir) = key.path.get(..idx)
+            {
+                ancestor_dirs.insert(dir);
+            }
+        }
+    }
+    rewrite_tree_inner(store, tree_id, b"", replacements, &ancestor_dirs)
 }
 
 fn rewrite_tree_inner(
@@ -372,6 +382,7 @@ fn rewrite_tree_inner(
     tree_id: &ObjectId,
     prefix: &[u8],
     replacements: &HashMap<PromisorKey, ObjectId>,
+    ancestor_dirs: &HashSet<&[u8]>,
 ) -> Result<ObjectId, CliError> {
     let raw = store.get(tree_id)?;
     let tree = Tree::decode(&raw).map_err(KernelError::from)?;
@@ -394,15 +405,25 @@ fn rewrite_tree_inner(
         };
         match entry.kind {
             EntryKind::Directory => {
-                let next_sub = rewrite_tree_inner(store, &entry.target, &path, replacements)?;
-                if next_sub != entry.target {
-                    changed = true;
+                if ancestor_dirs.contains(path.as_slice()) {
+                    let next_sub = rewrite_tree_inner(
+                        store,
+                        &entry.target,
+                        &path,
+                        replacements,
+                        ancestor_dirs,
+                    )?;
+                    if next_sub != entry.target {
+                        changed = true;
+                    }
+                    next_entries.push(TreeEntry {
+                        name: entry.name.clone(),
+                        kind: EntryKind::Directory,
+                        target: next_sub,
+                    });
+                } else {
+                    next_entries.push(entry.clone());
                 }
-                next_entries.push(TreeEntry {
-                    name: entry.name.clone(),
-                    kind: EntryKind::Directory,
-                    target: next_sub,
-                });
             }
             EntryKind::File | EntryKind::Executable | EntryKind::Symlink => {
                 let key = PromisorKey {
