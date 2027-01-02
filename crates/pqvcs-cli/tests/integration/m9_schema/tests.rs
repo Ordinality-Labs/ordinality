@@ -1,4 +1,11 @@
-use super::*;
+use std::fs;
+
+use super::parser::parse_json_strict;
+use super::patterns::{is_supported_pattern, matches_pattern};
+use super::{
+    assert_valid_against_schema, repo_root, validate_against_schema, validate_instance,
+    validate_metaschema,
+};
 
 #[test]
 fn m9_schema_rejects_duplicate_keys_and_mutated_invalid_artifacts() {
