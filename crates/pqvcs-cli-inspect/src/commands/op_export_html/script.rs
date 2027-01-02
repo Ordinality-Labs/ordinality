@@ -19,6 +19,7 @@ pub(super) const JS: &str = r#"
   var searchInput = $('search-input');
   var matchCountEl = $('match-count');
   var shortcutsToggle = $('shortcuts-toggle');
+  var copyLinkBtn = $('copy-link');
   var themeToggle = $('theme-toggle');
   var helpToggle = $('help-toggle');
   var helpClose = $('help-close');
@@ -36,6 +37,9 @@ pub(super) const JS: &str = r#"
   var hideUndone = false;
   var undoneOnly = false;
   var selectedIdx = ops.length > 0 ? 0 : -1;
+  var compareIdx = -1;
+  var comparePicking = false;
+  var isHydratingHash = false;
   var visibleIndices = [];
 
   var THEME_KEY = 'ord-op-theme';
@@ -133,24 +137,7 @@ pub(super) const JS: &str = r#"
   }
 
   function opSummaryText(op) {
-    if (op.created && op.created.length > 0) {
-      var first = op.created[0];
-      var s = first.change + ' ' + first.rev + (first.description ? ' — ' + first.description : '');
-      if (op.created.length > 1 || op.createdOverflow > 0) {
-        var total = op.created.length + (op.createdOverflow || 0);
-        s += ' (+' + (total - 1) + ' more)';
-      }
-      return s;
-    }
-    if (op.gitSync) return op.gitSync;
-    if (op.branchDeltas && op.branchDeltas.length > 0) {
-      var b = op.branchDeltas[0];
-      return b.kind + ' branch ' + b.name + (op.branchDeltas.length > 1 ? ' (+' + (op.branchDeltas.length - 1) + ' more)' : '');
-    }
-    if (op.secondInputLabel && op.secondInputPrefix) {
-      return op.secondInputLabel + ' ' + op.secondInputPrefix;
-    }
-    return op.signer;
+    return window.__ordOpRange ? window.__ordOpRange.opSummaryText(op) : op.signer;
   }
 
   function matchesFilters(op) {
@@ -208,6 +195,19 @@ pub(super) const JS: &str = r#"
       railSvg.appendChild(spine);
     }
 
+    var hasCompare = compareIdx !== -1 && compareIdx !== selectedIdx;
+    if (hasCompare && yByIdx[selectedIdx] !== undefined && yByIdx[compareIdx] !== undefined) {
+      var spanY1 = Math.min(yByIdx[selectedIdx], yByIdx[compareIdx]);
+      var spanY2 = Math.max(yByIdx[selectedIdx], yByIdx[compareIdx]);
+      var rangeSpan = document.createElementNS(ns, 'line');
+      rangeSpan.setAttribute('class', 'rail-range-span');
+      rangeSpan.setAttribute('x1', String(spineX));
+      rangeSpan.setAttribute('y1', String(spanY1));
+      rangeSpan.setAttribute('x2', String(spineX));
+      rangeSpan.setAttribute('y2', String(spanY2));
+      railSvg.appendChild(rangeSpan);
+    }
+
     var arcOffset = 0;
     visibleIndices.forEach(function (idx) {
       var op = ops[idx];
@@ -232,6 +232,7 @@ pub(super) const JS: &str = r#"
         ? 'rail-node-undone'
         : (op.actor === 'agent' ? 'rail-node-agent' : (op.actor === 'bridge' ? 'rail-node-bridge' : 'rail-node-human'));
       if (pt.idx === selectedIdx) cls += ' rail-node-selected';
+      if (hasCompare && pt.idx === compareIdx) cls += ' rail-node-compare';
       if (op.actor === 'agent') {
         var poly = document.createElementNS(ns, 'polygon');
         var x = spineX, y = pt.y, d = 7;
@@ -268,16 +269,24 @@ pub(super) const JS: &str = r#"
     }
     if (visibleIndices.length > 0 && visibleIndices.indexOf(selectedIdx) === -1) {
       selectedIdx = visibleIndices[0];
+      if (compareIdx === selectedIdx) {
+        compareIdx = -1;
+        comparePicking = false;
+      }
     }
 
     while (streamEl.firstChild) streamEl.removeChild(streamEl.firstChild);
     if (emptyFilterEl) emptyFilterEl.hidden = visibleIndices.length > 0;
 
+    var hasCompare = compareIdx !== -1 && compareIdx !== selectedIdx;
     visibleIndices.forEach(function (idx) {
       var op = ops[idx];
       var btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'op-row' + (idx === selectedIdx ? ' selected' : '') + (op.undone ? ' is-undone' : '');
+      btn.className = 'op-row'
+        + (idx === selectedIdx ? ' selected' : '')
+        + (hasCompare && idx === compareIdx ? ' compare' : '')
+        + (op.undone ? ' is-undone' : '');
       btn.setAttribute('role', 'listitem');
       btn.setAttribute('data-idx', String(idx));
       btn.setAttribute('aria-pressed', idx === selectedIdx ? 'true' : 'false');
@@ -355,38 +364,75 @@ pub(super) const JS: &str = r#"
       }
       btn.appendChild(meta);
 
-      btn.addEventListener('click', function () { selectOp(idx, false); });
+      btn.addEventListener('click', function (ev) { handleOpActivate(idx, ev.shiftKey); });
+      btn.addEventListener('keydown', function (ev) {
+        if ((ev.key === 'Enter' || ev.key === ' ') && ev.shiftKey) {
+          ev.preventDefault();
+          handleOpActivate(idx, true);
+        }
+      });
       streamEl.appendChild(btn);
     });
 
     renderCausalRail();
     renderDetails();
+    writeHashState();
   }
 
   function makeKv(label, valueText, copyVal) {
-    var box = document.createElement('div');
-    box.className = 'kv';
-    var lbl = document.createElement('div');
-    lbl.className = 'kv-label';
-    lbl.textContent = label;
-    box.appendChild(lbl);
-    var row = document.createElement('div');
-    row.className = 'kv-row';
-    var val = document.createElement('div');
-    val.className = 'kv-val';
-    val.textContent = valueText;
-    row.appendChild(val);
-    if (copyVal) {
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'copy-btn';
-      btn.textContent = 'Copy';
-      btn.setAttribute('aria-label', 'Copy ' + label);
-      btn.addEventListener('click', function () { copyText(copyVal, btn, label); });
-      row.appendChild(btn);
+    return window.__ordOpRange.makeKv(label, valueText, copyVal, copyText);
+  }
+
+  function setComparePicking(active) {
+    var next = !!active && ops.length > 1;
+    if (comparePicking === next) return;
+    comparePicking = next;
+    var pickBtn = $('compare-pick-btn');
+    var pickHint = $('compare-pick-hint');
+    if (pickBtn) {
+      pickBtn.setAttribute('aria-pressed', comparePicking ? 'true' : 'false');
+      pickBtn.textContent = comparePicking ? 'Cancel compare' : 'Compare with...';
     }
-    box.appendChild(row);
-    return box;
+    if (pickHint) pickHint.hidden = !comparePicking;
+    announceStatus(comparePicking ? 'Compare mode active: select another operation to compare.' : 'Compare mode cancelled.');
+  }
+
+  function clearCompare() {
+    if (compareIdx === -1) return;
+    compareIdx = -1;
+    comparePicking = false;
+    if (selectedIdx !== -1) {
+      selectOp(selectedIdx, false, false);
+    } else {
+      writeHashState();
+    }
+    announceStatus('Range comparison cleared.');
+  }
+
+  function swapCompare() {
+    if (compareIdx === -1 || selectedIdx === -1 || compareIdx === selectedIdx) return;
+    var prevSel = selectedIdx;
+    selectedIdx = compareIdx;
+    compareIdx = prevSel;
+    selectOp(selectedIdx, false, true);
+    announceStatus('Swapped range compare to ' + ops[selectedIdx].opPrefix + ' .. ' + ops[compareIdx].opPrefix + '.');
+  }
+
+  function handleOpActivate(idx, shiftKey) {
+    if ((shiftKey || comparePicking) && selectedIdx !== -1 && idx !== selectedIdx) {
+      var clearing = !comparePicking && compareIdx === idx;
+      comparePicking = false;
+      compareIdx = clearing ? -1 : idx;
+      selectOp(selectedIdx, false, true);
+      announceStatus(
+        clearing
+          ? 'Range comparison cleared.'
+          : 'Range compare set: ' + ops[selectedIdx].opPrefix + ' to ' + ops[idx].opPrefix + '.'
+      );
+    } else {
+      comparePicking = false;
+      selectOp(idx, false, false);
+    }
   }
 
   function renderDetails() {
@@ -400,6 +446,18 @@ pub(super) const JS: &str = r#"
 
     detailBody.className = '';
     var op = ops[selectedIdx];
+    var compareOp = (compareIdx !== -1 && compareIdx !== selectedIdx && compareIdx < ops.length) ? ops[compareIdx] : null;
+    if (compareOp && window.__ordOpRange) {
+      detailBody.appendChild(window.__ordOpRange.buildRangeBanner(op, compareOp, swapCompare, clearCompare));
+    }
+    if (ops.length > 1 && window.__ordOpRange) {
+      detailBody.appendChild(window.__ordOpRange.buildComparePickRow(comparePicking, function () {
+        setComparePicking(!comparePicking);
+      }));
+    }
+    if (compareOp && window.__ordOpRange) {
+      detailBody.appendChild(window.__ordOpRange.buildRangeSummary(ops, op, compareOp));
+    }
     var badges = document.createElement('div');
     badges.className = 'badges';
     var bType = document.createElement('span');
@@ -472,124 +530,35 @@ pub(super) const JS: &str = r#"
       detailBody.appendChild(makeKv('Git Sync', op.gitSync, null));
     }
 
-    if (op.created && op.created.length > 0) {
-      var cBox = document.createElement('div');
-      cBox.className = 'kv';
-      var cLbl = document.createElement('div');
-      cLbl.className = 'kv-label';
-      cLbl.textContent = 'Created Revisions (' + (op.created.length + (op.createdOverflow || 0)) + ')';
-      cBox.appendChild(cLbl);
-      var cList = document.createElement('ul');
-      cList.className = 'detail-list';
-      op.created.forEach(function (rev) {
-        var li = document.createElement('li');
-        li.className = 'detail-item';
-        var topLine = document.createElement('div');
-        topLine.className = 'detail-mono';
-        topLine.textContent = rev.change + ' ' + rev.rev;
-        li.appendChild(topLine);
-        if (rev.description) {
-          var desc = document.createElement('div');
-          desc.textContent = rev.description;
-          li.appendChild(desc);
-        }
-        cList.appendChild(li);
-      });
-      if (op.createdOverflow > 0) {
-        var more = document.createElement('li');
-        more.className = 'detail-item';
-        more.textContent = '... ' + op.createdOverflow + ' additional revisions omitted';
-        cList.appendChild(more);
-      }
-      cBox.appendChild(cList);
-      detailBody.appendChild(cBox);
+    if (op.created && op.created.length > 0 && window.__ordOpRange) {
+      detailBody.appendChild(window.__ordOpRange.buildCreatedBox(op));
     }
-
-    if (op.branchDeltas && op.branchDeltas.length > 0) {
-      var bBox = document.createElement('div');
-      bBox.className = 'kv';
-      var bLbl = document.createElement('div');
-      bLbl.className = 'kv-label';
-      bLbl.textContent = 'Branch Deltas (' + (op.branchDeltas.length + (op.branchDeltasOverflow || 0)) + ')';
-      bBox.appendChild(bLbl);
-      var bList = document.createElement('ul');
-      bList.className = 'detail-list';
-      op.branchDeltas.forEach(function (d) {
-        var li = document.createElement('li');
-        li.className = 'detail-item';
-        var hdr = document.createElement('div');
-        hdr.className = 'kv-row';
-        var nameEl = document.createElement('span');
-        nameEl.className = 'detail-mono';
-        nameEl.textContent = d.name;
-        var kindEl = document.createElement('span');
-        kindEl.className = 'badge badge-' + d.kind;
-        kindEl.textContent = d.kind;
-        hdr.appendChild(nameEl);
-        hdr.appendChild(kindEl);
-        li.appendChild(hdr);
-        var move = document.createElement('div');
-        move.className = 'detail-mono';
-        move.textContent = (d.before || '(none)') + ' -> ' + (d.after || '(none)');
-        li.appendChild(move);
-        bList.appendChild(li);
-      });
-      if (op.branchDeltasOverflow > 0) {
-        var bMore = document.createElement('li');
-        bMore.className = 'detail-item';
-        bMore.textContent = '... ' + op.branchDeltasOverflow + ' additional branch deltas omitted';
-        bList.appendChild(bMore);
-      }
-      bBox.appendChild(bList);
-      detailBody.appendChild(bBox);
+    if (op.branchDeltas && op.branchDeltas.length > 0 && window.__ordOpRange) {
+      detailBody.appendChild(window.__ordOpRange.buildBranchDeltasBox(op));
     }
-
-    var cliSec = document.createElement('div');
-    cliSec.className = 'cli-actions';
-    var cliTitle = document.createElement('h3');
-    cliTitle.className = 'cli-actions-title';
-    cliTitle.textContent = 'CLI Recovery Commands';
-    cliSec.appendChild(cliTitle);
-
-    var cmds = [
-      'ord op show ' + op.opPrefix,
-      'ord op diff --from ' + op.opPrefix + ' --to @',
-      'ord op restore ' + op.opPrefix + ' --dry-run'
-    ];
-    if (op.agentRunPrefix) {
-      cmds.push('ord undo --run ' + op.agentRunPrefix + ' --dry-run');
+    if (window.__ordOpRange) {
+      detailBody.appendChild(window.__ordOpRange.buildCliSection(op, compareOp, copyText));
     }
-    cmds.forEach(function (cmd) {
-      var row = document.createElement('div');
-      row.className = 'cli-action-row';
-      var code = document.createElement('code');
-      code.className = 'cli-cmd';
-      code.textContent = cmd;
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'cli-copy-btn';
-      btn.textContent = 'Copy';
-      btn.setAttribute('aria-label', 'Copy command: ' + cmd);
-      btn.addEventListener('click', function () { copyText(cmd, btn, cmd); });
-      row.appendChild(code);
-      row.appendChild(btn);
-      cliSec.appendChild(row);
-    });
-    detailBody.appendChild(cliSec);
 
     if (restoreHeadingFocus && detailHeading) {
       detailHeading.focus();
     }
   }
 
-  function selectOp(idx, focusRow) {
+  function selectOp(idx, focusRow, keepCompare) {
     selectedIdx = idx;
+    if (!keepCompare || compareIdx === idx) {
+      compareIdx = -1;
+      comparePicking = false;
+    }
+    var hasCompare = compareIdx !== -1 && compareIdx !== selectedIdx;
     var rows = streamEl.querySelectorAll('.op-row');
     var targetBtn = null;
     rows.forEach(function (row) {
       var rIdx = Number(row.getAttribute('data-idx'));
       var active = rIdx === idx;
       row.classList.toggle('selected', active);
+      row.classList.toggle('compare', hasCompare && rIdx === compareIdx);
       row.setAttribute('aria-pressed', active ? 'true' : 'false');
       if (active) targetBtn = row;
     });
@@ -599,6 +568,7 @@ pub(super) const JS: &str = r#"
     }
     renderCausalRail();
     renderDetails();
+    writeHashState();
   }
 
   function stepSelection(delta) {
@@ -701,6 +671,16 @@ pub(super) const JS: &str = r#"
         if (helpToggle) helpToggle.focus();
         return;
       }
+      if (comparePicking) {
+        ev.preventDefault();
+        setComparePicking(false);
+        return;
+      }
+      if (compareIdx !== -1) {
+        ev.preventDefault();
+        clearCompare();
+        return;
+      }
       if (searchInput && searchInput.value) {
         searchInput.value = '';
         renderStream();
@@ -731,7 +711,78 @@ pub(super) const JS: &str = r#"
     }
   });
 
+  function readHashState() {
+    if (!window.__ordOpHash) {
+      return { opIdx: -1, cmpIdx: -1, actor: 'all', type: 'all', run: 'all', undone: '', q: '' };
+    }
+    return window.__ordOpHash.readHashState(ops, {
+      actorPills: actorPills,
+      typeFilter: typeFilter,
+      runFilter: runFilter,
+      hideUndoneBtn: hideUndoneBtn,
+      undoneChip: undoneChip
+    });
+  }
+
+  function writeHashState() {
+    if (isHydratingHash || !window.__ordOpHash) return;
+    var sel = (selectedIdx >= 0 && selectedIdx < ops.length) ? ops[selectedIdx] : null;
+    var cmp = (compareIdx >= 0 && compareIdx < ops.length && compareIdx !== selectedIdx) ? ops[compareIdx] : null;
+    window.__ordOpHash.writeHashState({
+      selectedIdx: selectedIdx,
+      compareIdx: cmp ? compareIdx : -1,
+      op: sel ? sel.opPrefix : '',
+      cmp: cmp ? cmp.opPrefix : '',
+      actor: activeActor,
+      type: activeType,
+      run: activeRun,
+      undone: hideUndone ? 'hide' : (undoneOnly ? 'only' : ''),
+      q: searchInput ? searchInput.value.trim() : ''
+    });
+  }
+
+  function applyHashFilters(h) {
+    activeActor = h.actor;
+    actorPills.forEach(function (p) {
+      p.setAttribute('aria-pressed', p.getAttribute('data-actor') === activeActor ? 'true' : 'false');
+    });
+    activeType = h.type;
+    if (typeFilter) typeFilter.value = activeType;
+    activeRun = h.run;
+    if (runFilter) runFilter.value = activeRun;
+    hideUndone = h.undone === 'hide';
+    undoneOnly = h.undone === 'only';
+    if (hideUndoneBtn) hideUndoneBtn.setAttribute('aria-pressed', hideUndone ? 'true' : 'false');
+    if (undoneChip) undoneChip.setAttribute('aria-pressed', undoneOnly ? 'true' : 'false');
+    if (searchInput) searchInput.value = h.q;
+  }
+
+  function hydrateFromHash() {
+    isHydratingHash = true;
+    try {
+      var h = readHashState();
+      applyHashFilters(h);
+      selectedIdx = h.opIdx !== -1 ? h.opIdx : (ops.length > 0 ? 0 : -1);
+      compareIdx = h.cmpIdx;
+      comparePicking = false;
+      renderStream();
+      if (h.opIdx !== -1) {
+        var selRow = streamEl.querySelector('.op-row[data-idx="' + selectedIdx + '"]');
+        if (selRow && typeof selRow.scrollIntoView === 'function') selRow.scrollIntoView({ block: 'nearest' });
+      }
+    } finally {
+      isHydratingHash = false;
+    }
+  }
+
+  if (copyLinkBtn) {
+    copyLinkBtn.addEventListener('click', function () {
+      writeHashState();
+      copyText(window.location.href, copyLinkBtn, 'shareable link');
+    });
+  }
+  window.addEventListener('hashchange', function () { hydrateFromHash(); });
   window.addEventListener('resize', function () { renderCausalRail(); });
-  renderStream();
+  hydrateFromHash();
 })();
 "#;

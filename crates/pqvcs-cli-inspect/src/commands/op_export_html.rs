@@ -12,13 +12,17 @@ use pqvcs_kernel::hash::ObjectId;
 use super::log_export_html::{escape_html, escape_json_string};
 use super::op_export::{build_op_node_ids, build_op_run_clusters, ExportOp};
 
+mod hash_state;
 mod payload;
+mod range_summary;
 mod script;
 mod styles;
 #[cfg(test)]
 mod tests;
 
+use hash_state::JS_HASH;
 use payload::build_json_payload;
+use range_summary::JS_RANGE;
 use script::JS;
 use styles::CSS;
 
@@ -47,6 +51,8 @@ pub(crate) fn render_html(ops: &[ExportOp]) -> String {
 
     let mut out = String::with_capacity(
         CSS.len()
+            .saturating_add(JS_HASH.len())
+            .saturating_add(JS_RANGE.len())
             .saturating_add(JS.len())
             .saturating_add(ops.len().saturating_mul(384))
             .saturating_add(4096),
@@ -126,6 +132,7 @@ pub(crate) fn render_html(ops: &[ExportOp]) -> String {
         ops.len()
     );
     out.push_str("    <button id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\" aria-label=\"Keys: single-key shortcuts on\">Keys</button>\n");
+    out.push_str("    <button id=\"copy-link\" type=\"button\" title=\"Copy shareable link to current view\" aria-label=\"Copy link to current view\">Link</button>\n");
     out.push_str("    <button id=\"theme-toggle\" type=\"button\" title=\"Cycle theme (auto, light, dark)\" aria-label=\"Theme: Auto\">Theme</button>\n");
     out.push_str("    <button id=\"help-toggle\" type=\"button\" title=\"Keyboard shortcuts (?)\" aria-label=\"Keyboard shortcuts\" aria-expanded=\"false\" aria-controls=\"shortcut-guide\">?</button>\n");
     out.push_str("  </div>\n");
@@ -161,9 +168,10 @@ pub(crate) fn render_html(ops: &[ExportOp]) -> String {
     out.push_str("        <div><dt><kbd>j</kbd> / <kbd>ArrowDown</kbd></dt><dd>Select next operation</dd></div>\n");
     out.push_str("        <div><dt><kbd>k</kbd> / <kbd>ArrowUp</kbd></dt><dd>Select previous operation</dd></div>\n");
     out.push_str("        <div><dt><kbd>u</kbd></dt><dd>Toggle hide undone</dd></div>\n");
+    out.push_str("        <div><dt><kbd>Shift+Click</kbd> / <kbd>Shift+Enter</kbd></dt><dd>Compare operation range</dd></div>\n");
     out.push_str("        <div><dt><kbd>?</kbd></dt><dd>Toggle shortcut guide</dd></div>\n");
     out.push_str(
-        "        <div><dt><kbd>Escape</kbd></dt><dd>Close guide or clear search</dd></div>\n",
+        "        <div><dt><kbd>Escape</kbd></dt><dd>Close guide, exit compare, or clear search</dd></div>\n",
     );
     out.push_str("      </dl>\n");
     out.push_str("    </div>\n");
@@ -181,6 +189,8 @@ pub(crate) fn render_html(ops: &[ExportOp]) -> String {
     out.push_str(&json);
     out.push_str("</script>\n");
     out.push_str("<script>");
+    out.push_str(JS_HASH);
+    out.push_str(JS_RANGE);
     out.push_str(JS);
     out.push_str("</script>\n</body>\n</html>\n");
     out
