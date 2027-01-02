@@ -29,6 +29,7 @@ mod batch_pack;
 mod loose;
 mod loose_counter;
 mod pack_load;
+mod remove;
 mod sync_pool;
 mod temp;
 
@@ -531,42 +532,7 @@ impl FsStore {
     /// Callers must ensure that every reachable object in `ids` has already
     /// been durably published in a packfile before calling this method.
     pub fn remove_loose_objects(&self, ids: &[ObjectId]) -> Result<CleanupStats, KernelError> {
-        let mut stats = CleanupStats::default();
-        let mut matching_removed: u64 = 0;
-        let mut matching_bytes_removed: u64 = 0;
-        let mut touched_dirs = HashSet::new();
-        for id in ids {
-            let path = self.object_path(id);
-            let meta = match fs::symlink_metadata(&path) {
-                Ok(m) => m,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
-            };
-            if !meta.is_file() {
-                continue;
-            }
-            let len = meta.len();
-            fs::remove_file(&path)?;
-            stats.files_removed = stats.files_removed.saturating_add(1);
-            stats.bytes_removed = stats.bytes_removed.saturating_add(len);
-            if id.alg() == self.alg {
-                matching_removed = matching_removed.saturating_add(1);
-                matching_bytes_removed = matching_bytes_removed.saturating_add(len);
-            }
-            if let Some(parent) = path.parent() {
-                touched_dirs.insert(parent.to_path_buf());
-            }
-        }
-        for dir in touched_dirs {
-            let _ = fs::remove_dir(&dir);
-        }
-        loose_counter::record_loose_objects_removed(
-            &self.root,
-            self.alg,
-            matching_removed,
-            matching_bytes_removed,
-        );
-        Ok(stats)
+        remove::remove_loose_objects(self, ids)
     }
 
     /// Removes the given regular files (such as stale `.tmp-*` staging files or

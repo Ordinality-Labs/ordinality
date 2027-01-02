@@ -7,6 +7,7 @@ try:
     from scripts.automation.harness_helpers import (
         extract_indented_block,
         extract_workflow_job_body,
+        read_check_workflow_suite_text,
         strip_yaml_scalar,
     )
     from scripts.automation.workflow_cache_keys_support import (
@@ -30,7 +31,7 @@ try:
     )
     from scripts.automation.workflow_linker_hash_support import assert_target_cache_encodes_linker_rustflags_hash
 except ModuleNotFoundError:
-    from harness_helpers import extract_indented_block, extract_workflow_job_body, strip_yaml_scalar
+    from harness_helpers import extract_indented_block, extract_workflow_job_body, read_check_workflow_suite_text, strip_yaml_scalar
     from workflow_cache_keys_support import (
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
@@ -350,18 +351,17 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 23, ".github/workflows/linux-neovim-plugin.yml": 1,
-            ".github/workflows/codeql.yml": 1,
-            ".github/workflows/preview-release.yml": 4,
-            ".github/workflows/release.yml": 2,
-            ".github/workflows/nightly.yml": 2,
-            ".github/workflows/bencher.yml": 1,
-            ".github/workflows/spannercg-scip-index.yml": 1,
+            ".github/workflows/check.yml": 6, ".github/workflows/linux-action-tests.yml": 3,
+            ".github/workflows/linux-neovim-plugin.yml": 1, ".github/workflows/linux-satellites.yml": 5,
+            ".github/workflows/windows-checks.yml": 3, ".github/workflows/macos-checks.yml": 6,
+            ".github/workflows/codeql.yml": 1, ".github/workflows/preview-release.yml": 4,
+            ".github/workflows/release.yml": 2, ".github/workflows/nightly.yml": 2,
+            ".github/workflows/bencher.yml": 1, ".github/workflows/spannercg-scip-index.yml": 1,
             "actions/compare-repro-records/action.yml": 1,
         },
     )
 
-    check_text = texts_by_rel[".github/workflows/check.yml"]
+    check_text = read_check_workflow_suite_text(ROOT)
     save_producers = {"linux_static", "macos_build"}
     readonly_consumers = {
         "linux_appliance_container",
@@ -465,8 +465,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertEqual(all_violations, [], "\n".join(all_violations))
 
     def test_windows_check_jobs_use_packed_cargo_registry_actions_cache(self) -> None:
-        check_path = ROOT / ".github" / "workflows" / "check.yml"
-        text = check_path.read_text(encoding="utf-8")
+        text = read_check_workflow_suite_text(ROOT)
 
         for job_name in (
             "windows_build", "windows_static", "windows_e5", "windows_pr_core_build",
@@ -553,8 +552,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
     def test_secondary_and_windows_jobs_cache_nextest_precompute_list_and_gate_build_cache_save(
         self,
     ) -> None:
-        check_path = ROOT / ".github" / "workflows" / "check.yml"
-        workflow_text = check_path.read_text(encoding="utf-8")
+        workflow_text = read_check_workflow_suite_text(ROOT)
 
         assert_secondary_jobs_restore_cargo_nextest_cache(self)
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only(self)
@@ -763,7 +761,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
 
     def test_action_smoke_jobs_configure_caches_mold_and_opt_in_sign_cache(self) -> None:
         by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
-        check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        check_text = read_check_workflow_suite_text(ROOT)
         for job_name in ("linux_sign_action", "linux_verify_proof_action", "linux_verify_provenance_action"):
             match = re.search(rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", check_text, flags=re.MULTILINE | re.DOTALL)
             self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
@@ -790,15 +788,15 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 next_step = "- name: Run actions/sign"
             else:
                 slug, cache_id = ("verify-proof", "verify_proof_target_cache") if job_name == "linux_verify_proof_action" else ("verify-provenance", "verify_provenance_target_cache")
-                self.assertEqual(body.count('cache: "false"'), 3); self.assertIn("needs.scope.outputs.cache_bucket", body); self.assertNotIn("${{ github.sha }}", body)
+                self.assertEqual(body.count('cache: "false"'), 3); self.assertIn("inputs.cache_bucket", body); self.assertNotIn("${{ github.sha }}", body)
                 for tok in ("- name: Compute ord binary cache key", "python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli", "- name: Restore ord binary cache", "key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}"): self.assertIn(tok, body)
                 self.assertLess(body.index("- name: Compute ord binary cache key"), body.index("- name: Restore ord binary cache")); self.assertLess(body.index("- name: Restore ord binary cache"), body.index("- name: Verify downloaded ord binary")); self.assertLess(body.index("- name: Verify downloaded ord binary"), body.index("- name: Setup pinned Rust toolchain"))
                 for hook in (f'--restore-mtimes --target "${{RUNNER_TEMP}}/ord-{slug}-target" --repo .', f'--prepare --target "${{RUNNER_TEMP}}/ord-{slug}-target" --marker "${{RUNNER_TEMP}}/{slug}-target-cache-marker.json"', f'--target "${{RUNNER_TEMP}}/ord-{slug}-target" --repo . --marker "${{RUNNER_TEMP}}/{slug}-target-cache-marker.json"'): self.assertIn(f"python3 scripts/prune-target-cache.py {hook}", body)
-                save_if = f"if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.{cache_id}.outputs.cache-hit != 'true'"
+                save_if = f"if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.{cache_id}.outputs.cache-hit != 'true'"
                 self.assertEqual(body.count(save_if), 3)
                 for step_name in ("Setup pinned Rust toolchain", "Setup CI tools", "Cache Cargo registry and tools", "Export GitHub Actions cache env", "Configure sccache", "Restore AWS-LC static prefix", f"Restore {slug} target cache"):
                     m = re.search(rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)", body, flags=re.MULTILINE | re.DOTALL)
-                    self.assertTrue(m is not None and "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'" in m.group(1), f"{step_name} must be gated on linux_rust != 'true' && ord_cache cache-hit != 'true'")
+                    self.assertTrue(m is not None and "inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'" in m.group(1), f"{step_name} must be gated on linux_rust != 'true' && ord_cache cache-hit != 'true'")
                 next_step = "- name: Prepare bootstrap placeholder for source-build"
                 self.assertLess(body.index(f"- name: Restore {slug} target cache"), body.index(f"- name: Restore source mtimes from {slug} target cache"))
                 self.assertLess(body.index(f"- name: Restore source mtimes from {slug} target cache"), body.index(f"- name: Prepare {slug} target cache pruning"))
@@ -843,7 +841,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
     def test_sentry_sidecar_jobs_use_packed_registry_aws_lc_sccache_and_main_saves(
         self,
     ) -> None:
-        check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        check_text = read_check_workflow_suite_text(ROOT)
         main_save = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
         awslc_seg = "${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}"
         for job_name in ("linux_sentry_sidecar", "windows_sentry_sidecar"):
@@ -890,7 +888,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertTrue(tgt_restore[0].uses_raw and tgt_restore[0].uses_raw.startswith("actions/cache/restore@"))
                 self.assertTrue(tgt_save[0].uses_raw and tgt_save[0].uses_raw.startswith("actions/cache/save@"))
                 tgt_key = tgt_restore[0].with_inputs.get("key", "")
-                for token in (awslc_seg, "hashFiles('.cargo/config.toml')", "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')", "hashFiles('sidecars/sentry-telemetry/Cargo.toml')", "needs.scope.outputs.cache_bucket"):
+                for token in (awslc_seg, "hashFiles('.cargo/config.toml')", "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')", "hashFiles('sidecars/sentry-telemetry/Cargo.toml')", "inputs.cache_bucket"):
                     self.assertIn(token, tgt_key)
                 restore_key_lines = tgt_restore[0].with_inputs.get("restore-keys", "").splitlines()
                 self.assertEqual(len(restore_key_lines), 6)
@@ -910,10 +908,10 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     body,
                 )
 
-                for tok in ("if: steps.sidecar_target_cache.outputs.cache-matched-key != ''", "if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')", "--restore-mtimes --target sidecars/sentry-telemetry/target --repo .", "--prepare --skip-atime-rewind --target sidecars/sentry-telemetry/target --marker", "--active-units", "--strip-test-artifacts"):
+                for tok in ("if: steps.sidecar_target_cache.outputs.cache-matched-key != ''", "if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true')", "--restore-mtimes --target sidecars/sentry-telemetry/target --repo .", "--prepare --skip-atime-rewind --target sidecars/sentry-telemetry/target --marker", "--active-units", "--strip-test-artifacts"):
                     self.assertIn(tok, body)
                 if job_name == "windows_sentry_sidecar":
-                    self.assertEqual(steps[0].name, "Disable Defender real-time scanning")
+                    self.assertEqual(steps[1].name, "Disable Defender real-time scanning")
                     self.assertIn("--max-age-days 1", body)
                     self.assertIn("shell: cmd", body)
                 else:

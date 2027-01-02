@@ -202,3 +202,226 @@ fn reachable_objects_exclusive_to_packs_skips_unreachable_and_retained_duplicate
         .unwrap();
     assert_eq!(exclusive, vec![unique_superseded[0].0.clone()]);
 }
+
+#[test]
+fn reachable_objects_exclusive_to_packs_multiple_superseded_and_retained_packs() {
+    let dir = TestDir::new("pack-exclusive-multi");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let retained1_objs = put_blobs(&store, "retained-1", 3);
+    let retained2_objs = put_blobs(&store, "retained-2", 3);
+    let retained3_objs = put_blobs(&store, "retained-3", 2);
+    let shared_superseded = put_blobs(&store, "shared-superseded", 2);
+    let unique_superseded1 = put_blobs(&store, "unique-superseded-1", 2);
+    let unique_superseded2 = put_blobs(&store, "unique-superseded-2", 2);
+    let unreachable_objs = put_blobs(&store, "unreachable", 2);
+
+    let retained1 = store
+        .pack_objects(
+            &retained1_objs
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+    let retained2 = store
+        .pack_objects(
+            &retained2_objs
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+    let retained3 = store
+        .pack_objects(
+            &retained3_objs
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+
+    // Superseded pack 1 contains:
+    // - overlaps with retained1[0] and retained3[1]
+    // - shared_superseded[0], shared_superseded[1] (also in superseded pack 2)
+    // - unique_superseded1[0], unique_superseded1[1]
+    // - unreachable_objs[0]
+    let superseded1 = store
+        .pack_objects(&[
+            retained1_objs[0].0.clone(),
+            retained3_objs[1].0.clone(),
+            shared_superseded[0].0.clone(),
+            shared_superseded[1].0.clone(),
+            unique_superseded1[0].0.clone(),
+            unique_superseded1[1].0.clone(),
+            unreachable_objs[0].0.clone(),
+        ])
+        .unwrap();
+
+    // Superseded pack 2 contains:
+    // - overlap with retained2[2]
+    // - duplicates of shared_superseded[0], shared_superseded[1]
+    // - unique_superseded2[0], unique_superseded2[1]
+    // - unreachable_objs[1]
+    let superseded2 = store
+        .pack_objects(&[
+            retained2_objs[2].0.clone(),
+            shared_superseded[0].0.clone(),
+            shared_superseded[1].0.clone(),
+            unique_superseded2[0].0.clone(),
+            unique_superseded2[1].0.clone(),
+            unreachable_objs[1].0.clone(),
+        ])
+        .unwrap();
+
+    let snapshot = store.pack_index_snapshot().unwrap();
+    let superseded_paths: HashSet<&Path> = [
+        superseded1.pack_path.as_path(),
+        superseded2.pack_path.as_path(),
+    ]
+    .into();
+    let retained_paths: HashSet<&Path> = [
+        retained1.pack_path.as_path(),
+        retained2.pack_path.as_path(),
+        retained3.pack_path.as_path(),
+    ]
+    .into();
+
+    let mut reachable: HashSet<ObjectId> = HashSet::new();
+    for (id, _) in retained1_objs
+        .iter()
+        .chain(retained2_objs.iter())
+        .chain(retained3_objs.iter())
+        .chain(shared_superseded.iter())
+        .chain(unique_superseded1.iter())
+        .chain(unique_superseded2.iter())
+    {
+        reachable.insert(id.clone());
+    }
+
+    let exclusive = snapshot
+        .reachable_objects_exclusive_to_packs(&superseded_paths, &retained_paths, &reachable)
+        .unwrap();
+
+    // Exact deduplicated set must contain only the 6 exclusive reachable objects.
+    let expected_set: HashSet<ObjectId> = shared_superseded
+        .iter()
+        .chain(unique_superseded1.iter())
+        .chain(unique_superseded2.iter())
+        .map(|(id, _)| id.clone())
+        .collect();
+    assert_eq!(exclusive.len(), expected_set.len());
+    let actual_set: HashSet<ObjectId> = exclusive.iter().cloned().collect();
+    assert_eq!(actual_set, expected_set);
+
+    // Calling again on the same snapshot must produce the exact same deterministic order.
+    let exclusive_repeat = snapshot
+        .reachable_objects_exclusive_to_packs(&superseded_paths, &retained_paths, &reachable)
+        .unwrap();
+    assert_eq!(exclusive, exclusive_repeat);
+}
+
+#[test]
+fn reachable_objects_exclusive_to_packs_edge_cases() {
+    let dir = TestDir::new("pack-exclusive-edges");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let shared = put_blobs(&store, "shared", 2);
+    let only_s1 = put_blobs(&store, "only-s1", 2);
+    let only_s2 = put_blobs(&store, "only-s2", 1);
+
+    let superseded1 = store
+        .pack_objects(&[
+            shared[0].0.clone(),
+            shared[1].0.clone(),
+            only_s1[0].0.clone(),
+            only_s1[1].0.clone(),
+        ])
+        .unwrap();
+    let superseded2 = store
+        .pack_objects(&[
+            shared[0].0.clone(),
+            shared[1].0.clone(),
+            only_s2[0].0.clone(),
+        ])
+        .unwrap();
+
+    let snapshot = store.pack_index_snapshot().unwrap();
+    let superseded_paths: HashSet<&Path> = [
+        superseded1.pack_path.as_path(),
+        superseded2.pack_path.as_path(),
+    ]
+    .into();
+    let empty_paths: HashSet<&Path> = HashSet::new();
+    let reachable: HashSet<ObjectId> = shared
+        .iter()
+        .chain(only_s1.iter())
+        .chain(only_s2.iter())
+        .map(|(id, _)| id.clone())
+        .collect();
+
+    // Empty superseded paths returns empty.
+    let none_superseded = snapshot
+        .reachable_objects_exclusive_to_packs(&empty_paths, &superseded_paths, &reachable)
+        .unwrap();
+    assert!(none_superseded.is_empty());
+
+    // Empty reachable set returns empty.
+    let empty_reachable: HashSet<ObjectId> = HashSet::new();
+    let none_reachable = snapshot
+        .reachable_objects_exclusive_to_packs(&superseded_paths, &empty_paths, &empty_reachable)
+        .unwrap();
+    assert!(none_reachable.is_empty());
+
+    // Empty retained paths returns all unique reachable objects across superseded packs,
+    // deduplicated with no false omissions.
+    let all_exclusive = snapshot
+        .reachable_objects_exclusive_to_packs(&superseded_paths, &empty_paths, &reachable)
+        .unwrap();
+    assert_eq!(all_exclusive.len(), reachable.len());
+    assert_eq!(all_exclusive.into_iter().collect::<HashSet<_>>(), reachable);
+}
+
+#[test]
+fn reachable_objects_exclusive_to_packs_many_retained_packs() {
+    let dir = TestDir::new("pack-exclusive-many-retained");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let mut retained_paths_owned = Vec::new();
+    let mut retained_overlap_ids = Vec::new();
+    let mut reachable = HashSet::new();
+
+    for pack_idx in 0..16 {
+        let objs = put_blobs(&store, &format!("ret-{pack_idx}"), 4);
+        let ids: Vec<ObjectId> = objs.iter().map(|(id, _)| id.clone()).collect();
+        let summary = store.pack_objects(&ids).unwrap();
+        retained_paths_owned.push(summary.pack_path);
+        retained_overlap_ids.push(ids[0].clone());
+        reachable.extend(ids);
+    }
+
+    let exclusive_objs = put_blobs(&store, "exclusive", 8);
+    let exclusive_ids: Vec<ObjectId> = exclusive_objs.iter().map(|(id, _)| id.clone()).collect();
+    reachable.extend(exclusive_ids.iter().cloned());
+
+    let mut sup1_ids = retained_overlap_ids[..8].to_vec();
+    sup1_ids.extend(exclusive_ids[..5].iter().cloned());
+    let sup1 = store.pack_objects(&sup1_ids).unwrap();
+
+    let mut sup2_ids = retained_overlap_ids[8..].to_vec();
+    sup2_ids.extend(exclusive_ids[3..].iter().cloned());
+    let sup2 = store.pack_objects(&sup2_ids).unwrap();
+
+    let snapshot = store.pack_index_snapshot().unwrap();
+    let superseded_paths: HashSet<&Path> =
+        [sup1.pack_path.as_path(), sup2.pack_path.as_path()].into();
+    let retained_paths: HashSet<&Path> = retained_paths_owned.iter().map(|p| p.as_path()).collect();
+
+    let exclusive = snapshot
+        .reachable_objects_exclusive_to_packs(&superseded_paths, &retained_paths, &reachable)
+        .unwrap();
+
+    let expected_set: HashSet<ObjectId> = exclusive_ids.into_iter().collect();
+    assert_eq!(exclusive.len(), expected_set.len());
+    assert_eq!(exclusive.into_iter().collect::<HashSet<_>>(), expected_set);
+}

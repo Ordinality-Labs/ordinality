@@ -507,3 +507,278 @@ fn bundle_batch_with_tlog_url_embeds_verified_tlog_proofs() {
     fs::remove_dir_all(&dir).unwrap();
     fs::remove_dir_all(&ca_dir).unwrap();
 }
+
+#[test]
+fn tlog_bundle_staging_parallel_matches_serial_order_and_contents() {
+    use pqvcs_kernel::crypto::KeyId;
+
+    use crate::bundle::{BundleVerificationMaterial, PqBundle};
+    use crate::json::parse_json;
+    use crate::sign::bundle::{stage_tlog_bundles_with_workers, BundleWorkerItem};
+    use crate::tlog::VerifiedTlogProof;
+
+    let dir = fresh_dir("tlog-stage-parity");
+    let (serial_out, parallel_out, single_out) =
+        (dir.join("serial"), dir.join("parallel"), dir.join("single"));
+    for d in [&serial_out, &parallel_out, &single_out] {
+        fs::create_dir_all(d).unwrap();
+    }
+
+    let count = 8usize;
+    let files: Vec<PathBuf> = (0..count)
+        .map(|i| {
+            let p = dir.join(format!("item-{i:02}.bin"));
+            fs::write(&p, format!("payload-{i}")).unwrap();
+            p
+        })
+        .collect();
+    let sizes = vec![16u64; count];
+    let serial_args = bundle_args(files.clone(), Some(serial_out.clone()), false);
+    let serial_plans = plan(&serial_args, &sizes).unwrap();
+    let parallel_args = bundle_args(files.clone(), Some(parallel_out.clone()), false);
+    let parallel_plans = plan(&parallel_args, &sizes).unwrap();
+
+    let make_inputs = |n: usize| {
+        let items = (0..n)
+            .map(|i| {
+                Ok(BundleWorkerItem::AwaitingTlog {
+                    digest: format!("sha384:{i:064x}"),
+                    sig_bytes: format!("synthetic-sig-bytes-{i}").into_bytes(),
+                })
+            })
+            .collect();
+        let outcomes = (0..n)
+            .map(|i| {
+                let proof_json = format!(
+                    r#"{{"schema":"ordinality.tlog-proof.v1","log_index":{i},"tree_size":{}}}"#,
+                    i + 1
+                );
+                let verified = VerifiedTlogProof {
+                    origin: "test.ordinality.local/v1".to_owned(),
+                    log_index: i as u64,
+                    tree_size: (i + 1) as u64,
+                    integrated_time_ms: 1_700_000_000_000 + i as u64,
+                    checkpoint_time_ms: 1_700_000_000_000 + i as u64,
+                    root_hash_hex: format!("{i:064x}"),
+                    log_key_id: KeyId::from_slice(&[u8::try_from(i).unwrap(); 48]).unwrap(),
+                };
+                Ok((proof_json, verified))
+            })
+            .collect();
+        (items, outcomes)
+    };
+
+    let base_vm = BundleVerificationMaterial::default();
+    let (s_items, s_outcomes) = make_inputs(count);
+    let serial_staged =
+        stage_tlog_bundles_with_workers(&serial_plans, s_items, s_outcomes, &base_vm, true, 1);
+    let (p_items, p_outcomes) = make_inputs(count);
+    let parallel_staged =
+        stage_tlog_bundles_with_workers(&parallel_plans, p_items, p_outcomes, &base_vm, true, 4);
+
+    assert_eq!(serial_staged.len(), count);
+    assert_eq!(parallel_staged.len(), count);
+    for (i, (s_res, p_res)) in serial_staged.into_iter().zip(parallel_staged).enumerate() {
+        let (s, p) = (s_res.unwrap(), p_res.unwrap());
+        let expected_digest = format!("sha384:{i:064x}");
+        assert_eq!(s.digest, expected_digest);
+        assert_eq!(p.digest, expected_digest);
+
+        let (s_bytes, p_bytes) = (fs::read(&s.tmp).unwrap(), fs::read(&p.tmp).unwrap());
+        assert_eq!(p_bytes, s_bytes, "mismatch at index {i}");
+
+        let mut vm = base_vm.clone();
+        let expected_proof = format!(
+            r#"{{"schema":"ordinality.tlog-proof.v1","log_index":{i},"tree_size":{}}}"#,
+            i + 1
+        );
+        vm.tlog_proof = Some(parse_json(&expected_proof).unwrap());
+        let expected_json =
+            PqBundle::from_signature(format!("synthetic-sig-bytes-{i}").into_bytes(), vm)
+                .to_json_string();
+        assert_eq!(p_bytes, expected_json.as_bytes());
+        fs::remove_file(&s.tmp).unwrap();
+        fs::remove_file(&p.tmp).unwrap();
+    }
+
+    // Single-file batch executes inline even when workers > 1.
+    let single_args = bundle_args(vec![files[0].clone()], Some(single_out.clone()), false);
+    let single_plans = plan(&single_args, &[16]).unwrap();
+    let (one_items, one_outcomes) = make_inputs(1);
+    let single =
+        stage_tlog_bundles_with_workers(&single_plans, one_items, one_outcomes, &base_vm, true, 4)
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap();
+    assert_eq!(single.digest, format!("sha384:{:064x}", 0));
+    fs::remove_file(&single.tmp).unwrap();
+
+    for d in [&serial_out, &parallel_out, &single_out] {
+        assert_eq!(fs::read_dir(d).unwrap().count(), 0);
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn tlog_bundle_staging_errors_preserve_order_and_clean_prestaged_temps() {
+    use pqvcs_kernel::crypto::KeyId;
+
+    use crate::bundle::BundleVerificationMaterial;
+    use crate::sign::bundle::{stage_tlog_bundles_with_workers, BundleWorkerItem, StagedBundle};
+    use crate::tlog::VerifiedTlogProof;
+
+    let dir = fresh_dir("tlog-stage-errors");
+    let out_dir = dir.join("out");
+    fs::create_dir_all(&out_dir).unwrap();
+
+    let files: Vec<PathBuf> = (0..5usize)
+        .map(|i| {
+            let p = dir.join(format!("item-{i}.bin"));
+            fs::write(&p, format!("payload-{i}")).unwrap();
+            p
+        })
+        .collect();
+    let sign_args = bundle_args(files, Some(out_dir.clone()), false);
+    let plans = plan(&sign_args, &[16; 5]).unwrap();
+
+    let prestaged_tmp = out_dir.join(".unexpected-prestaged.tmp");
+    fs::write(&prestaged_tmp, b"stale").unwrap();
+
+    let dummy_verified = |i: usize| VerifiedTlogProof {
+        origin: "test.ordinality.local/v1".to_owned(),
+        log_index: i as u64,
+        tree_size: (i + 1) as u64,
+        integrated_time_ms: 1_700_000_000_000,
+        checkpoint_time_ms: 1_700_000_000_000,
+        root_hash_hex: format!("{i:064x}"),
+        log_key_id: KeyId::from_slice(&[0u8; 48]).unwrap(),
+    };
+    let awaiting = |i: usize| {
+        Ok(BundleWorkerItem::AwaitingTlog {
+            digest: format!("d{i}"),
+            sig_bytes: format!("sig{i}").into_bytes(),
+        })
+    };
+
+    let worker_items = vec![
+        awaiting(0),
+        awaiting(1),
+        awaiting(2),
+        awaiting(3),
+        Ok(BundleWorkerItem::Staged(StagedBundle {
+            tmp: prestaged_tmp.clone(),
+            digest: "d4".to_owned(),
+        })),
+    ];
+    let outcomes = vec![
+        Ok((r#"{"log_index":0}"#.to_owned(), dummy_verified(0))),
+        Ok(("{invalid-json".to_owned(), dummy_verified(1))),
+        Ok((r#"{"log_index":2}"#.to_owned(), dummy_verified(2))),
+        Err(ToolError::TlogVerification("mock tlog failure".to_owned())),
+        Ok((r#"{"log_index":4}"#.to_owned(), dummy_verified(4))),
+    ];
+
+    let results = stage_tlog_bundles_with_workers(
+        &plans,
+        worker_items,
+        outcomes,
+        &BundleVerificationMaterial::default(),
+        true,
+        4,
+    );
+    assert_eq!(results.len(), 5);
+    assert!(!prestaged_tmp.exists(), "pre-staged temp must be removed");
+
+    let mut iter = results.into_iter().enumerate();
+    let (idx0, res0) = iter.next().unwrap();
+    assert_eq!(idx0, 0);
+    let staged0 = res0.unwrap();
+    assert_eq!(staged0.digest, "d0");
+
+    let (idx1, res1) = iter.next().unwrap();
+    assert_eq!(idx1, 1);
+    let err1 = res1.err().expect("index 1 should fail with invalid JSON");
+    assert!(
+        matches!(&err1, ToolError::Bundle(msg) if msg.contains("invalid tlog proof JSON")),
+        "unexpected error at index 1: {err1:?}"
+    );
+
+    fs::remove_file(&staged0.tmp).unwrap();
+    for (idx, res) in iter {
+        match (idx, res) {
+            (2, Ok(item)) => fs::remove_file(&item.tmp).unwrap(),
+            (3, Err(ToolError::TlogVerification(_))) => {}
+            (4, Err(ToolError::Bundle(msg))) if msg.contains("unexpected pre-staged") => {}
+            (idx, Ok(_)) => panic!("unexpected Ok at index {idx}"),
+            (idx, Err(e)) => panic!("unexpected Err at index {idx}: {e:?}"),
+        }
+    }
+    assert_eq!(fs::read_dir(&out_dir).unwrap().count(), 0);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(all(feature = "https-transport", target_os = "linux"))]
+#[test]
+fn bundle_batch_with_tlog_mid_failure_cleans_later_staged_temps() {
+    use crate::sign::backend_tests::tlog_rollback_tests::TestTlogServer;
+
+    let dir = fresh_dir("tlog-mid-fail");
+    let ca_dir = fresh_dir("tlog-mid-fail-ca");
+    let srv = TestTlogServer::start(&ca_dir);
+
+    let (key, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let secret_text = secret.to_text().unwrap().as_str().to_owned();
+    let (a, b, c, d) = (
+        dir.join("a.bin"),
+        dir.join("b.bin"),
+        dir.join("c.bin"),
+        dir.join("d.bin"),
+    );
+    fs::write(&a, b"alpha").unwrap();
+    std::os::unix::fs::symlink("/proc/sys/kernel/random/uuid", &b).unwrap();
+    fs::write(&c, b"charlie").unwrap();
+    fs::write(&d, b"delta").unwrap();
+
+    let sign_args = SignArgs {
+        files: vec![a.clone(), b.clone(), c.clone(), d.clone()],
+        bundle: true,
+        tlog_url: Some(srv.url.clone()),
+        ca_bundle: srv.ca_bundle.clone(),
+        ..args(false)
+    };
+    let err = sign_with_env_and_mode(
+        &sign_args,
+        |name| (name == crate::keys::SIGNING_KEY_VAR).then(|| OsString::from(&secret_text)),
+        OutputMode::JSON,
+    )
+    .unwrap_err();
+    match err {
+        ToolError::BatchSign {
+            failed,
+            source,
+            signed,
+            uncertain,
+            not_signed,
+        } => {
+            assert_eq!(failed, b);
+            assert!(matches!(
+                *source,
+                ToolError::Verify(ArtifactError::DigestMismatch)
+            ));
+            assert_eq!(signed, vec![a.clone()]);
+            assert!(uncertain.is_empty());
+            assert_eq!(not_signed, vec![b.clone(), c.clone(), d.clone()]);
+        }
+        other => panic!("expected BatchSign DigestMismatch, got {other:?}"),
+    }
+    verify_all_bundles(&key, &[a], None, true);
+    for missing in ["b.bin.pqbundle", "c.bin.pqbundle", "d.bin.pqbundle"] {
+        assert!(!dir.join(missing).exists());
+    }
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 5);
+
+    drop(srv);
+    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&ca_dir).unwrap();
+}

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use super::*;
 use crate::env::EnvGuard;
 
@@ -157,19 +159,19 @@ fn ui_preferences_precedence_for_color_pager_and_time() {
     );
     assert_eq!(
         resolve_pager_command(Some("never")),
-        Some(("cat".to_owned(), Vec::new()))
+        Some((PathBuf::from("cat"), Vec::new()))
     );
     env.remove("ORD_PAGER");
 
     // Custom ui.pager command runs when ORD_PAGER and PAGER are unset, and ORD_PAGER="" disables it.
     assert_eq!(
         resolve_pager_command(Some("less -R")),
-        Some(("less".to_owned(), vec!["-R".to_owned()]))
+        Some((PathBuf::from("less"), vec!["-R".to_owned()]))
     );
     env.set("PAGER", "more");
     assert_eq!(
         resolve_pager_command(Some("less -R")),
-        Some(("more".to_owned(), Vec::new()))
+        Some((PathBuf::from("more"), Vec::new()))
     );
     env.set("ORD_PAGER", "");
     assert_eq!(resolve_pager_command(Some("less -R")), None);
