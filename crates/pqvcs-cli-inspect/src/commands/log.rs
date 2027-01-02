@@ -209,7 +209,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         let text = if ctx.is_json() {
             listing.operations_json(&query)?
         } else {
-            listing.operations(&query)?
+            super::op_export::render_ops_output(&repo, &mut listing, &query, args.format)?
         };
         return print_paged(&text, ctx);
     }
