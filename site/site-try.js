@@ -1,13 +1,13 @@
 if (byId('try-sandbox')) {
-  const $ = s => document.querySelector(s);
-  const $$ = s => [...document.querySelectorAll(s)];
-  const groups = $$('.commands > div');
-  const cmdBtns = $$('.commands button');
-  const famBtns = $$('.families button');
+  const q = s => document.querySelector(s);
+  const qa = s => [...document.querySelectorAll(s)];
+  const groups = qa('.commands > div');
+  const cmdBtns = qa('.commands button');
+  const famBtns = qa('.families button');
   const [exIn, noteEl, outEl, diffOut, jsonOut, statusPill, jsonPill, runStatus, repoBar, famLink, runBtn, resetBtn, guidedEl, guidedBtn] =
     ['example', 'note', 'try-sandbox-output', 'cmd-diff-output', 'cmd-json-output', 'cmd-status-pill', 'cmd-json-pill', 'cmd-run-status', 'try-repo-state', 'family-workbench-link', 'run-cmd-btn', 'reset-sandbox-btn', 'try-guided-steps', 'guided-run-step-btn'].map(byId);
-  const copyBtns = ['.copy[data-copy-target="cmd-diff-output"]', '.copy[data-copy-target="cmd-json-output"]'].map($).filter(Boolean);
-  const cmdLabels = $$('[data-output-cmd]');
+  const copyBtns = ['.copy[data-copy-target="cmd-diff-output"]', '.copy[data-copy-target="cmd-json-output"]'].map(q).filter(Boolean);
+  const cmdLabels = qa('[data-output-cmd]');
   const setPill = (el, text, ok, pending = false) => {
     if (!el) return;
     el.textContent = text;
@@ -95,7 +95,7 @@ if (byId('try-sandbox')) {
         guidedBtn.dataset.nextCmd = next ? next[1] : '';
       }
     }
-    for (const panel of $$('[data-step-group]')) {
+    for (const panel of qa('[data-step-group]')) {
       const rows = [...panel.querySelectorAll('.step-row[data-step-id]')];
       let doneCount = 0;
       for (const row of rows) {
@@ -209,7 +209,7 @@ if (byId('try-sandbox')) {
     const nextCmd = guidedBtn.dataset.nextCmd;
     if (nextCmd) runCurrentInput(nextCmd);
   });
-  for (const stepBtn of $$('[data-run-step]')) {
+  for (const stepBtn of qa('[data-run-step]')) {
     stepBtn.addEventListener('click', () => {
       const cmd = stepBtn.dataset.runStep;
       const stepId = stepBtn.closest('.step-row')?.dataset.stepId || null;
