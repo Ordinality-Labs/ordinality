@@ -7,7 +7,7 @@ use pqvcs_cli_core::helpers;
 use pqvcs_cli_runtime::term::UiPreferences;
 
 use super::{
-    color, complete, dispatch, early_error, execute_fast_path_binary,
+    cli_flags_decide_ui_prefs, color, complete, dispatch, early_error, execute_fast_path_binary,
     expand_cli_aliases_with_state, finish_exit_code, help, is_directory_free_global_config,
     json_command, match_fast_path, run_with_sinks, startup_prefs_mode, Command, StartupPrefsMode,
     StartupState, StartupUiContext,
@@ -111,7 +111,15 @@ pub fn run_binary() -> ExitCode {
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
     let prefs_mode = startup_prefs_mode(&cli.command);
-    let startup = if json_cmd.is_some() || prefs_mode == StartupPrefsMode::None {
+    let skip_ui_prefs = json_cmd.is_some()
+        || prefs_mode == StartupPrefsMode::None
+        || cli_flags_decide_ui_prefs(
+            cli.global.color,
+            cli.global.no_pager,
+            cli.global.time,
+            verbosity,
+        );
+    let startup = if skip_ui_prefs {
         let resolved_ctx = (prefs_mode != StartupPrefsMode::GlobalOnly)
             .then(|| {
                 startup_state
