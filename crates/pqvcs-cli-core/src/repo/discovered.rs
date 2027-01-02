@@ -168,29 +168,38 @@ impl Repo {
             let Some(dir_subject) = probe_repo_dir(&dir) else {
                 continue;
             };
-            if let Some(res) = crate::repo_workspace::try_discover_secondary_workspace_dir(
-                &dir,
-                &dir_subject,
-                &mut check_owner,
-            ) {
-                let (pointer, config_file) = res?;
-                let discovered = DiscoveredRepo {
-                    root: root.to_path_buf(),
-                    workspace_dir: dir,
-                    repo_dir: pointer.primary,
-                };
-                let handoff = verified_owner.map(|owner| VerifiedRepoDiscovery {
-                    workspace_kind: DiscoveredWorkspaceKind::Secondary { name: pointer.name },
-                    owner,
-                    config_file: Some(config_file),
-                });
-                return Ok(Some((discovered, handoff)));
-            }
+            // Probe `.ord/config` before `.ord/workspace` so primary
+            // repositories avoid a guaranteed failing `.ord/workspace` open.
+            // `init_secondary_workspace` never creates `.ord/config` inside a
+            // secondary `.ord` directory, so a malformed `.ord` containing both
+            // files is treated as a primary repository.
             let config_path = dir.join("config");
             let (config_file, config_meta) =
                 match open_file_nofollow(&config_path, FileAccess::Read) {
                     Ok(opened) => opened,
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        if let Some(res) =
+                            crate::repo_workspace::try_discover_secondary_workspace_dir(
+                                &dir,
+                                &dir_subject,
+                                &mut check_owner,
+                            )
+                        {
+                            let (pointer, config_file) = res?;
+                            let discovered = DiscoveredRepo {
+                                root: root.to_path_buf(),
+                                workspace_dir: dir,
+                                repo_dir: pointer.primary,
+                            };
+                            let handoff = verified_owner.map(|owner| VerifiedRepoDiscovery {
+                                workspace_kind: DiscoveredWorkspaceKind::Secondary {
+                                    name: pointer.name,
+                                },
+                                owner,
+                                config_file: Some(config_file),
+                            });
+                            return Ok(Some((discovered, handoff)));
+                        }
                         if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
                             continue;
                         }
@@ -401,19 +410,21 @@ impl Repo {
         let Some(dir_subject) = probe_repo_dir(&dir) else {
             return Ok(None);
         };
-        if let Some(res) = crate::repo_workspace::try_discover_secondary_workspace_dir(
-            &dir,
-            &dir_subject,
-            check_owner,
-        ) {
-            let (pointer, config_file) = res?;
-            let config_path = pointer.primary.join("config");
-            return read_config_from_file(&config_path, config_file).map(Some);
-        }
+        // Probe `.ord/config` before `.ord/workspace` (see
+        // `discover_repo_checked_with_owner` for the secondary-workspace invariant).
         let config_path = dir.join("config");
         let (config_file, config_meta) = match open_file_nofollow(&config_path, FileAccess::Read) {
             Ok(opened) => opened,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if let Some(res) = crate::repo_workspace::try_discover_secondary_workspace_dir(
+                    &dir,
+                    &dir_subject,
+                    check_owner,
+                ) {
+                    let (pointer, config_file) = res?;
+                    let config_path = pointer.primary.join("config");
+                    return read_config_from_file(&config_path, config_file).map(Some);
+                }
                 if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
                     return Ok(None);
                 }
@@ -560,22 +571,24 @@ impl Repo {
         let Some(dir_subject) = probe_repo_dir(&dir) else {
             return Ok(None);
         };
-        if let Some(res) = crate::repo_workspace::try_open_secondary_workspace(
-            root,
-            &dir,
-            &dir_subject,
-            select_mode,
-            lock_timeout,
-            command,
-            oplog_check,
-            check_owner,
-        ) {
-            return res.map(Some);
-        }
+        // Probe `.ord/config` before `.ord/workspace` (see
+        // `discover_repo_checked_with_owner` for the secondary-workspace invariant).
         let config_path = dir.join("config");
         let (config_file, config_meta) = match open_file_nofollow(&config_path, FileAccess::Read) {
             Ok(opened) => opened,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if let Some(res) = crate::repo_workspace::try_open_secondary_workspace(
+                    root,
+                    &dir,
+                    &dir_subject,
+                    select_mode,
+                    lock_timeout,
+                    command,
+                    oplog_check,
+                    check_owner,
+                ) {
+                    return res.map(Some);
+                }
                 if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
                     return Ok(None);
                 }
