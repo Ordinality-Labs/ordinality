@@ -327,25 +327,26 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
     let old = FlatEntries::new();
     let old_state = WcState::default();
     let include: Vec<Vec<u8>> = Vec::new();
+    let input = ScanInput {
+        max_new: 0,
+        include: &include,
+        path_scope: Vec::new(),
+        scope_folded: Vec::new(),
+        old: OldTree::Flattened(&old),
+        old_state: &old_state,
+        started: 0,
+        symlinks_as_files: false,
+        folding: NameFolding::default(),
+        skip_paths: BTreeSet::new(),
+        skip_folded: BTreeSet::new(),
+        watch_seen: HashSet::new(),
+        lookup_binary_searches: std::sync::atomic::AtomicUsize::new(0),
+    };
     let mut scan = Scan {
         batch: store,
         alg,
         params,
-        input: ScanInput {
-            max_new: 0,
-            include: &include,
-            path_scope: Vec::new(),
-            scope_folded: Vec::new(),
-            old: OldTree::Flattened(&old),
-            old_state: &old_state,
-            started: 0,
-            symlinks_as_files: false,
-            folding: NameFolding::default(),
-            skip_paths: BTreeSet::new(),
-            skip_folded: BTreeSet::new(),
-            watch_seen: HashSet::new(),
-            lookup_binary_searches: std::sync::atomic::AtomicUsize::new(0),
-        },
+        input: &input,
         rules: IgnoreRules::new(),
         visited_old: Vec::new(),
         entry_delta: BTreeMap::new(),

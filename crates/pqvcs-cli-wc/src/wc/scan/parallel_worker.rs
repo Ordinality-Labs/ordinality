@@ -6,7 +6,7 @@ use std::fs::{self, Metadata};
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use pqvcs_cli_core::helpers::{classify_metadata, os_bytes, FsEntryKind};
 use pqvcs_kernel::chunk::CHUNK_THRESHOLD;
@@ -28,7 +28,8 @@ use super::meta::{
     PreClassifiedEntry, PreReadOutcome,
 };
 use super::parallel::{
-    DirResult, DirtyEntry, WalkEvent, WorkItem, WorkQueue, FILE_CHUNK_MIN_ENTRIES, FILE_CHUNK_SIZE,
+    DirResult, DirSlot, DirtyEntry, WalkEvent, WorkItem, WorkQueue, FILE_CHUNK_MIN_ENTRIES,
+    FILE_CHUNK_SIZE,
 };
 use super::paths::under;
 use super::{ScanInput, ScopeMatch};
@@ -67,12 +68,12 @@ pub(super) fn worker_loop(
         if queue.is_panicked() {
             return;
         }
-        if let Some(next) = pending.pop() {
-            if !pending.is_empty() {
-                queue.push_many(&mut pending);
-            }
+        let mut it = pending.drain(..);
+        if let Some(next) = it.next() {
+            queue.push_iter(it);
             current = Some(next);
         } else {
+            drop(it);
             current = queue.finish_and_pop();
         }
     }
@@ -108,12 +109,13 @@ fn run_work_item(
                 result.metadata_log =
                     super::helpers::take_symlink_metadata_log_state().unwrap_or_default();
             }
-            let _ = slot.set(result);
+            slot.complete(result, queue);
         }
         WorkItem::Chunk {
             abs,
             dir_fd,
             rel,
+            chunk_idx: _,
             ignored,
             in_scope,
             rules,
@@ -146,13 +148,14 @@ fn run_work_item(
             } else {
                 Vec::new()
             };
-            let _ = slot.set(DirResult {
+            let res = DirResult {
                 events,
                 #[cfg(any(test, debug_assertions))]
                 file_opens,
                 #[cfg(test)]
                 metadata_log,
-            });
+            };
+            slot.complete(res, queue);
         }
     }
 }
@@ -160,16 +163,6 @@ fn run_work_item(
 fn emit_unreadable(events: &mut Vec<WalkEvent>, path: Vec<u8>, error: String) {
     events.push(WalkEvent::Kept(path.clone()));
     events.push(WalkEvent::Warning(Warning::Unreadable { path, error }));
-}
-
-fn empty_dir_result(events: Vec<WalkEvent>) -> DirResult {
-    DirResult {
-        events,
-        #[cfg(any(test, debug_assertions))]
-        file_opens: 0,
-        #[cfg(test)]
-        metadata_log: Vec::new(),
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -197,7 +190,7 @@ pub(super) fn walk_dir_task(
             if input.is_watched(rel) {
                 events.push(WalkEvent::UnmarkSeen(rel.to_vec()));
             }
-            return empty_dir_result(events);
+            return DirResult::empty(events);
         }
         Err(e) => {
             if !rel.is_empty() && matches!(nested_repository(abs), Ok(true)) {
@@ -207,10 +200,10 @@ pub(super) fn walk_dir_task(
                         path: rel.to_vec(),
                     }));
                 }
-                return empty_dir_result(events);
+                return DirResult::empty(events);
             }
             emit_unreadable(&mut events, rel.to_vec(), e.to_string());
-            return empty_dir_result(events);
+            return DirResult::empty(events);
         }
     };
     if !rel.is_empty() {
@@ -218,7 +211,7 @@ pub(super) fn walk_dir_task(
             Ok(nested) => nested,
             Err(e) => {
                 emit_unreadable(&mut events, rel.to_vec(), e.to_string());
-                return empty_dir_result(events);
+                return DirResult::empty(events);
             }
         };
         if is_nested {
@@ -228,7 +221,7 @@ pub(super) fn walk_dir_task(
                     path: rel.to_vec(),
                 }));
             }
-            return empty_dir_result(events);
+            return DirResult::empty(events);
         }
     }
     let mut local_rules = rules;
@@ -257,7 +250,7 @@ pub(super) fn walk_dir_task(
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => {
                 emit_unreadable(&mut events, rel.to_vec(), format!(".gitignore: {e}"));
-                return empty_dir_result(events);
+                return DirResult::empty(events);
             }
         }
     }
@@ -275,23 +268,26 @@ pub(super) fn walk_dir_task(
         let rel_arc = Arc::new(rel.to_vec());
         let chunk_fd = dir_fd_slot.retain(&queue.fd_budget);
         let mut iter = names.into_iter();
+        let mut chunk_idx = 0usize;
         loop {
             let chunk: Vec<DirListingEntry> = iter.by_ref().take(FILE_CHUNK_SIZE).collect();
             if chunk.is_empty() {
                 break;
             }
-            let slot = Arc::new(OnceLock::new());
+            let slot = Arc::new(DirSlot::new());
             events.push(WalkEvent::Subtree(Arc::clone(&slot)));
             pending.push(WorkItem::Chunk {
                 abs: Arc::clone(&abs_arc),
                 dir_fd: chunk_fd.clone(),
                 rel: Arc::clone(&rel_arc),
+                chunk_idx,
                 ignored,
                 in_scope,
                 rules: Arc::clone(&local_rules),
                 entries: chunk,
                 slot,
             });
+            chunk_idx = chunk_idx.saturating_add(1);
         }
         dir_fd_slot.release();
     } else {
@@ -541,7 +537,7 @@ fn process_entry_dir(
     if ignored && !input.tracked_under(&path) {
         return;
     }
-    let slot = Arc::new(OnceLock::new());
+    let slot = Arc::new(DirSlot::new());
     events.push(WalkEvent::Subtree(Arc::clone(&slot)));
     pending.push(WorkItem::Dir {
         abs,
@@ -690,18 +686,6 @@ fn process_entry(
     }
 }
 
-fn adjust_preread_budget(queue: &WorkQueue, est: usize, actual: usize) -> bool {
-    if actual < est {
-        queue.release_preread(est.saturating_sub(actual));
-        true
-    } else if actual > est && !queue.try_reserve_preread(actual.saturating_sub(est)) {
-        queue.release_preread(est);
-        false
-    } else {
-        true
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn classify_symlink(
     dir_abs: &Path,
@@ -767,17 +751,20 @@ pub(super) fn classify_symlink(
         );
         return;
     };
-    if !adjust_preread_budget(queue, est, target_bytes.len().max(1)) {
+    let reserved_bytes = target_bytes.len().max(1);
+    if !queue.adjust_preread_budget(est, reserved_bytes) {
         emit_dirty(
             events, queue, dir_abs, dir_fd, name_os, path, meta, lookup, true,
         );
         return;
     }
+    queue.note_dirty_candidate(lookup.old_rec, meta.len(), mtime, false);
     events.push(WalkEvent::PreReadSymlink {
         path: path.to_vec(),
         target_bytes,
         size: meta.len(),
         mtime,
+        reserved_bytes,
     });
 }
 
@@ -793,6 +780,7 @@ fn emit_dirty(
     lookup: EntryLookup<'_>,
     is_symlink: bool,
 ) {
+    queue.note_dirty_candidate(lookup.old_rec, meta.len(), meta.mtime_ns(), !is_symlink);
     let entry = DirtyEntry {
         abs: dir_abs.join(name_os),
         anchor: dir_fd_slot.retain_anchor(&queue.fd_budget, name_os),
@@ -935,7 +923,8 @@ pub(super) fn classify_file(
             return;
         }
     };
-    if !adjust_preread_budget(queue, est, blob.encoded.len().max(1)) {
+    let reserved_bytes = blob.encoded.len().max(1);
+    if !queue.adjust_preread_budget(est, reserved_bytes) {
         emit_dirty(
             events, queue, dir_abs, dir_fd, name_os, path, meta, lookup, false,
         );
@@ -943,10 +932,12 @@ pub(super) fn classify_file(
     }
     #[cfg(test)]
     queue.note_preread_file();
+    queue.note_dirty_candidate(lookup.old_rec, blob.size, blob.mtime, true);
     events.push(WalkEvent::PreReadFile {
         blob,
         path: path.to_vec(),
         git_link_target,
         rec_idx: lookup.rec_idx,
+        reserved_bytes,
     });
 }

@@ -8,29 +8,30 @@
 //! mutable `Scan` accumulator updates remain strictly on the coordinator
 //! thread, replayed in exact lexicographic order.
 
-use std::collections::VecDeque;
-use std::io;
 #[cfg(test)]
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel::store::ObjectStore;
 
-use crate::wc::ignore::IgnoreRules;
 use crate::wc::state::{Entry, PathState, WcFingerprint};
 
 use super::batch::FileOutcome;
-use super::dir_fd::{DirAnchor, DirFdBudget, OwnedDirAnchor, SharedDirFd};
-use super::helpers::{DirListingEntry, Warning};
+use super::dir_fd::{DirAnchor, OwnedDirAnchor};
+use super::helpers::Warning;
 use super::meta::{EntryMeta, LazyPath, PreReadBlob};
+mod queue;
+
 use super::parallel_worker::{walk_dir_task, worker_loop};
 use super::paths::store_blob;
 use super::{Scan, ScanInput};
+pub(super) use queue::{DirSlot, WorkItem, WorkQueue};
 
 /// Upper bound on total worker threads (including the calling thread) for
 /// parallel working-copy walks, matching `pqvcs_kernel::store::MAX_PARALLEL_WORKERS`.
@@ -106,14 +107,14 @@ pub(super) fn set_preread_budget_override(limit: Option<usize>) {
 }
 
 #[cfg(test)]
-fn active_preread_budget() -> usize {
+pub(super) fn active_preread_budget() -> usize {
     PREREAD_BUDGET_OVERRIDE
         .with(std::cell::Cell::get)
         .unwrap_or(PARALLEL_PREREAD_BUDGET_BYTES)
 }
 
 #[cfg(not(test))]
-fn active_preread_budget() -> usize {
+pub(super) fn active_preread_budget() -> usize {
     PARALLEL_PREREAD_BUDGET_BYTES
 }
 
@@ -157,6 +158,18 @@ pub(super) struct DirResult {
     pub(super) metadata_log: Vec<PathBuf>,
 }
 
+impl DirResult {
+    pub(super) fn empty(events: Vec<WalkEvent>) -> Self {
+        Self {
+            events,
+            #[cfg(any(test, debug_assertions))]
+            file_opens: 0,
+            #[cfg(test)]
+            metadata_log: Vec::new(),
+        }
+    }
+}
+
 /// Deferred dirty file or symlink entry replayed on the coordinator thread.
 pub(super) struct DirtyEntry {
     pub(super) abs: PathBuf,
@@ -170,7 +183,7 @@ pub(super) struct DirtyEntry {
 /// One deterministic event emitted by a worker during subtree traversal.
 pub(super) enum WalkEvent {
     /// Child directory or flat-directory chunk result to replay in-place.
-    Subtree(Arc<OnceLock<DirResult>>),
+    Subtree(Arc<DirSlot>),
     /// Fast-path fresh file or symlink matching `old[old_idx]` and
     /// `old_state.records[rec_idx]` exactly.
     FreshUnchanged { old_idx: usize, rec_idx: usize },
@@ -199,6 +212,7 @@ pub(super) enum WalkEvent {
         path: Vec<u8>,
         git_link_target: Option<ObjectId>,
         rec_idx: Option<usize>,
+        reserved_bytes: usize,
     },
     /// Dirty symlink whose target bytes were already read on a worker thread.
     PreReadSymlink {
@@ -206,6 +220,7 @@ pub(super) enum WalkEvent {
         target_bytes: Vec<u8>,
         size: u64,
         mtime: u64,
+        reserved_bytes: usize,
     },
     /// Dirty, untracked, or non-fresh regular file to open/hash on coordinator.
     DirtyFile(DirtyEntry),
@@ -223,227 +238,29 @@ pub(super) enum WalkEvent {
     Warning(Warning),
 }
 
-pub(super) enum WorkItem {
-    Dir {
-        abs: PathBuf,
-        anchor: OwnedDirAnchor,
-        rel: Vec<u8>,
-        ignored: bool,
-        in_scope: bool,
-        rules: Arc<IgnoreRules>,
-        slot: Arc<OnceLock<DirResult>>,
-    },
-    Chunk {
-        abs: Arc<PathBuf>,
-        dir_fd: SharedDirFd,
-        rel: Arc<Vec<u8>>,
-        ignored: bool,
-        in_scope: bool,
-        rules: Arc<IgnoreRules>,
-        entries: Vec<DirListingEntry>,
-        slot: Arc<OnceLock<DirResult>>,
-    },
+struct CancelOnDrop<'a>(&'a WorkQueue);
+
+impl Drop for CancelOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
-struct QueueState {
-    queue: VecDeque<WorkItem>,
-    in_flight: usize,
-    waiters: usize,
-    aborted: bool,
+fn worker_panic_err() -> CliError {
+    queue::worker_panic_kernel_err().into()
 }
 
-pub(super) struct WorkQueue {
-    lock: Mutex<QueueState>,
-    cv: Condvar,
-    panicked: AtomicBool,
-    preread_bytes: AtomicUsize,
-    preread_budget: usize,
-    pub(super) fd_budget: DirFdBudget,
-    #[cfg(test)]
-    preread_files: AtomicUsize,
-    #[cfg(test)]
-    preread_fallbacks: AtomicUsize,
-    #[cfg(test)]
-    notify_count: AtomicUsize,
-}
-
-impl WorkQueue {
-    fn new() -> Self {
-        Self {
-            lock: Mutex::new(QueueState {
-                queue: VecDeque::new(),
-                in_flight: 0,
-                waiters: 0,
-                aborted: false,
-            }),
-            cv: Condvar::new(),
-            panicked: AtomicBool::new(false),
-            preread_bytes: AtomicUsize::new(0),
-            preread_budget: active_preread_budget(),
-            fd_budget: DirFdBudget::new(),
-            #[cfg(test)]
-            preread_files: AtomicUsize::new(0),
-            #[cfg(test)]
-            preread_fallbacks: AtomicUsize::new(0),
-            #[cfg(test)]
-            notify_count: AtomicUsize::new(0),
-        }
-    }
-
-    /// Attempts to reserve `bytes` from the shared pre-read memory budget.
-    pub(super) fn try_reserve_preread(&self, bytes: usize) -> bool {
-        let mut current = self.preread_bytes.load(Ordering::Relaxed);
-        loop {
-            let Some(next) = current.checked_add(bytes) else {
-                return false;
-            };
-            if next > self.preread_budget {
-                return false;
-            }
-            match self.preread_bytes.compare_exchange_weak(
-                current,
-                next,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return true,
-                Err(observed) => current = observed,
-            }
-        }
-    }
-
-    /// Releases `bytes` back to the shared pre-read memory budget.
-    pub(super) fn release_preread(&self, bytes: usize) {
-        if bytes > 0 {
-            self.preread_bytes.fetch_sub(bytes, Ordering::AcqRel);
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn note_preread_file(&self) {
-        self.preread_files.fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    pub(super) fn note_preread_fallback(&self) {
-        self.preread_fallbacks.fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    pub(super) fn new_with_budget(budget: usize) -> Self {
-        let mut q = Self::new();
-        q.preread_budget = budget;
-        q
-    }
-
-    #[cfg(test)]
-    pub(super) fn preread_bytes_used(&self) -> usize {
-        self.preread_bytes.load(Ordering::Relaxed)
-    }
-
-    fn notify_one(&self) {
-        #[cfg(test)]
-        self.notify_count.fetch_add(1, Ordering::Relaxed);
-        self.cv.notify_one();
-    }
-
-    fn notify_all(&self) {
-        #[cfg(test)]
-        self.notify_count.fetch_add(1, Ordering::Relaxed);
-        self.cv.notify_all();
-    }
-
-    #[cfg(test)]
-    fn notify_count(&self) -> usize {
-        self.notify_count.load(Ordering::Relaxed)
-    }
-
-    pub(super) fn push_many(&self, items: &mut Vec<WorkItem>) {
-        let count = items.len();
-        if count == 0 {
-            return;
-        }
-        let mut state = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.aborted {
-            items.clear();
-            return;
-        }
-        state.in_flight = state.in_flight.saturating_add(count);
-        state.queue.extend(items.drain(..));
-        let waiters = state.waiters;
-        drop(state);
-        if waiters == 0 {
-            return;
-        }
-        if count == 1 || waiters == 1 {
-            self.notify_one();
-        } else {
-            self.notify_all();
-        }
-    }
-
-    fn queued_len(&self) -> usize {
-        self.lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .queue
-            .len()
-    }
-
-    fn pop_locked(&self, mut state: MutexGuard<'_, QueueState>) -> Option<WorkItem> {
-        loop {
-            if state.aborted {
-                return None;
-            }
-            if let Some(item) = state.queue.pop_front() {
-                return Some(item);
-            }
-            if state.in_flight == 0 {
-                return None;
-            }
-            state.waiters = state.waiters.saturating_add(1);
-            state = self.cv.wait(state).unwrap_or_else(PoisonError::into_inner);
-            state.waiters = state.waiters.saturating_sub(1);
-        }
-    }
-
-    pub(super) fn pop(&self) -> Option<WorkItem> {
-        let state = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        self.pop_locked(state)
-    }
-
-    pub(super) fn finish_and_pop(&self) -> Option<WorkItem> {
-        let mut state = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.aborted {
-            return None;
-        }
-        state.in_flight = state.in_flight.saturating_sub(1);
-        if state.in_flight == 0 {
-            let notify = state.waiters > 0;
-            drop(state);
-            if notify {
-                self.notify_all();
-            }
-            return None;
-        }
-        self.pop_locked(state)
-    }
-
-    pub(super) fn abort_on_panic(&self) {
-        self.panicked.store(true, Ordering::Release);
-        let mut state = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        state.aborted = true;
-        state.queue.clear();
-        state.in_flight = 0;
-        let notify = state.waiters > 0;
-        drop(state);
-        if notify {
-            self.notify_all();
-        }
-    }
-
-    pub(super) fn is_panicked(&self) -> bool {
-        self.panicked.load(Ordering::Acquire)
+fn maybe_hint_expected_size(
+    batch: &dyn ObjectStore,
+    queue: &WorkQueue,
+    hinted_count: &mut u64,
+    hinted_bytes: &mut u64,
+) {
+    let (count, bytes) = queue.dirty_candidates();
+    if count > *hinted_count || bytes > *hinted_bytes {
+        batch.hint_expected_size(count, bytes);
+        *hinted_count = count;
+        *hinted_bytes = bytes;
     }
 }
 
@@ -531,7 +348,7 @@ impl<'a> Scan<'a> {
             record_preread_stats(0, 0);
         }
 
-        let res = if !should_enter_parallel(&self.input, worker_override, min_entries) {
+        let res = if !should_enter_parallel(self.input, worker_override, min_entries) {
             self.walk(root, DirAnchor::none(), b"", false, initial_in_scope)
         } else {
             self.walk_parallel(root, initial_in_scope, worker_override, min_entries)
@@ -570,7 +387,7 @@ impl<'a> Scan<'a> {
                 false,
                 initial_in_scope,
                 root_rules,
-                &self.input,
+                self.input,
                 &queue,
                 &mut root_pending,
             );
@@ -613,19 +430,29 @@ impl<'a> Scan<'a> {
         #[cfg(test)]
         record_bg_threads(bg_workers);
 
-        if bg_workers == 0 {
+        let apply_res = if bg_workers == 0 {
             worker_loop(
                 &queue,
-                &self.input,
+                self.input,
                 #[cfg(test)]
                 log_metadata,
             );
+            #[cfg(test)]
+            log_guard.restore();
+            if queue.is_panicked() {
+                Err(worker_panic_err())
+            } else {
+                self.apply_dir_result(root_result, &queue)
+            }
         } else {
-            let input = &self.input;
+            #[cfg(test)]
+            log_guard.restore();
+            let input = self.input;
             let queue_ref = &queue;
             std::thread::scope(|scope| {
+                let mut spawned = 0usize;
                 for worker_idx in 0..bg_workers {
-                    let _ = std::thread::Builder::new()
+                    if std::thread::Builder::new()
                         .name(format!("ord-wc-scan-{worker_idx}"))
                         .spawn_scoped(scope, move || {
                             worker_loop(
@@ -634,47 +461,72 @@ impl<'a> Scan<'a> {
                                 #[cfg(test)]
                                 log_metadata,
                             );
-                        });
+                        })
+                        .is_ok()
+                    {
+                        spawned = spawned.saturating_add(1);
+                    }
                 }
-                worker_loop(
-                    queue_ref,
-                    input,
-                    #[cfg(test)]
-                    log_metadata,
-                );
-            });
-        }
+                if spawned == 0 {
+                    worker_loop(
+                        queue_ref,
+                        input,
+                        #[cfg(test)]
+                        log_metadata,
+                    );
+                }
+                let cancel = CancelOnDrop(queue_ref);
+                let res = self.apply_dir_result(root_result, queue_ref);
+                if res.is_ok() {
+                    std::mem::forget(cancel);
+                }
+                res
+            })
+        };
 
         #[cfg(test)]
         {
             record_queue_notifies(queue.notify_count());
-            record_preread_stats(
-                queue.preread_files.load(Ordering::Relaxed),
-                queue.preread_fallbacks.load(Ordering::Relaxed),
-            );
+            let (preread_files, preread_fallbacks) = queue.preread_stats();
+            record_preread_stats(preread_files, preread_fallbacks);
             #[cfg(unix)]
             super::dir_fd::record_peak_retained_fds(queue.fd_budget.peak());
-            log_guard.restore();
         }
 
         if queue.is_panicked() {
-            return Err(
-                KernelError::Io(io::Error::other("parallel worker thread panicked")).into(),
+            return Err(worker_panic_err());
+        }
+
+        #[cfg(test)]
+        if apply_res.is_ok() {
+            debug_assert_eq!(
+                queue.preread_bytes_used(),
+                0,
+                "all reserved pre-read bytes must be released by coordinator replay"
             );
         }
 
-        self.apply_dir_result_with_size_hint(root_result)
+        apply_res
     }
 
     /// Replays a `DirResult` tree iteratively in exact depth-first
-    /// lexicographic order on the coordinator thread.
-    pub(super) fn apply_dir_result(&mut self, root: DirResult) -> Result<(), CliError> {
+    /// lexicographic order on the coordinator thread, streaming completed
+    /// child slots as background workers finish them.
+    pub(super) fn apply_dir_result(
+        &mut self,
+        root: DirResult,
+        queue: &WorkQueue,
+    ) -> Result<(), CliError> {
         #[cfg(any(test, debug_assertions))]
         super::helpers::add_file_open_count(root.file_opens);
         #[cfg(test)]
         if !root.metadata_log.is_empty() {
             super::helpers::append_symlink_metadata_log(root.metadata_log);
         }
+        let mut hinted_count: u64 = 0;
+        let mut hinted_bytes: u64 = 0;
+        maybe_hint_expected_size(self.batch, queue, &mut hinted_count, &mut hinted_bytes);
+
         let mut stack: Vec<std::vec::IntoIter<WalkEvent>> = vec![root.events.into_iter()];
         while let Some(iter) = stack.last_mut() {
             let Some(event) = iter.next() else {
@@ -683,12 +535,7 @@ impl<'a> Scan<'a> {
             };
             match event {
                 WalkEvent::Subtree(slot) => {
-                    let child = Arc::try_unwrap(slot)
-                        .ok()
-                        .and_then(OnceLock::into_inner)
-                        .ok_or_else(|| {
-                            KernelError::Io(io::Error::other("missing parallel subtree result"))
-                        })?;
+                    let child = slot.wait_take(queue)?;
                     #[cfg(any(test, debug_assertions))]
                     super::helpers::add_file_open_count(child.file_opens);
                     #[cfg(test)]
@@ -751,11 +598,18 @@ impl<'a> Scan<'a> {
                     path,
                     git_link_target,
                     rec_idx,
+                    reserved_bytes,
                 } => {
+                    maybe_hint_expected_size(
+                        self.batch,
+                        queue,
+                        &mut hinted_count,
+                        &mut hinted_bytes,
+                    );
                     let old_state = rec_idx
                         .and_then(|i| self.input.old_state.records.get_index(i))
                         .map(|(_, r)| &r.state);
-                    self.enqueue_small_file(
+                    let res = self.enqueue_small_file(
                         blob.encoded,
                         FileOutcome {
                             path,
@@ -766,15 +620,26 @@ impl<'a> Scan<'a> {
                             git_link_target,
                             old_state,
                         },
-                    )?;
+                    );
+                    queue.release_preread(reserved_bytes);
+                    res?;
                 }
                 WalkEvent::PreReadSymlink {
                     path,
                     target_bytes,
                     size,
                     mtime,
+                    reserved_bytes,
                 } => {
-                    let target = store_blob(self.batch, &target_bytes)?;
+                    maybe_hint_expected_size(
+                        self.batch,
+                        queue,
+                        &mut hinted_count,
+                        &mut hinted_bytes,
+                    );
+                    let target = store_blob(self.batch, &target_bytes);
+                    queue.release_preread(reserved_bytes);
+                    let target = target?;
                     let entry = Entry {
                         kind: EntryKind::Symlink,
                         target,
@@ -789,6 +654,12 @@ impl<'a> Scan<'a> {
                     );
                 }
                 WalkEvent::DirtyFile(d) => {
+                    maybe_hint_expected_size(
+                        self.batch,
+                        queue,
+                        &mut hinted_count,
+                        &mut hinted_bytes,
+                    );
                     let lookup = self.input.lookup_from_indices(d.old_idx, d.rec_idx);
                     self.file(
                         LazyPath::Full(&d.abs),
@@ -799,6 +670,12 @@ impl<'a> Scan<'a> {
                     )?;
                 }
                 WalkEvent::DirtySymlink(d) => {
+                    maybe_hint_expected_size(
+                        self.batch,
+                        queue,
+                        &mut hinted_count,
+                        &mut hinted_bytes,
+                    );
                     let lookup = self.input.lookup_from_indices(d.old_idx, d.rec_idx);
                     self.symlink(
                         LazyPath::Full(&d.abs),
@@ -823,10 +700,7 @@ impl<'a> Scan<'a> {
 pub(super) fn run_panic_shutdown_probe(bg_workers: usize) -> Result<(), CliError> {
     let queue = WorkQueue::new();
     let probe_count = bg_workers.max(2);
-    {
-        let mut state = queue.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        state.in_flight = probe_count;
-    }
+    queue.set_in_flight_for_test(probe_count);
     std::thread::scope(|scope| {
         for worker_idx in 0..bg_workers {
             let queue_ref = &queue;
@@ -847,7 +721,40 @@ pub(super) fn run_panic_shutdown_probe(bg_workers: usize) -> Result<(), CliError
         let _ = queue.pop();
     });
     if queue.is_panicked() {
-        return Err(KernelError::Io(io::Error::other("parallel worker thread panicked")).into());
+        return Err(worker_panic_err());
     }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn run_coordinator_slot_panic_probe(bg_workers: usize) -> Result<(), CliError> {
+    let queue = WorkQueue::new();
+    let slot = Arc::new(DirSlot::new());
+    let probe_count = bg_workers.max(2);
+    queue.set_in_flight_for_test(probe_count);
+    let wait_res = std::thread::scope(|scope| {
+        for worker_idx in 0..bg_workers {
+            let queue_ref = &queue;
+            let _ = std::thread::Builder::new()
+                .name(format!("ord-wc-scan-slot-panic-{worker_idx}"))
+                .spawn_scoped(scope, move || {
+                    let outcome = catch_unwind(AssertUnwindSafe(|| {
+                        if worker_idx == 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                            panic!("intentional worker panic while coordinator waits on slot");
+                        }
+                        let _ = queue_ref.pop();
+                    }));
+                    if outcome.is_err() {
+                        queue_ref.abort_on_panic();
+                    }
+                });
+        }
+        slot.wait_take(&queue)
+    });
+    if queue.is_panicked() {
+        return Err(worker_panic_err());
+    }
+    let _ = wait_res?;
     Ok(())
 }

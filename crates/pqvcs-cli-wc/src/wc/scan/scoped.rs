@@ -142,7 +142,7 @@ pub(super) fn scan_revision_read_only_scoped(
         batch: scan_store,
         alg: repo.config().hash,
         params: ChunkerParams::default(),
-        input,
+        input: &input,
         rules: IgnoreRules::with_ignore_case(git_rules.ignore_case),
         visited_old: vec![false; old.len()],
         entry_delta: BTreeMap::new(),

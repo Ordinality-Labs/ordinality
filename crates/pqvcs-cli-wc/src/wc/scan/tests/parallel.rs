@@ -12,6 +12,8 @@ use pqvcs_kernel::chunk::CHUNK_THRESHOLD;
 
 use super::*;
 
+mod streaming;
+
 struct PrereadBudgetGuard;
 
 impl PrereadBudgetGuard {
@@ -495,10 +497,7 @@ fn small_repos_narrow_scope_and_small_empty_repo_skip_default_worker_budget_prob
 fn parallel_worker_panic_shuts_down_and_joins_cleanly() {
     let err = run_panic_shutdown_probe(3)
         .expect_err("worker panic probe must return an error without hanging");
-    assert!(
-        err.to_string().contains("panicked"),
-        "unexpected error: {err}"
-    );
+    assert!(err.to_string().contains("panicked"), "unexpected: {err}");
 }
 
 #[test]
