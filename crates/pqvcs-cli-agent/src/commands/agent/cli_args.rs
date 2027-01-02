@@ -35,7 +35,7 @@ impl clap::Subcommand for AgentCommand {
         ));
         cmd = cmd.subcommand(<AgentCheckpointArgs as clap::Args>::augment_args(
             clap::Command::new("checkpoint")
-                .about("Create or list named checkpoints for an agent run"),
+                .about("Create, list, show, or diff named checkpoints for an agent run"),
         ));
         cmd = cmd.subcommand(<AgentRollbackArgs as clap::Args>::augment_args(
             clap::Command::new("rollback")
