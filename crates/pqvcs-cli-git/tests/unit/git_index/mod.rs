@@ -223,6 +223,7 @@ fn test_config(sparse_checkout: bool) -> GitConfig {
         object_format: ObjectFormat::Sha1,
         ref_storage: RefStorage::Files,
         sparse_checkout,
+        sparse_checkout_cone: None,
         worktree: None,
         bare: false,
         hooks_path: None,
