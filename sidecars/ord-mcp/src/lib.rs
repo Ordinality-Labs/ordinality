@@ -36,6 +36,8 @@ mod tools_evolution_tests;
 #[cfg(test)]
 mod tools_new_tests;
 #[cfg(test)]
+mod tools_pr_proof_tests;
+#[cfg(test)]
 mod tools_tests;
 pub mod toolsets;
 #[cfg(test)]
