@@ -2,10 +2,11 @@ use pqvcs_cli_runtime::term::strip_ansi;
 use pqvcs_kernel::history::EntryKind;
 
 use super::{
-    render_patches_styled, render_patches_styled_with_options, PatchRenderMode, PatchRenderOptions,
+    highlight_escaped_line, render_hunk_styled, render_patches_styled,
+    render_patches_styled_with_options, PatchRenderMode, PatchRenderOptions,
     MAX_INTRALINE_LINE_BYTES,
 };
-use crate::commands::diff_core::{DiffChangeKind, FileDiff};
+use crate::commands::diff_core::{DiffChangeKind, FileDiff, Language};
 use crate::term::Style;
 
 fn text_file_diff(path: &[u8], patch: &str) -> FileDiff {
@@ -303,4 +304,74 @@ diff --ord a/src/lib.rs b/src/lib.rs
     );
 
     assert!(colored.contains(&style.added("+more")), "{colored}");
+}
+
+#[test]
+fn highlight_escaped_line_respects_style_and_line_length_cap() {
+    let style = Style::colored();
+    let sample = "pub fn answer() -> u32 { 42 } // ok";
+    assert_eq!(
+        highlight_escaped_line(sample, Language::Rust, Style::plain()),
+        sample
+    );
+    let colored = highlight_escaped_line(sample, Language::Rust, style);
+    assert!(colored.contains(&style.syntax_keyword("pub")), "{colored}");
+    assert!(colored.contains(&style.syntax_keyword("fn")), "{colored}");
+    assert!(colored.contains(&style.syntax_type("u32")), "{colored}");
+    assert!(colored.contains(&style.syntax_number("42")), "{colored}");
+    assert!(
+        colored.contains(&style.syntax_comment("// ok")),
+        "{colored}"
+    );
+    assert_eq!(strip_ansi(&colored), sample);
+
+    // Oversized lines (> MAX_INTRALINE_LINE_BYTES) skip tokenization.
+    let long_line = format!("let x = \"{}\";", "z".repeat(MAX_INTRALINE_LINE_BYTES + 16));
+    assert_eq!(
+        highlight_escaped_line(&long_line, Language::Rust, style),
+        long_line
+    );
+}
+
+#[test]
+fn render_hunk_styled_highlights_context_changes_and_escapes_ansi_bytes() {
+    let long_ctx = format!(
+        "let pad = \"{}\";\n",
+        "a".repeat(MAX_INTRALINE_LINE_BYTES + 8)
+    );
+    let before = format!(
+        "fn greet() -> &str {{\n    let msg = \"old\";\n    // \x1b[31mctl\n{long_ctx}}}\n"
+    );
+    let after = format!(
+        "fn greet() -> &str {{\n    let msg = \"new\";\n    // \x1b[31mctl\n{long_ctx}}}\n"
+    );
+    let hunks = crate::commands::file_diff::diff_text_hunks(
+        before.as_bytes(),
+        after.as_bytes(),
+        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
+    );
+    assert_eq!(hunks.len(), 1);
+
+    let style = Style::colored();
+    let mut plain = String::new();
+    let mut colored = String::new();
+    let mut no_lang = String::new();
+    render_hunk_styled(&mut plain, &hunks[0], Some(Language::Rust), Style::plain());
+    render_hunk_styled(&mut colored, &hunks[0], Some(Language::Rust), style);
+    render_hunk_styled(&mut no_lang, &hunks[0], None, style);
+
+    assert!(!plain.contains('\x1b'));
+    assert_eq!(strip_ansi(&colored), plain);
+    assert_eq!(strip_ansi(&no_lang), plain);
+    // Context and changed lines highlight Rust tokens when language is provided.
+    assert!(colored.contains(&style.syntax_keyword("fn")), "{colored}");
+    assert!(colored.contains(&style.syntax_keyword("let")), "{colored}");
+    // Embedded ANSI bytes are escaped before SGR wrapping.
+    assert!(!colored.contains("\x1b[31mctl"), "{colored}");
+    assert!(colored.contains("\\x1b[31mctl"), "{colored}");
+    // Oversized context line skips syntax tokenization.
+    assert!(colored.contains(&format!(" {long_ctx}")), "{colored}");
+    // Passing None disables syntax colors while preserving diff colors.
+    assert!(!no_lang.contains(&style.syntax_keyword("fn")), "{no_lang}");
+    assert!(!no_lang.contains(&style.syntax_keyword("let")), "{no_lang}");
 }

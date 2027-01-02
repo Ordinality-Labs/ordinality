@@ -303,5 +303,28 @@ pub(crate) fn write_blame_provenance_json<S: JsonSink>(
     });
 }
 
+pub(super) fn parse_line_range(spec: &str) -> Result<(usize, usize), crate::error::CliError> {
+    use crate::error::CliError;
+    let (start_str, end_str) = spec.split_once(',').ok_or_else(|| {
+        CliError::InvalidPattern(format!("invalid line range '{spec}': expected START,END"))
+    })?;
+    let start: usize = start_str.parse().map_err(|_| {
+        CliError::InvalidPattern(format!(
+            "invalid line range '{spec}': start must be a positive integer"
+        ))
+    })?;
+    let end: usize = end_str.parse().map_err(|_| {
+        CliError::InvalidPattern(format!(
+            "invalid line range '{spec}': end must be a positive integer"
+        ))
+    })?;
+    if start == 0 || end < start {
+        return Err(CliError::InvalidPattern(format!(
+            "invalid line range '{spec}': require 1 <= START <= END"
+        )));
+    }
+    Ok((start, end))
+}
+
 #[cfg(test)]
 mod tests;
