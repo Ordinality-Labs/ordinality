@@ -476,3 +476,47 @@ def check_agent_workflows_policy_precedence(
         )
 
     return errors
+
+
+def check_agent_checkpoint_and_mcp_parity(
+    root: Path,
+    *,
+    commands: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """Verify nested `ord agent checkpoint` subcommands and `AGENT_TOOLS` appear in agent guides."""
+    errors: list[str] = []
+    m2_readme = root / "docs" / "m2" / "README.md"
+    agent_workflows = root / "docs" / "guides" / "agent-workflows.md"
+    toolsets_rs = root / "sidecars" / "ord-mcp" / "src" / "toolsets.rs"
+    guide_texts: dict[str, str] = {}
+    for label, path in (("docs/m2/README.md", m2_readme), ("docs/guides/agent-workflows.md", agent_workflows)):
+        if not path.is_file():
+            errors.append(f"Expected agent guide not found: {path.as_posix()}")
+        else:
+            guide_texts[label] = path.read_text(encoding="utf-8")
+
+    agent_spec = commands.get("agent") if commands else None
+    cp_spec = getattr(agent_spec, "subcommands", {}).get("checkpoint") if agent_spec is not None else None
+    visible_cp_subs = sorted(
+        sub for sub, sspec in getattr(cp_spec, "subcommands", {}).items()
+        if not getattr(sspec, "hidden", False) and not getattr(sspec, "is_alias", False)
+    )
+    for sub in visible_cp_subs:
+        pat = re.compile(rf"\bord\s+agent\s+checkpoint\s+{re.escape(sub)}\b")
+        for label, text in guide_texts.items():
+            if not pat.search(text):
+                errors.append(f"Nested subcommand `ord agent checkpoint {sub}` is missing from {label}.")
+
+    if not toolsets_rs.is_file():
+        errors.append(f"Expected MCP toolsets source not found: {toolsets_rs.as_posix()}")
+    elif "docs/guides/agent-workflows.md" in guide_texts:
+        stripped = _strip_comments(toolsets_rs.read_text(encoding="utf-8"))
+        m = re.search(r"\bconst\s+AGENT_TOOLS\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\];", stripped, re.DOTALL)
+        if not m:
+            errors.append(f"Could not locate `const AGENT_TOOLS` in {toolsets_rs.as_posix()}.")
+        else:
+            aw_text = guide_texts["docs/guides/agent-workflows.md"]
+            for tool in re.findall(r'"([a-z][a-z0-9_]*)"', m.group(1)):
+                if not re.search(rf"(?<![a-z0-9_]){re.escape(tool)}(?![a-z0-9_])", aw_text):
+                    errors.append(f"Agent MCP tool `{tool}` from `AGENT_TOOLS` is missing from docs/guides/agent-workflows.md.")
+    return errors
