@@ -895,38 +895,36 @@ pub(super) fn classify_file(
         return;
     }
     let lazy_abs = LazyPath::child(dir_abs, name_os);
-    if let Some((rec, id)) = known {
-        let current_fp = meta.fingerprint();
-        if input.old_state.is_fresh(rec, meta.len(), mtime, current_fp) {
-            let fp = meta.file_fingerprint(&lazy_abs, meta.len(), mtime);
-            if git_link_target.is_none()
-                && let (Some(oi), Some((ok, ot)), Some(ri)) =
-                    (lookup.old_idx, lookup.old_entry, lookup.rec_idx)
-                && let PathState::Normal(entry) = &rec.state
-                && ok == entry.kind
-                && *ot == entry.target
-                && rec.size == meta.len()
-                && rec.mtime_ns == mtime
-                && rec.fingerprint == fp
-            {
-                events.push(WalkEvent::FreshUnchanged {
-                    old_idx: oi,
-                    rec_idx: ri,
-                });
-            } else {
-                events.push(WalkEvent::FreshFile {
-                    path: path.to_vec(),
-                    size: meta.len(),
-                    mtime,
-                    fingerprint: fp,
-                    kind,
-                    git_link_target,
-                    id: id.clone(),
-                    rec_idx: lookup.rec_idx,
-                });
-            }
-            return;
+    if let Some((rec, id)) = known
+        && let Some(fp) = meta.fresh_fingerprint_if_unchanged(input.old_state, rec, mtime)
+    {
+        if git_link_target.is_none()
+            && let (Some(oi), Some((ok, ot)), Some(ri)) =
+                (lookup.old_idx, lookup.old_entry, lookup.rec_idx)
+            && let PathState::Normal(entry) = &rec.state
+            && ok == entry.kind
+            && *ot == entry.target
+            && rec.size == meta.len()
+            && rec.mtime_ns == mtime
+            && rec.fingerprint == fp
+        {
+            events.push(WalkEvent::FreshUnchanged {
+                old_idx: oi,
+                rec_idx: ri,
+            });
+        } else {
+            events.push(WalkEvent::FreshFile {
+                path: path.to_vec(),
+                size: meta.len(),
+                mtime,
+                fingerprint: fp,
+                kind,
+                git_link_target,
+                id: id.clone(),
+                rec_idx: lookup.rec_idx,
+            });
         }
+        return;
     }
 
     let est = usize::try_from(meta.len())

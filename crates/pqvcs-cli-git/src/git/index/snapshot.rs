@@ -303,49 +303,71 @@ pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
 /// Checks whether `.git/index` still matches `expected` while holding
 /// `.git/index.lock`.
 ///
-/// Compares `fs::metadata` first to short-circuit existence or size mismatches
-/// without reading the file. On Unix, when `(dev, ino, len, ctime, mtime)`
-/// match the snapshot and both `mtime` and `ctime` are strictly older than
-/// `expected.capture_time` (whole-second precision), skips the full disk read.
-/// On Windows, when regular-file identity (`volume_serial`, `file_index`,
-/// `len`, `mtime_ns`, `creation_time_ns`, `file_attributes`) matches the
-/// snapshot and `mtime_ns` is settled past the racy-timestamp margin relative
-/// to `expected.capture_time`, skips the full disk read. On other platforms or
-/// whenever timestamps are racy, `.git/index` is a reparse point, or metadata
-/// differs with the same size, falls back to reading `.git/index` and
-/// comparing bytes.
+/// On non-Windows platforms, compares `fs::metadata` first to short-circuit
+/// existence or size mismatches without reading the file; on Unix, when
+/// `(dev, ino, len, ctime, mtime)` match the snapshot and both `mtime` and
+/// `ctime` are strictly older than `expected.capture_time` (whole-second
+/// precision), skips the full disk read. On Windows, queries `.git/index` once
+/// via [`regular_file_info_for_path`] to handle `NotFound` and size mismatches
+/// without a separate `fs::metadata` open, and skips the full disk read when
+/// regular-file identity (`volume_serial`, `file_index`, `len`, `mtime_ns`,
+/// `creation_time_ns`, `file_attributes`) matches the snapshot and `mtime_ns`
+/// is settled past the racy-timestamp margin relative to
+/// `expected.capture_time`. On other platforms or whenever timestamps are racy,
+/// `.git/index` is a reparse point, or metadata differs with the same size,
+/// falls back to reading `.git/index` and comparing bytes.
 pub(super) fn index_matches_under_lock(
     git_dir: &Path,
     expected: &IndexSnapshot,
 ) -> Result<bool, CliError> {
     let index_path = git_dir.join("index");
-    let meta = match fs::metadata(&index_path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(expected.bytes.is_none());
+    #[cfg(not(windows))]
+    {
+        let meta = match fs::metadata(&index_path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(expected.bytes.is_none());
+            }
+            Err(e) => return Err(CliError::io(index_path.as_path(), e)),
+        };
+        let Some(expected_bytes) = expected.bytes.as_deref() else {
+            return Ok(false);
+        };
+        if meta.len() != expected_bytes.len() as u64 {
+            return Ok(false);
         }
-        Err(e) => return Err(CliError::io(index_path.as_path(), e)),
-    };
-    let Some(expected_bytes) = expected.bytes.as_deref() else {
-        return Ok(false);
-    };
-    if meta.len() != expected_bytes.len() as u64 {
-        return Ok(false);
-    }
-    #[cfg(unix)]
-    if let Some(exp_meta) = expected.metadata {
-        let cur_meta = IndexFileMetadata::from_fs(&meta);
-        if cur_meta == exp_meta && exp_meta.is_strictly_older_than(expected.capture_time) {
-            return Ok(true);
+        #[cfg(unix)]
+        if let Some(exp_meta) = expected.metadata {
+            let cur_meta = IndexFileMetadata::from_fs(&meta);
+            if cur_meta == exp_meta && exp_meta.is_strictly_older_than(expected.capture_time) {
+                return Ok(true);
+            }
         }
     }
     #[cfg(windows)]
-    if let Some(exp_meta) = expected.metadata
-        && let Ok(Some(info)) = regular_file_info_for_path(&index_path)
     {
-        let cur_meta = IndexFileMetadata::from_windows(info);
-        if cur_meta == exp_meta && exp_meta.is_strictly_older_than(expected.capture_time) {
-            return Ok(true);
+        match regular_file_info_for_path(&index_path) {
+            Ok(Some(info)) => {
+                let Some(expected_bytes) = expected.bytes.as_deref() else {
+                    return Ok(false);
+                };
+                if info.size != expected_bytes.len() as u64 {
+                    return Ok(false);
+                }
+                if let Some(exp_meta) = expected.metadata {
+                    let cur_meta = IndexFileMetadata::from_windows(info);
+                    if cur_meta == exp_meta
+                        && exp_meta.is_strictly_older_than(expected.capture_time)
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(expected.bytes.is_none());
+            }
+            Err(e) => return Err(CliError::io(index_path.as_path(), e)),
         }
     }
     #[cfg(debug_assertions)]

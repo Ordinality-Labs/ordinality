@@ -1,6 +1,7 @@
 use super::{
-    clear_readonly_no_follow, query_record_metadata, record_metadata_for_path,
-    regular_file_info_for_path, same_entry_no_follow,
+    clear_readonly_no_follow, filetime_ticks_to_unix_ns, query_record_metadata,
+    record_metadata_for_path, regular_file_info_for_file, regular_file_info_for_path,
+    same_entry_no_follow, WINDOWS_EPOCH_OFFSET_100NS,
 };
 use std::fs::{self, File, FileTimes};
 use std::io::{self, Write};
@@ -337,4 +338,41 @@ fn same_entry_no_follow_missing_paths_return_false() {
     assert!(!same_entry_no_follow(&existing, &missing_a).unwrap());
     assert!(!same_entry_no_follow(&missing_a, &existing).unwrap());
     assert!(!same_entry_no_follow(&missing_a, &missing_b).unwrap());
+}
+
+#[test]
+fn filetime_ticks_to_unix_ns_handles_pre_epoch_and_overflow() {
+    assert_eq!(filetime_ticks_to_unix_ns(0), 0);
+    assert_eq!(filetime_ticks_to_unix_ns(WINDOWS_EPOCH_OFFSET_100NS - 1), 0);
+    assert_eq!(filetime_ticks_to_unix_ns(WINDOWS_EPOCH_OFFSET_100NS), 0);
+    assert_eq!(
+        filetime_ticks_to_unix_ns(WINDOWS_EPOCH_OFFSET_100NS + 123),
+        12_300
+    );
+    assert_eq!(filetime_ticks_to_unix_ns(u64::MAX), 0);
+}
+
+#[test]
+fn regular_file_info_for_file_matches_path_and_survives_unlink() {
+    let dir = TestDir::new("for-file");
+    let file_path = dir.path().join("open-handle.txt");
+    let payload = b"open-handle-payload";
+    fs::write(&file_path, payload).unwrap();
+
+    let via_path = regular_file_info_for_path(&file_path)
+        .unwrap()
+        .expect("regular file must return WindowsFileInfo");
+    let file = File::open(&file_path).unwrap();
+    let via_file = regular_file_info_for_file(&file)
+        .unwrap()
+        .expect("open handle must return WindowsFileInfo");
+    assert_eq!(via_file, via_path);
+
+    // Unlink the path while keeping `file` open; querying the open handle must
+    // still succeed with the original file's identity and metadata.
+    fs::remove_file(&file_path).unwrap();
+    let after_unlink = regular_file_info_for_file(&file)
+        .unwrap()
+        .expect("open handle must still return WindowsFileInfo after unlink");
+    assert_eq!(after_unlink, via_path);
 }
