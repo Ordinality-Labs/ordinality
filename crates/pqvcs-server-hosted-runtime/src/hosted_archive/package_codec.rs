@@ -1,12 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use aws_lc_rs::digest;
-
 use crate::hosted_scope::HostedScopeService;
-use pqvcs_server_foundation::rec_codec::{
-    put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind,
-};
+use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader, RecordError};
 use pqvcs_server_proofs_change::change_proof::{
     evaluate_decoded_verified_with_object_lookup_and_times, extract_checked_object_closure_roots,
     ObjectLookup, ProofVerdict, RefusalCode,
@@ -20,9 +16,8 @@ use super::types::{
     ExportArtifact, ExportedProofSet, HostedArchiveError, ProofSetInput,
 };
 use super::{
-    ARCHIVE_PACKAGE_TAG, EXPORT_INPUT_TAG, EXPORT_PACKAGE_TAG, INTAKE_INPUT_TAG,
-    MAX_ARCHIVE_NAME_BYTES, MAX_ARCHIVE_OBJECTS_PER_PROOF, MAX_ARCHIVE_REQUEST_BYTES,
-    MAX_EXPORT_OBJECTS, MAX_SELECTED_PROOFS_PER_EXPORT,
+    ARCHIVE_PACKAGE_TAG, EXPORT_PACKAGE_TAG, MAX_ARCHIVE_NAME_BYTES, MAX_ARCHIVE_OBJECTS_PER_PROOF,
+    MAX_ARCHIVE_REQUEST_BYTES, MAX_EXPORT_OBJECTS, MAX_SELECTED_PROOFS_PER_EXPORT,
 };
 
 pub(super) fn validate_target(target: &[u8]) -> Result<(), HostedArchiveError> {
@@ -307,69 +302,8 @@ pub fn encode_export_package(
     Ok(out)
 }
 
-pub(super) fn update_u64(ctx: &mut digest::Context, v: u64) {
-    ctx.update(&v.to_be_bytes());
-}
-
-#[doc(hidden)]
-pub fn update_n(ctx: &mut digest::Context, v: usize) -> Result<(), RecordError> {
-    let n = u32::try_from(v).map_err(|_| RecordError::new(RecordErrorKind::Malformed, 0))?;
-    ctx.update(&n.to_be_bytes());
-    Ok(())
-}
-
-pub(super) fn update_b(ctx: &mut digest::Context, bytes: &[u8]) -> Result<(), RecordError> {
-    update_n(ctx, bytes.len())?;
-    ctx.update(bytes);
-    Ok(())
-}
-
-#[doc(hidden)]
-pub fn intake_input_digest(input: &ProofSetInput) -> Result<[u8; 48], HostedArchiveError> {
-    let mut ctx = digest::Context::new(&digest::SHA384);
-    ctx.update(INTAKE_INPUT_TAG);
-    let mut scope_bytes = Vec::new();
-    input.scope.encode(&mut scope_bytes)?;
-    ctx.update(&scope_bytes);
-    update_b(&mut ctx, &input.target)?;
-    update_b(&mut ctx, input.proof_name.as_bytes())?;
-    update_b(&mut ctx, &input.proof_bytes)?;
-    update_n(&mut ctx, input.objects.len())?;
-    for object in &input.objects {
-        update_b(&mut ctx, object.name.as_bytes())?;
-        update_u64(&mut ctx, object.kind.code());
-        update_u64(&mut ctx, object.class.code());
-        update_b(&mut ctx, &object.object_id)?;
-        update_b(&mut ctx, &object.bytes)?;
-        update_u64(&mut ctx, object.in_declared_closure as u64);
-    }
-    update_u64(&mut ctx, input.evaluation_time_ms.is_some() as u64);
-    update_u64(&mut ctx, input.evaluation_time_ms.unwrap_or(0));
-    update_n(&mut ctx, input.object_roots.len())?;
-    for root in &input.object_roots {
-        update_b(&mut ctx, root.as_bytes())?;
-    }
-    let digest = ctx.finish();
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    Ok(out)
-}
-
-pub(super) fn export_input_digest(
-    scope: &HostedScope,
-    proof_ids: &BTreeSet<[u8; 48]>,
-) -> Result<[u8; 48], HostedArchiveError> {
-    let mut out = Vec::new();
-    out.extend_from_slice(EXPORT_INPUT_TAG);
-    scope.encode(&mut out)?;
-    put_n(&mut out, proof_ids.len())?;
-    for proof_id in proof_ids {
-        put_b(&mut out, proof_id)?;
-    }
-    Ok(sha384(&out))
-}
-
 pub(super) fn decode_object(reader: &mut Reader<'_>) -> Result<ArchivedObject, HostedArchiveError> {
+    super::ARCHIVE_OBJECT_DECODE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     let at = reader.pos();
     let kind = ArchiveObjectKind::from_code(reader.u64()?)
         .ok_or(HostedArchiveError::MalformedInput("object kind"))?;
@@ -575,6 +509,145 @@ fn decode_archived_proof_set_with_closure(
         evaluation_time_ms,
         object_roots,
         objects,
+    })
+}
+
+pub(super) struct ScannedArchivePackage<'a> {
+    pub(super) scope: HostedScope,
+    pub(super) proof_id: [u8; 48],
+    pub(super) inventory_revision: u64,
+    pub(super) expires_at_ms: u64,
+    pub(super) prefix_slice: &'a [u8],
+    pub(super) objects_slice: &'a [u8],
+    pub(super) object_count: usize,
+    pub(super) aggregate_bytes: u64,
+    pub(super) portable_names: BTreeSet<String>,
+}
+
+/// Validates framing, metadata, ordering, and closure completeness on an
+/// already digest-verified archive package without copying object payloads or
+/// recomputing per-object SHA-384 digests.
+pub(super) fn scan_verified_archive_package_for_export<'a>(
+    bytes: &'a [u8],
+    cached_closure_roots: &OnceLock<BTreeSet<[u8; 48]>>,
+) -> Result<ScannedArchivePackage<'a>, HostedArchiveError> {
+    let mut reader = Reader::new(bytes);
+    reader.tag(ARCHIVE_PACKAGE_TAG)?;
+    let prefix_start = reader.pos();
+    let scope = HostedScope::decode(&mut reader)?;
+    validate_target(reader.b_max(MAX_ARCHIVE_NAME_BYTES)?.bytes)?;
+    let proof_id = reader.k()?;
+    let _proof_digest = reader.k()?;
+    let inventory_revision = reader.u64()?;
+    let _has_evaluation_time = reader.u64_range(0, 1)?;
+    let _evaluation_time_raw = reader.u64()?;
+    let roots_len = usize::try_from(reader.n()?)
+        .map_err(|_| HostedArchiveError::ResourceLimit("object roots"))?;
+    if roots_len > 512 {
+        return Err(HostedArchiveError::ResourceLimit("object roots"));
+    }
+    for _ in 0..roots_len {
+        let root_bytes = reader.b_max(MAX_ARCHIVE_NAME_BYTES)?.bytes;
+        let root = std::str::from_utf8(root_bytes)
+            .map_err(|_| HostedArchiveError::MalformedInput("object root"))?;
+        validate_name(root)?;
+    }
+    let prefix_slice = reader.since(prefix_start);
+    let _intake_time_ms = reader.u64()?;
+    let expires_at_ms = reader.u64()?;
+    let objects_start = reader.pos();
+    let object_len = usize::try_from(reader.n()?)
+        .map_err(|_| HostedArchiveError::ResourceLimit("archive object count"))?;
+    if object_len == 0 || object_len > MAX_ARCHIVE_OBJECTS_PER_PROOF {
+        return Err(HostedArchiveError::ResourceLimit("archive object count"));
+    }
+    let mut portable_names = BTreeSet::new();
+    let mut previous: Option<&'a str> = None;
+    let mut proof_count = 0_usize;
+    let mut first_proof_bytes: Option<&'a [u8]> = None;
+    let mut non_proof_ids = Vec::with_capacity(object_len.saturating_sub(1));
+    let mut aggregate_bytes = 0_u64;
+    for _ in 0..object_len {
+        let at = reader.pos();
+        let kind = ArchiveObjectKind::from_code(reader.u64()?)
+            .ok_or(HostedArchiveError::MalformedInput("object kind"))?;
+        let class_at = reader.pos();
+        let _class = EvidenceClass::from_code(reader.u64()?, class_at)?;
+        if at == usize::MAX {
+            return Err(HostedArchiveError::MalformedInput("object offset"));
+        }
+        let object_id = reader.k()?;
+        let name_bytes = reader.b_max(MAX_ARCHIVE_NAME_BYTES)?.bytes;
+        let name = std::str::from_utf8(name_bytes)
+            .map_err(|_| HostedArchiveError::MalformedInput("object name"))?;
+        validate_name(name)?;
+        let payload = reader.b()?.bytes;
+        if !portable_names.insert(name.to_ascii_lowercase()) {
+            return Err(HostedArchiveError::MalformedInput("duplicate object name"));
+        }
+        if let Some(before) = previous
+            && name <= before
+        {
+            return Err(HostedArchiveError::MalformedInput("object name ordering"));
+        }
+        previous = Some(name);
+        if kind == ArchiveObjectKind::Proof {
+            if object_id == proof_id {
+                proof_count = proof_count.saturating_add(1);
+            }
+            if first_proof_bytes.is_none() {
+                first_proof_bytes = Some(payload);
+            }
+        } else {
+            non_proof_ids.push(object_id);
+        }
+        aggregate_bytes = checked_u64_add(
+            aggregate_bytes,
+            u64_len(payload.len())?,
+            "export aggregate bytes",
+        )?;
+    }
+    let objects_slice = reader.since(objects_start);
+    reader.finish()?;
+    if proof_count != 1 {
+        return Err(HostedArchiveError::MalformedInput("proof object ordering"));
+    }
+    let closure_missing = |required: &BTreeSet<[u8; 48]>| -> bool {
+        if required.is_empty() {
+            return false;
+        }
+        let supplied: BTreeSet<[u8; 48]> = non_proof_ids
+            .iter()
+            .copied()
+            .filter(|id| required.contains(id))
+            .collect();
+        *required != supplied
+    };
+    if let Some(required) = cached_closure_roots.get() {
+        if closure_missing(required) {
+            return Err(HostedArchiveError::ProofIncomplete);
+        }
+    } else {
+        let Some(proof_bytes) = first_proof_bytes else {
+            return Err(HostedArchiveError::MalformedInput("proof object ordering"));
+        };
+        let required = extract_checked_object_closure_roots(proof_bytes)
+            .map_err(|error| HostedArchiveError::ProofRefused(error.code_str()))?;
+        if closure_missing(&required) {
+            return Err(HostedArchiveError::ProofIncomplete);
+        }
+        let _ = cached_closure_roots.set(required);
+    }
+    Ok(ScannedArchivePackage {
+        scope,
+        proof_id,
+        inventory_revision,
+        expires_at_ms,
+        prefix_slice,
+        objects_slice,
+        object_count: object_len,
+        aggregate_bytes,
+        portable_names,
     })
 }
 
