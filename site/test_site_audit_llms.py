@@ -60,10 +60,11 @@ class SiteAuditLlmsTests(unittest.TestCase):
                 f"Expected /llms-full.txt <= 46,000 bytes, got {len(llms_full_bytes)}",
             )
             for expected_surface in (
+                "sidecars/ord-tui/README.md",
                 "sidecars/ord-mcp/README.md",
+                "editors/vscode/README.md",
                 "editors/neovim/README.md",
-                "ord-tui",
-                "editors/vscode",
+                "actions/sign/README.md",
                 "actions/verify-proof/README.md",
                 "actions/verify-provenance/README.md",
                 "examples/parallel-agents-demo/README.md",
@@ -72,8 +73,14 @@ class SiteAuditLlmsTests(unittest.TestCase):
                 "deploy/helm/ordinality-appliance/README.md",
                 "LICENSE-COMMERCIAL",
                 "SUPPORT.md",
+                "docs/README.md",
             ):
                 self.assertIn(expected_surface, llms_txt)
+            self.assertNotIn("docs/index.md", llms_txt)
+            self.assertIn("docs/README.md", llms_full)
+            self.assertNotIn("docs/index.md", llms_full)
+            self.assertIn("## Ordinality Workbench", llms_full)
+            self.assertIn("URL: https://ordinality.dev/workbench/", llms_full)
 
             for cli in (
                 "`ord proof verify <proof.ocp> --trust-anchors <dir>`",
@@ -97,6 +104,9 @@ class SiteAuditLlmsTests(unittest.TestCase):
                 "Signed Pilot license ready",
                 "Open Stripe Customer Portal",
                 "Reset filter",
+                "Try probe",
+                "JavaScript is disabled",
+                "Run fixture",
             ):
                 self.assertNotIn(hidden, llms_full)
 
@@ -110,11 +120,23 @@ class SiteAuditLlmsTests(unittest.TestCase):
 
             # Live billing mode build
             self._build_site(tmp_root, site_copy, {"ORD_BILLING_ENABLED": "1"})
-            live_full = (site_copy / "dist" / "public" / "llms-full.txt").read_text(encoding="utf-8")
+            live_full_bytes = (site_copy / "dist" / "public" / "llms-full.txt").read_bytes()
+            live_full = live_full_bytes.decode("utf-8")
+            self.assertLessEqual(
+                len(live_full_bytes),
+                46000,
+                f"Expected live /llms-full.txt <= 46,000 bytes, got {len(live_full_bytes)}",
+            )
+            self.assertIn("## Ordinality Workbench", live_full)
+            self.assertIn("URL: https://ordinality.dev/workbench/", live_full)
             self.assertIn("Continue to Stripe Checkout", live_full)
             self.assertIn("Send verification code", live_full)
             self.assertIn("Open Stripe Customer Portal", live_full)
             self.assertIn("10 seats × $49/mo × 12 months · 10 repos", live_full)
+            self.assertNotIn("Try probe", live_full)
+            self.assertNotIn("JavaScript is disabled", live_full)
+            self.assertNotIn("Run fixture", live_full)
+            self.assertNotIn("Reset filter", live_full)
             self.assertNotIn("Self-serve checkout is currently in preview contact mode", live_full)
             self.assertNotIn("Automated online Pilot issuance is disabled during preview mode", live_full)
             self.assertNotIn("Online License Portal sign-in is disabled during preview mode", live_full)
@@ -147,6 +169,15 @@ const sample = [
   '<aside hidden="until-found">Drop until-found</aside>',
   '<input type="text" value="secret" hidden><span>Keep after void</span>',
   '<div aria-hidden="false" data-hidden="1" aria-label="show hidden">Keep non-hidden</div>',
+  '<noscript><p>JavaScript is disabled. Fallback text.</p></noscript>',
+  '<button type="button" class="copy">Copy</button>',
+  '<button type="button" class="pill-control capability-probe">Try probe</button>',
+  '<button type="button" class="pill-control filter-btn">Core CLI</button>',
+  '<button type="button" class="sandbox-btn primary fixture-run">Run fixture</button>',
+  '<button type="button" class="pill-control fixture-format">JSON</button>',
+  '<button type="button" class="pill-control docs-filter-reset">Reset filter</button>',
+  '<button type="submit" class="btn">Continue to Stripe Checkout</button>',
+  '<button type="button" class="history-item">Save dashboard</button>',
   '<p>Run <code>ord proof verify &lt;proof.ocp&gt; --trust-anchors &lt;dir&gt;</code> &amp; check 10 &times; 12 <a href="#sec">Jump</a></p>'
 ].join('\n');
 
@@ -165,8 +196,16 @@ const md = htmlToMarkdown('https://ordinality.dev', sample, '/pricing/');
 assert.ok(md.includes('`ord proof verify <proof.ocp> --trust-anchors <dir>`'));
 assert.ok(md.includes('10 × 12'));
 assert.ok(md.includes('[Jump](https://ordinality.dev/pricing/#sec)'));
+assert.ok(md.includes('Continue to Stripe Checkout'));
+assert.ok(md.includes('Save dashboard'));
 assert.ok(!md.includes('nested 1'));
 assert.ok(!md.includes('Drop until-found'));
+assert.ok(!md.includes('JavaScript is disabled'));
+assert.ok(!md.includes('Try probe'));
+assert.ok(!md.includes('Core CLI'));
+assert.ok(!md.includes('Run fixture'));
+assert.ok(!md.includes('Reset filter'));
+assert.ok(!md.includes('JSON'));
 """
         proc = subprocess.run(
             ["node", "--input-type=module", "-e", script, str(site_audit.SITE_DIR / "build_llms.mjs")],
@@ -184,6 +223,14 @@ assert.ok(!md.includes('Drop until-found'));
             ("undecoded_entity", "llms-full.txt", lambda s: s + "\n10 &times; 12\n", "undecoded HTML entity"),
             ("relative_anchor", "llms-full.txt", lambda s: s + "\n[Jump](#broken)\n", "unresolved fragment-only Markdown link"),
             ("missing_companion", "llms.txt", lambda s: s.replace("sidecars/ord-mcp/README.md", "sidecars/removed/README.md"), "sidecars/ord-mcp/README.md"),
+            ("missing_sign_action", "llms.txt", lambda s: s.replace("actions/sign/README.md", "actions/removed/README.md"), "actions/sign/README.md"),
+            ("missing_tui_readme", "llms.txt", lambda s: s.replace("sidecars/ord-tui/README.md", "sidecars/removed/README.md"), "sidecars/ord-tui/README.md"),
+            ("missing_vscode_readme", "llms.txt", lambda s: s.replace("editors/vscode/README.md", "editors/removed/README.md"), "editors/vscode/README.md"),
+            ("raw_docs_index_llms", "llms.txt", lambda s: s.replace("docs/README.md", "docs/index.md", 1), "raw docs/index.md"),
+            ("raw_docs_index_full", "llms-full.txt", lambda s: s.replace("docs/README.md", "docs/index.md", 1), "raw docs/index.md"),
+            ("missing_workbench_section", "llms-full.txt", lambda s: s.replace("## Ordinality Workbench", "## Removed Section"), "missing ## Ordinality Workbench"),
+            ("leaked_try_probe", "llms-full.txt", lambda s: s + "\nTry probe\n", "Try probe"),
+            ("leaked_noscript", "llms-full.txt", lambda s: s + "\nJavaScript is disabled.\n", "JavaScript is disabled"),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             tmp_root, site_copy = self._copy_site_and_prototypes(tmp)
