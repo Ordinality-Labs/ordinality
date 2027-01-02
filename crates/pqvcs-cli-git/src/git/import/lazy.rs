@@ -5,20 +5,31 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
-use pqvcs_kernel::git::GitSyncRecord;
+use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitId, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Tree, View};
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
 
 use super::super::attributes::AttributesLoader;
 use super::super::binary::Git;
 use super::super::config::GitConfig;
 use super::super::convert::{self, AttributeScratch, FilterState};
 use super::super::drift::{ParkedName, ParkedNumbering};
+use super::super::mapping::Mapping;
 use super::super::objects::CatFile;
 use super::super::refs::{self, GitState};
 use super::super::tree_summary_cache::TreeSummaryCache;
-use super::{load, store, ParsedGitTreeCache, ProbeCache, TreeBudgetCache};
+use super::walk::Walk;
+use super::{effective_parents, load, store, ParsedGitTreeCache, ProbeCache, TreeBudgetCache};
+
+/// Maximum number of missing-tree frontier fetch rounds before failing fast.
+const MAX_PROMISOR_TREE_FETCH_PASSES: usize = 64;
+
+/// Maximum number of object IDs passed to a single `git fetch` invocation.
+/// Kept well below the 32,767-character Windows `CreateProcessW` limit for both
+/// SHA-1 and SHA-256 repositories.
+const PROMISOR_FETCH_CHUNK_SIZE: usize = 200;
 
 /// Lazily initializes a [`CatFile`] reader configured with
 /// `--no-replace-objects`, reading loose and packed objects in-process and only
@@ -52,6 +63,48 @@ impl<'a> LazyCatFile<'a> {
                 )?)),
         }
     }
+
+    pub(super) fn ensure_promisor_objects(
+        &mut self,
+        object_store: &dyn ObjectStore,
+        mapping: &Mapping,
+        shallow: &HashSet<GitId>,
+        walk: &Walk,
+        caches: &mut ImportCaches,
+    ) -> Result<(), CliError> {
+        let git = self.git;
+        let cfg = self.cfg;
+        let reader = self.get_mut()?;
+        ensure_promisor_objects_batched(
+            git,
+            cfg,
+            object_store,
+            mapping,
+            shallow,
+            walk,
+            reader,
+            &mut caches.tree_cache,
+        )
+    }
+}
+
+fn promisor_remote_name(cfg: &GitConfig) -> String {
+    cfg.partial_clone_remote
+        .as_deref()
+        .map(|r| String::from_utf8_lossy(r).into_owned())
+        .unwrap_or_else(|| "origin".to_owned())
+}
+
+fn missing_promisor_objects_error(cfg: &GitConfig, missing_count: usize) -> CliError {
+    let remote = promisor_remote_name(cfg);
+    CliError::Git {
+        command: "fetch".to_owned(),
+        status: None,
+        stderr: format!(
+            "partial-clone repository is missing {missing_count} promisor object(s) from remote '{remote}'; \
+             reconnect and run 'git fetch --refetch {remote}' or 'ord git fetch' to materialize missing objects"
+        ),
+    }
 }
 
 /// Batch-fetches specific missing promisor Git object IDs from the configured
@@ -62,7 +115,16 @@ impl<'a> LazyCatFile<'a> {
 pub(crate) fn fetch_promisor_objects_batched(
     git: &Git,
     cfg: &GitConfig,
-    oids: &[pqvcs_kernel::git::GitId],
+    oids: &[GitId],
+) -> Result<(), CliError> {
+    fetch_promisor_objects_batched_with_filter(git, cfg, oids, None)
+}
+
+fn fetch_promisor_objects_batched_with_filter(
+    git: &Git,
+    cfg: &GitConfig,
+    oids: &[GitId],
+    filter: Option<&str>,
 ) -> Result<(), CliError> {
     if oids.is_empty() {
         return Ok(());
@@ -75,29 +137,30 @@ pub(crate) fn fetch_promisor_objects_batched(
             missing.push(hex_id);
         }
     }
-    fetch_promisor_hexes_batched(git, cfg, &missing)
+    fetch_promisor_hexes_batched(git, cfg, &missing, filter)
 }
 
 fn fetch_promisor_hexes_batched(
     git: &Git,
     cfg: &GitConfig,
     missing: &[String],
+    filter: Option<&str>,
 ) -> Result<(), CliError> {
     if missing.is_empty() {
         return Ok(());
     }
-    let remote = cfg
-        .partial_clone_remote
-        .as_deref()
-        .map(|r| String::from_utf8_lossy(r).into_owned())
-        .unwrap_or_else(|| "origin".to_owned());
-    for chunk in missing.chunks(200) {
+    let remote = promisor_remote_name(cfg);
+    let filter_arg = filter.map(|spec| format!("--filter={spec}"));
+    for chunk in missing.chunks(PROMISOR_FETCH_CHUNK_SIZE) {
         let mut fetch_args: Vec<&std::ffi::OsStr> = vec![
             std::ffi::OsStr::new("fetch"),
             std::ffi::OsStr::new("--no-tags"),
             std::ffi::OsStr::new("--no-write-fetch-head"),
-            std::ffi::OsStr::new(remote.as_str()),
         ];
+        if let Some(arg) = filter_arg.as_deref() {
+            fetch_args.push(std::ffi::OsStr::new(arg));
+        }
+        fetch_args.push(std::ffi::OsStr::new(remote.as_str()));
         for oid in chunk {
             fetch_args.push(std::ffi::OsStr::new(oid.as_str()));
         }
@@ -117,45 +180,159 @@ fn fetch_promisor_hexes_batched(
     Ok(())
 }
 
-/// Checks whether any non-blob objects (commits/trees) reachable from `commits`
-/// are missing locally in a partial-clone promisor repository and, if so,
-/// batch-fetches only those non-blob objects.
+/// Checks in-process whether any tree objects reachable from `walk.order` are
+/// missing locally in a partial-clone promisor repository and, if so,
+/// batch-fetches only those missing trees in chunks of 200 with
+/// `--filter=blob:none` before reloading `reader`'s `PackStore`.
 ///
 /// Missing blobs are intentionally NOT fetched here so partial/sparse clones
 /// and offline imports can record canonical `GitPromisorRef` targets instead
 /// of downloading omitted blobs.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ensure_promisor_objects_batched(
     git: &Git,
     cfg: &GitConfig,
-    commits: &[pqvcs_kernel::git::GitId],
+    object_store: &dyn ObjectStore,
+    mapping: &Mapping,
+    shallow: &HashSet<GitId>,
+    walk: &Walk,
+    reader: &mut CatFile,
+    tree_cache: &mut ParsedGitTreeCache,
 ) -> Result<(), CliError> {
-    if !cfg.is_partial_clone() || commits.is_empty() {
+    if !cfg.is_partial_clone() || walk.order.is_empty() {
         return Ok(());
     }
-    let commit_hexes: Vec<String> = commits.iter().map(|id| hex::encode(id.bytes())).collect();
-    let mut rev_list_args: Vec<&std::ffi::OsStr> = vec![
-        std::ffi::OsStr::new("rev-list"),
-        std::ffi::OsStr::new("--objects"),
-        std::ffi::OsStr::new("--filter=blob:none"),
-        std::ffi::OsStr::new("--missing=print"),
-        std::ffi::OsStr::new("--no-walk"),
-    ];
-    for hex_id in &commit_hexes {
-        rev_list_args.push(std::ffi::OsStr::new(hex_id.as_str()));
-    }
-    let output = git.run_no_lazy_fetch(&rev_list_args, b"")?;
-    let mut missing: Vec<String> = Vec::new();
-    for line in output.split(|&b| b == b'\n') {
-        if let Some(rest) = line.strip_prefix(b"?")
-            && let Ok(oid_str) = std::str::from_utf8(rest)
+
+    let mut frontier: Vec<(GitId, Option<GitId>)> = Vec::with_capacity(walk.order.len());
+    for commit_id in &walk.order {
+        let body = walk
+            .bodies
+            .get(commit_id)
+            .ok_or(CliError::GitData("walked commit body missing"))?;
+        let parsed = parse_commit_body(commit_id.format(), body).map_err(KernelError::from)?;
+        let git_parents = effective_parents(commit_id, &parsed.parents, shallow);
+        let parent_git_tree = if let Some(parent) = git_parents.first()
+            && mapping.revision_for_git(parent).is_some()
+            && let Some(record_id) = mapping.commit_record(parent)
         {
-            let trimmed = oid_str.trim();
-            if !trimmed.is_empty() {
-                missing.push(trimmed.to_owned());
+            let record: GitCommitRecord = load(object_store, record_id)?;
+            if record.body.is_empty() {
+                None
+            } else {
+                Some(
+                    parse_commit_body(commit_id.format(), &record.body)
+                        .map_err(KernelError::from)?
+                        .tree,
+                )
+            }
+        } else {
+            None
+        };
+        frontier.push((parsed.tree, parent_git_tree));
+    }
+
+    let mut visited: HashSet<GitId> = HashSet::new();
+    let mut last_fetched: HashSet<GitId> = HashSet::new();
+
+    for pass in 0..=MAX_PROMISOR_TREE_FETCH_PASSES {
+        let mut work: Vec<(GitId, Option<GitId>)> = Vec::with_capacity(frontier.len());
+        for item in frontier.into_iter().rev() {
+            work.push(item);
+        }
+        let mut missing_this_pass: Vec<GitId> = Vec::new();
+        let mut missing_seen: HashSet<GitId> = HashSet::new();
+        let mut next_frontier: Vec<(GitId, Option<GitId>)> = Vec::new();
+
+        while let Some((tree_id, parent_tree_id)) = work.pop() {
+            if visited.contains(&tree_id) || missing_seen.contains(&tree_id) {
+                continue;
+            }
+            if parent_tree_id.as_ref() == Some(&tree_id) {
+                if tree_cache
+                    .get_or_parse_local(reader, cfg.object_format, &tree_id)?
+                    .is_some()
+                {
+                    visited.insert(tree_id);
+                } else {
+                    missing_seen.insert(tree_id.clone());
+                    missing_this_pass.push(tree_id.clone());
+                    next_frontier.push((tree_id, None));
+                }
+                continue;
+            }
+
+            let Some(entries) =
+                tree_cache.get_or_parse_local(reader, cfg.object_format, &tree_id)?
+            else {
+                missing_seen.insert(tree_id.clone());
+                missing_this_pass.push(tree_id.clone());
+                next_frontier.push((tree_id, parent_tree_id));
+                continue;
+            };
+            visited.insert(tree_id);
+
+            if !entries.iter().any(|entry| entry.mode == 0o040000) {
+                continue;
+            }
+
+            let parent_entries = match parent_tree_id.as_ref() {
+                Some(parent_id) => {
+                    tree_cache.get_or_parse_local(reader, cfg.object_format, parent_id)?
+                }
+                None => None,
+            };
+
+            if let Some(parent_entries) = parent_entries.as_ref() {
+                let parent_dirs: HashMap<&[u8], &GitId> = parent_entries
+                    .iter()
+                    .filter(|entry| entry.mode == 0o040000)
+                    .map(|entry| (entry.name.as_slice(), &entry.id))
+                    .collect();
+                for entry in entries.iter().rev() {
+                    if entry.mode != 0o040000 {
+                        continue;
+                    }
+                    let parent_child = parent_dirs.get(entry.name.as_slice()).copied();
+                    if parent_child == Some(&entry.id) {
+                        continue;
+                    }
+                    if !visited.contains(&entry.id) && !missing_seen.contains(&entry.id) {
+                        work.push((entry.id.clone(), parent_child.cloned()));
+                    }
+                }
+            } else {
+                for entry in entries.iter().rev() {
+                    if entry.mode != 0o040000 {
+                        continue;
+                    }
+                    if !visited.contains(&entry.id) && !missing_seen.contains(&entry.id) {
+                        work.push((entry.id.clone(), None));
+                    }
+                }
             }
         }
+
+        if missing_this_pass.is_empty() {
+            return Ok(());
+        }
+        if pass == MAX_PROMISOR_TREE_FETCH_PASSES
+            || missing_this_pass.iter().any(|id| last_fetched.contains(id))
+        {
+            return Err(missing_promisor_objects_error(cfg, missing_this_pass.len()));
+        }
+
+        fetch_promisor_objects_batched_with_filter(
+            git,
+            cfg,
+            &missing_this_pass,
+            Some("blob:none"),
+        )?;
+        reader.reload_packs();
+        last_fetched = missing_this_pass.into_iter().collect();
+        frontier = next_frontier;
     }
-    fetch_promisor_hexes_batched(git, cfg, &missing)
+
+    Ok(())
 }
 
 /// Commit-import and working-copy checkout caches, initialized on demand only
