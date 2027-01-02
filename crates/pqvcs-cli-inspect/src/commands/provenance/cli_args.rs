@@ -1,10 +1,24 @@
 //! Manual `clap` trait implementations for `provenance`.
 
-use super::{ProvenanceArgs, ProvenanceFormat};
+use super::ProvenanceArgs;
+
+/// Output format for `ord provenance`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProvenanceFormat {
+    /// Human-readable plain text summary.
+    #[default]
+    Text,
+    /// Markdown summary suitable for pull request descriptions.
+    Markdown,
+    /// Stable `ordinality.cli.v1` JSON envelope.
+    Json,
+    /// Self-contained offline HTML5 viewer report.
+    Html,
+}
 
 impl clap::ValueEnum for ProvenanceFormat {
     fn value_variants<'a>() -> &'a [Self] {
-        &[Self::Text, Self::Markdown, Self::Json]
+        &[Self::Text, Self::Markdown, Self::Json, Self::Html]
     }
 
     fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
@@ -16,6 +30,8 @@ impl clap::ValueEnum for ProvenanceFormat {
                 .help("Markdown summary suitable for pull request descriptions"),
             Self::Json => clap::builder::PossibleValue::new("json")
                 .help("Stable `ordinality.cli.v1` JSON envelope"),
+            Self::Html => clap::builder::PossibleValue::new("html")
+                .help("Self-contained offline HTML5 viewer report"),
         })
     }
 }
@@ -44,7 +60,7 @@ impl clap::Args for ProvenanceArgs {
                         })
                         .as_str()
                 })
-                .help("Output format (`text`, `markdown`, or `json`)"),
+                .help("Output format (`text`, `markdown`, `json`, or `html`)"),
         );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("require_trusted").long("require-trusted").help("Fail with exit code 1 if any human signer or agent delegator in the revset is untrusted or revoked"));
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("fail_on_revoked").long("fail-on-revoked").help("Fail with exit code 1 if any human signer or agent delegator in the revset is revoked"));

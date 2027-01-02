@@ -30,11 +30,44 @@ pub enum ProofCommand {
     Show(ShowArgs),
 }
 
+/// Output format for `ord proof show` and `ord proof verify`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ProofFormat {
+    /// Human-readable styled terminal output.
+    #[default]
+    Text,
+    /// Stable `ordinality.cli.v1` JSON output.
+    Json,
+    /// Self-contained offline HTML5 viewer report.
+    Html,
+}
+
+impl clap::ValueEnum for ProofFormat {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Text, Self::Json, Self::Html]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(match self {
+            Self::Text => {
+                clap::builder::PossibleValue::new("text").help("Human-readable terminal output")
+            }
+            Self::Json => {
+                clap::builder::PossibleValue::new("json").help("Stable JSON output envelope")
+            }
+            Self::Html => clap::builder::PossibleValue::new("html")
+                .help("Self-contained offline HTML5 viewer report"),
+        })
+    }
+}
+
 /// Arguments of `ord proof show`.
 #[derive(Debug)]
 pub struct ShowArgs {
     /// Canonical `.ocp` proof bundle to inspect.
     pub path: PathBuf,
+    /// Output format (`text`, `json`, or `html`).
+    pub(crate) format: ProofFormat,
 }
 
 /// Runs a proof command.
@@ -74,10 +107,14 @@ fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let envelope = change_proof::decode(&bytes).map_err(|error| {
         CliError::ProofShowInvalid(format!("{} at {}", error.code_str(), error.field))
     })?;
-    if ctx.is_json() {
+    let is_json = ctx.is_json() || args.format == ProofFormat::Json;
+    if is_json {
         json::print_success_stream(ctx, "proof show", |w| {
             w.object(|obj| write_projection_json(obj, &envelope));
         })
+    } else if args.format == ProofFormat::Html {
+        let html = html_export::render_html(&envelope, &args.path);
+        ctx.print_stdout(&html)
     } else {
         let rendered = render_styled(&envelope, ctx.presentation().style());
         super::log::print_paged(&rendered, ctx)
@@ -456,6 +493,23 @@ impl clap::Args for ShowArgs {
                 .value_name("PATH")
                 .help("Canonical `.ocp` proof bundle to inspect"),
         );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::value_enum::<ProofFormat>("format")
+                .long("format")
+                .value_name("FORMAT")
+                .conflicts_with("json")
+                .default_value({
+                    static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                    DEFAULT
+                        .get_or_init(|| {
+                            clap::ValueEnum::to_possible_value(&ProofFormat::Text)
+                                .map(|v| v.get_name().to_owned())
+                                .unwrap_or_default()
+                        })
+                        .as_str()
+                })
+                .help("Output format (`text`, `json`, or `html`)"),
+        );
         cmd
     }
 
@@ -472,6 +526,7 @@ impl clap::FromArgMatches for ShowArgs {
     fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
         Ok(Self {
             path: pqvcs_cli_runtime::cli_args::take_req(matches, "path")?,
+            format: pqvcs_cli_runtime::cli_args::take_req(matches, "format")?,
         })
     }
 
@@ -481,5 +536,6 @@ impl clap::FromArgMatches for ShowArgs {
     }
 }
 
+mod html_export;
 #[cfg(test)]
 mod tests;

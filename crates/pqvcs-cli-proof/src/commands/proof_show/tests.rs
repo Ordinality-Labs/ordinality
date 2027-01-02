@@ -191,3 +191,35 @@ fn proof_show_omits_an_ok_result_from_first_refusal() {
     });
     assert!(render_projection_json(&envelope).ends_with("\"first_refusal\":null}"));
 }
+
+#[test]
+fn proof_show_html_is_strictly_diagnostic_and_escapes_untrusted_inputs() {
+    use std::path::Path;
+
+    let mut envelope = sample();
+    if let Some(warrant) = envelope
+        .records
+        .iter_mut()
+        .find(|r| r.kind == RecordKind::Warrant)
+    {
+        warrant.fields.retain(|f| f.id != 13);
+        warrant.fields.push(PccField {
+            id: 13,
+            value: PccValue::BytesList(vec![b"src/</script><img src=x>\"'\x1b[31m.rs".to_vec()]),
+        });
+    }
+    let html = super::html_export::render_html(&envelope, Path::new("dir/bundle\"<test>.ocp"));
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(!html.contains("http://"));
+    assert!(!html.contains("https://"));
+    assert!(html.contains("DIAGNOSTIC ONLY (UNVERIFIED)"));
+    assert!(html.contains("diagnostic_only: true"));
+    assert!(!html.contains("ACCEPTED (EXIT 0)"));
+    assert!(!html.contains("class=\"badge badge-ok\""));
+    assert!(html.contains("ord proof verify"));
+    assert!(html.contains("refs/heads/main"));
+    assert!(html.contains("ERR_ACW_SCOPE"));
+    assert!(!html.contains("<img src=x>"));
+    assert!(!html.contains("</script><img"));
+    assert!(html.contains("\\x1b[31m"));
+}

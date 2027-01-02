@@ -1,4 +1,4 @@
-//! `ord provenance <REVSET> [--format text|markdown|json]`: summarize signed
+//! `ord provenance <REVSET> [--format text|markdown|json|html]`: summarize signed
 //! human and agent provenance across a revision range.
 //!
 //! Runs read-only under `LockMode::Read` with no working-copy snapshot, and
@@ -40,17 +40,7 @@ use crate::wc::tree::TreeCache;
 pub const ADVISORY_NOTE: &str =
     "Git author fields and Git trailers are advisory claims until verified offline by 'ord verify' or 'ord proof verify'.";
 
-/// Output format for `ord provenance`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ProvenanceFormat {
-    /// Human-readable plain text summary.
-    #[default]
-    Text,
-    /// Markdown summary suitable for pull request descriptions.
-    Markdown,
-    /// Stable `ordinality.cli.v1` JSON envelope.
-    Json,
-}
+pub use cli_args::ProvenanceFormat;
 
 /// Arguments of `ord provenance`.
 ///
@@ -62,7 +52,7 @@ pub enum ProvenanceFormat {
 pub struct ProvenanceArgs {
     /// Revision or revset expression to summarize (for example `main..@`).
     pub revset: String,
-    /// Output format (`text`, `markdown`, or `json`).
+    /// Output format (`text`, `markdown`, `json`, or `html`).
     pub format: ProvenanceFormat,
     /// Fail with exit code 1 if any human signer or agent delegator in the revset is untrusted or revoked.
     pub require_trusted: bool,
@@ -234,6 +224,7 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
     } else {
         match args.format {
             ProvenanceFormat::Markdown => ctx.print_human(&render_markdown(&report)),
+            ProvenanceFormat::Html => ctx.print_stdout(&html_export::render_html(&report)),
             ProvenanceFormat::Text | ProvenanceFormat::Json => {
                 let output = render_text_styled(&report, ctx.presentation().style());
                 print_paged(&output, ctx)
@@ -910,3 +901,4 @@ mod tests {
 }
 
 mod cli_args;
+mod html_export;

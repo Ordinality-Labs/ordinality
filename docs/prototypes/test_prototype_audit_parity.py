@@ -21,6 +21,7 @@ try:
         audit_html_dag_viewer,
         audit_html_op_timeline_viewer,
         audit_html_rehearse_viewer,
+        audit_html_shared_viewer,
     )
     from docs.prototypes.prototype_content_audit import (
         audit_cli_commands,
@@ -42,6 +43,7 @@ except ModuleNotFoundError:
         audit_html_dag_viewer,
         audit_html_op_timeline_viewer,
         audit_html_rehearse_viewer,
+        audit_html_shared_viewer,
     )
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         audit_cli_commands,
@@ -438,6 +440,41 @@ class PrototypeAuditParityTest(unittest.TestCase):
             self.assertGreaterEqual(bad_report["focus_error_count"], 2)
             self.assertGreaterEqual(bad_report["token_error_count"], 2)
             self.assertGreaterEqual(bad_report["aria_error_count"], 1)
+            self.assertGreaterEqual(bad_report["a11y_error_count"], 2)
+
+    def test_html_shared_viewer_audit_passes_shipped_sources_and_rejects_regressions(self) -> None:
+        report = audit_html_shared_viewer(SUITE_CLUTTER_PATTERNS)
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["clutter_count"], 0)
+        self.assertEqual(report["rgba_count"], 0)
+        self.assertEqual(report["focus_error_count"], 0)
+        self.assertEqual(report["contrast_error_count"], 0)
+        self.assertEqual(report["token_error_count"], 0)
+        self.assertEqual(report["aria_error_count"], 0)
+        self.assertEqual(report["a11y_error_count"], 0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bad_styles = tmp / "styles.rs"
+            bad_script = tmp / "script.rs"
+            bad_html = tmp / "html_viewer.rs"
+            bad_styles.write_text(
+                'pub(crate) const BASE_CSS: &str = r#"\n'
+                ":root { --accent: #4f46e5; --bg: rgba(255,255,255,0.9); }\n"
+                ".btn { box-shadow: 0 2px 4px #000; outline: none; transition: color 0.1s; }\n"
+                '"#;\n',
+                encoding="utf-8",
+            )
+            bad_script.write_text('pub(crate) const BASE_JS: &str = r#"function noop() {}"#;\n', encoding="utf-8")
+            bad_html.write_text('let s = "<div>bad</div>";\n', encoding="utf-8")
+            bad_report = audit_html_shared_viewer(
+                SUITE_CLUTTER_PATTERNS, styles_rs=bad_styles, script_rs=bad_script, html_rs=bad_html
+            )
+            self.assertFalse(bad_report["passed"])
+            self.assertGreaterEqual(bad_report["clutter_count"], 2)
+            self.assertGreaterEqual(bad_report["rgba_count"], 1)
+            self.assertGreaterEqual(bad_report["focus_error_count"], 2)
+            self.assertGreaterEqual(bad_report["token_error_count"], 2)
             self.assertGreaterEqual(bad_report["a11y_error_count"], 2)
 
     def test_auto_discovery_passive_panel_and_checkbox_target_size_regressions(self) -> None:

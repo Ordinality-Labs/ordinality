@@ -17,6 +17,7 @@ use pqvcs_wire_proofs::offline_bundle::{
 use pqvcs_wire_proofs::protected_proof::{WitnessTrustAnchors, MAX_TRUST_ANCHORS_BYTES};
 
 use super::proof_output;
+use super::proof_show::ProofFormat;
 use super::proof_trust;
 use super::proof_verify_decode::{
     detect_proof_version, load_verify_repo_config, load_verify_witness_trust_anchors,
@@ -26,6 +27,7 @@ use super::RunContext;
 use crate::error::CliError;
 use crate::repo::{Config, Repo};
 
+pub(crate) mod html_export;
 mod objects;
 
 #[cfg(all(test, unix))]
@@ -52,6 +54,8 @@ pub struct ProofVerifyArgs {
     pub witness_trust_anchors: Option<PathBuf>,
     /// Logical evaluation time for warrant predicates.
     pub evaluation_time: Option<u64>,
+    /// Output format (`text`, `json`, or `html`).
+    pub(crate) format: ProofFormat,
 }
 
 pub(crate) const MAX_REPO_CONFIG_BYTES: u64 = 4096;
@@ -176,6 +180,13 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
         validate_read_only(root)?;
     }
     let style = ctx.presentation().style();
+    let is_json = ctx.is_json() || args.format == ProofFormat::Json;
+    let is_html = !is_json && args.format == ProofFormat::Html;
+    let cli_command = if is_html {
+        html_export::build_cli_command(args)
+    } else {
+        String::new()
+    };
     let bundle_path = ctx.resolve_external(&args.path);
     let bytes = match regular_file::read_bounded(&bundle_path, PCC_MAX_BYTES as u64) {
         Ok(BoundedFile::Bytes(bytes)) => bytes,
@@ -198,7 +209,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             let actual = fs::metadata(&bundle_path)
                 .map(|metadata| metadata.len())
                 .unwrap_or((PCC_MAX_BYTES as u64).saturating_add(1));
-            return Err(map_bundle_decode_error(
+            let err = map_bundle_decode_error(
                 OfflineBundleError::ResourceLimit {
                     resource: "change-proof bytes",
                     limit: PCC_MAX_BYTES as u64,
@@ -207,9 +218,30 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 &[],
                 args.evaluation_time,
                 ProofVersion::V1,
-                ctx.is_json(),
+                is_json,
                 style,
-            ));
+            );
+            if is_html {
+                let refusal = PccRefusal::new(RefusalCode::PccResourceLimit, "envelope.bytes");
+                let html = html_export::render_html(&html_export::VerifyHtmlInput {
+                    bundle_path: &args.path,
+                    cli_command,
+                    envelope: None,
+                    evaluation_time: args.evaluation_time,
+                    version: ProofVersion::V1,
+                    verdict: html_export::VerifyHtmlVerdict::Refused {
+                        refusal: &refusal,
+                        expected_scope: None,
+                        next_action_detail: None,
+                    },
+                });
+                return Err(CliError::ProofVerify {
+                    output: html,
+                    exit_code: 1,
+                    to_stderr: false,
+                });
+            }
+            return Err(err);
         }
         Err(source) => {
             return Err(CliError::Io {
@@ -222,12 +254,50 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
     let mut source = SliceBundleBytes::new(&bytes);
     let bundle =
         read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).map_err(|err| {
+            if is_html {
+                let (refusal, incomplete_opt) =
+                    super::proof_verify_decode::decode_error_for_html(&err);
+                if let Some(incomplete) = incomplete_opt {
+                    let html = html_export::render_html(&html_export::VerifyHtmlInput {
+                        bundle_path: &args.path,
+                        cli_command: cli_command.clone(),
+                        envelope: None,
+                        evaluation_time: args.evaluation_time,
+                        version: detected_version,
+                        verdict: html_export::VerifyHtmlVerdict::Incomplete {
+                            incomplete: &incomplete,
+                        },
+                    });
+                    return CliError::ProofVerify {
+                        output: html,
+                        exit_code: 3,
+                        to_stderr: false,
+                    };
+                }
+                let html = html_export::render_html(&html_export::VerifyHtmlInput {
+                    bundle_path: &args.path,
+                    cli_command: cli_command.clone(),
+                    envelope: None,
+                    evaluation_time: args.evaluation_time,
+                    version: detected_version,
+                    verdict: html_export::VerifyHtmlVerdict::Refused {
+                        refusal: &refusal,
+                        expected_scope: None,
+                        next_action_detail: None,
+                    },
+                });
+                return CliError::ProofVerify {
+                    output: html,
+                    exit_code: 1,
+                    to_stderr: false,
+                };
+            }
             map_bundle_decode_error(
                 err,
                 &bytes,
                 args.evaluation_time,
                 detected_version,
-                ctx.is_json(),
+                is_json,
                 style,
             )
         })?;
@@ -235,7 +305,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
     let refusal_ctx = VerifyRefusalContext {
         evaluation_time: args.evaluation_time,
         version,
-        json: ctx.is_json(),
+        json: is_json,
         style,
     };
     let mut effective_roots = object_roots;
@@ -265,6 +335,25 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 RefusalCode::PccRepositoryMismatch,
                 "repository.repositoryId",
             );
+            if is_html {
+                let html = html_export::render_html(&html_export::VerifyHtmlInput {
+                    bundle_path: &args.path,
+                    cli_command,
+                    envelope: Some(&bundle.envelope),
+                    evaluation_time: args.evaluation_time,
+                    version,
+                    verdict: html_export::VerifyHtmlVerdict::Refused {
+                        refusal: &refusal,
+                        expected_scope: None,
+                        next_action_detail: None,
+                    },
+                });
+                return Err(CliError::ProofVerify {
+                    output: html,
+                    exit_code: 1,
+                    to_stderr: false,
+                });
+            }
             return Err(proof_output::verify_error(
                 proof_output::format_verify_refusal_styled(
                     &refusal,
@@ -272,11 +361,11 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                     None,
                     args.evaluation_time,
                     version,
-                    ctx.is_json(),
+                    is_json,
                     style,
                 ),
                 1,
-                ctx.is_json(),
+                is_json,
             ));
         }
         let objects_dir = repo.join(".ord").join("objects");
@@ -375,15 +464,30 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             } else {
                 proof_output::WitnessQuorumState::NotRequired
             };
+            if is_html {
+                let html = html_export::render_html(&html_export::VerifyHtmlInput {
+                    bundle_path: &args.path,
+                    cli_command,
+                    envelope: Some(&bundle.envelope),
+                    evaluation_time: reported_evaluation_time,
+                    version,
+                    verdict: html_export::VerifyHtmlVerdict::Accepted {
+                        digests: &proof.digests,
+                        witness_quorum,
+                    },
+                });
+                ctx.print_stdout(&html)?;
+                return Ok(());
+            }
             let output = proof_output::format_verify_accepted_styled(
                 &proof.digests,
                 witness_quorum,
                 reported_evaluation_time,
                 version,
-                ctx.is_json(),
+                is_json,
                 style,
             );
-            if ctx.is_json() {
+            if is_json {
                 ctx.print_stdout(&output)?;
             } else {
                 ctx.print_human(&output)?;
@@ -431,6 +535,25 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             })
             .flatten();
             let next_action_detail = missing_trust_hint.or(warrant_window_hint.as_deref());
+            if is_html {
+                let html = html_export::render_html(&html_export::VerifyHtmlInput {
+                    bundle_path: &args.path,
+                    cli_command,
+                    envelope: Some(&bundle.envelope),
+                    evaluation_time: reported_evaluation_time,
+                    version,
+                    verdict: html_export::VerifyHtmlVerdict::Refused {
+                        refusal: &refusal,
+                        expected_scope,
+                        next_action_detail,
+                    },
+                });
+                return Err(CliError::ProofVerify {
+                    output: html,
+                    exit_code: 1,
+                    to_stderr: false,
+                });
+            }
             Err(proof_output::verify_error(
                 proof_output::format_verify_refusal_with_next_action_styled(
                     &refusal,
@@ -438,25 +561,44 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                     None,
                     reported_evaluation_time,
                     version,
-                    ctx.is_json(),
+                    is_json,
                     style,
                     next_action_detail,
                 ),
                 1,
-                ctx.is_json(),
+                is_json,
             ))
         }
-        ProofVerdict::Incomplete(incomplete) => Err(proof_output::verify_error(
-            proof_output::format_verify_incomplete_styled(
-                &incomplete,
-                reported_evaluation_time,
-                version,
-                ctx.is_json(),
-                style,
-            ),
-            3,
-            ctx.is_json(),
-        )),
+        ProofVerdict::Incomplete(incomplete) => {
+            if is_html {
+                let html = html_export::render_html(&html_export::VerifyHtmlInput {
+                    bundle_path: &args.path,
+                    cli_command,
+                    envelope: Some(&bundle.envelope),
+                    evaluation_time: reported_evaluation_time,
+                    version,
+                    verdict: html_export::VerifyHtmlVerdict::Incomplete {
+                        incomplete: &incomplete,
+                    },
+                });
+                return Err(CliError::ProofVerify {
+                    output: html,
+                    exit_code: 3,
+                    to_stderr: false,
+                });
+            }
+            Err(proof_output::verify_error(
+                proof_output::format_verify_incomplete_styled(
+                    &incomplete,
+                    reported_evaluation_time,
+                    version,
+                    is_json,
+                    style,
+                ),
+                3,
+                is_json,
+            ))
+        }
     }
 }
 
@@ -494,6 +636,23 @@ impl clap::Args for ProofVerifyArgs {
                 .value_name("EVALUATION_TIME")
                 .help("Logical evaluation time for warrant predicates"),
         );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::value_enum::<ProofFormat>("format")
+                .long("format")
+                .value_name("FORMAT")
+                .conflicts_with("json")
+                .default_value({
+                    static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                    DEFAULT
+                        .get_or_init(|| {
+                            clap::ValueEnum::to_possible_value(&ProofFormat::Text)
+                                .map(|v| v.get_name().to_owned())
+                                .unwrap_or_default()
+                        })
+                        .as_str()
+                })
+                .help("Output format (`text`, `json`, or `html`)"),
+        );
         cmd
     }
 
@@ -519,6 +678,7 @@ impl clap::FromArgMatches for ProofVerifyArgs {
                 "witness_trust_anchors",
             )?,
             evaluation_time: pqvcs_cli_runtime::cli_args::take_opt(matches, "evaluation_time")?,
+            format: pqvcs_cli_runtime::cli_args::take_req(matches, "format")?,
         })
     }
 

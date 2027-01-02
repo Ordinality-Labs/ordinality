@@ -39,6 +39,7 @@ pub mod helpers;
 pub mod hosted_state;
 #[cfg(test)]
 mod hosted_state_tests;
+pub mod html_viewer;
 pub mod keys;
 pub mod ops;
 mod ops_checkpoint;
