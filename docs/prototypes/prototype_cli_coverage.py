@@ -368,10 +368,16 @@ def run_cli_only_audit(
     cli_command_dirs: Path | Sequence[Path] = CLI_COMMAND_DIRS,
     exec_ord_bin: Path | None = None,
     emit_json: bool = False,
+    repo_root: Path | None = None,
 ) -> int:
     """Run only CLI command syntax and full top-level/subcommand CLI coverage audits (fast path for CLI edits)."""
+    resolved_root = (
+        repo_root
+        if repo_root is not None
+        else (cli_rs.resolve().parents[3] if len(cli_rs.resolve().parents) >= 4 else prototype_dir.resolve().parents[1])
+    )
     cli_report = audit_cli_commands(
-        prototype_dir, cli_rs, cli_command_dirs, exec_ord_bin=exec_ord_bin
+        prototype_dir, cli_rs, cli_command_dirs, exec_ord_bin=exec_ord_bin, repo_root=resolved_root
     )
     cli_family_report = audit_cli_family_prototype_coverage(
         prototype_dir, cli_rs, cli_command_dirs

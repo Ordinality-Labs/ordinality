@@ -1,6 +1,7 @@
 //! Directory-tree copy helpers with immutable-file hardlinking for test fixtures.
 
 use std::fs;
+use std::io;
 use std::path::Path;
 
 /// Copies a directory tree.
@@ -64,7 +65,16 @@ fn copy_dir_linking_objects_with_writability(from: &Path, to: &Path, ensure_writ
     } else {
         CopyParent::None
     };
+    fs::create_dir_all(to).unwrap();
     copy_dir_linking_objects_inner(from, to, parent, link_files, ensure_writable);
+}
+
+fn create_child_dir(path: &Path) {
+    match fs::create_dir(path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(err) => panic!("create directory {}: {err}", path.display()),
+    }
 }
 
 fn copy_dir_linking_objects_inner(
@@ -74,7 +84,6 @@ fn copy_dir_linking_objects_inner(
     link_files: bool,
     ensure_writable: bool,
 ) {
-    fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name();
@@ -99,41 +108,36 @@ fn copy_dir_linking_objects_inner(
                     _ => (CopyParent::None, false),
                 }
             };
+            create_child_dir(&target);
             copy_dir_linking_objects_inner(&src, &target, next_parent, next_link, ensure_writable);
         } else if link_files {
             if fs::hard_link(&src, &target).is_err() {
-                fs::copy(&src, &target).unwrap();
-                make_writable(&target);
+                copy_writable_file(&src, &target);
             }
+        } else if ensure_writable {
+            copy_writable_file(&src, &target);
         } else {
             fs::copy(&src, &target).unwrap();
-            if ensure_writable {
-                make_writable(&target);
-            }
         }
     }
 }
 
-fn make_writable(path: &Path) {
+/// Copies `src` into a newly created writable file at `dst` without calling
+/// `fs::copy` (avoiding per-file `fchmod` on Unix and avoiding copying
+/// `FILE_ATTRIBUTE_READONLY` followed by `make_writable` on Windows).
+/// Preserves executable bits on Unix only when `src` is executable.
+fn copy_writable_file(src: &Path, dst: &Path) {
+    let mut reader = fs::File::open(src).unwrap();
+    let mut writer = fs::File::create(dst).unwrap();
+    io::copy(&mut reader, &mut writer).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::metadata(path) {
-            let mode = meta.permissions().mode();
-            if mode & 0o200 == 0 {
-                let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o200));
-            }
-        }
-    }
-    #[cfg(windows)]
-    {
-        if let Ok(meta) = fs::metadata(path) {
-            let mut perms = meta.permissions();
-            if perms.readonly() {
-                #[allow(clippy::permissions_set_readonly_false)]
-                perms.set_readonly(false);
-                let _ = fs::set_permissions(path, perms);
-            }
+        let mode = reader.metadata().unwrap().permissions().mode();
+        if mode & 0o111 != 0 {
+            writer
+                .set_permissions(fs::Permissions::from_mode((mode | 0o200) & 0o777))
+                .unwrap();
         }
     }
 }
