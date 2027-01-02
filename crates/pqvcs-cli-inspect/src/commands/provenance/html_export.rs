@@ -584,5 +584,4 @@ pub(super) fn render_html(report: &ProvenanceReport) -> String {
 }
 
 #[cfg(test)]
-#[path = "html_export_tests.rs"]
 mod tests;

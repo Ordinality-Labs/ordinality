@@ -848,7 +848,7 @@ Subcommands:
 - `ord op restore <op> [-n | --dry-run] [--force] [--json]`: restores the repository view and working copy to `<op>`'s output state as a new signed `op_restore` operation (without deleting later operations). Pass `-n` / `--dry-run` to preview working-copy and branch changes under a read lock, or `--force` to proceed during an active Git operation. With `--json`, emits `"command":"op restore"`.
 - `ord op abandon (<range> | --before <date> | --keep <count>) [-n | --dry-run] [--force] [--json]`: compacts an old prefix of `.ord/oplog` into a device-signed `checkpoint` operation (type 25) preserving the surviving `View`, boundary hashes, active Git bridge mappings, and open agent-run/stash state, invalidating `.ord/opindex.cache` so subsequent `ord gc` can reclaim abandoned objects. Refuses to run inside `ord agent` sessions and refuses to prune operations required by open agent runs, active stashes, or blocking orphans unless `--force` is passed outside an agent run. Pass `-n` / `--dry-run` to preview under a read lock. With `--json`, emits `"command":"op abandon"`.
 
-### `ord provenance <revset> [--format <text|markdown|json>]`
+### `ord provenance <revset> [--format <text|markdown|json|html>]`
 
 Summarizes signed human and agent provenance for every revision matched by `<revset>` (for example, `main..@`) under a shared read lock (no working-copy snapshot).
 
@@ -857,10 +857,11 @@ Before printing any provenance claims, `ord provenance` runs full offline verifi
 Arguments and flags:
 
 - `<revset>`: revset expression selecting the revisions to summarize (for example, `main..@` or `@`).
-- `--format <text|markdown|json>`: output format (default `text`):
+- `--format <text|markdown|json|html>`: output format (default `text`):
   - `text`: human-readable summary grouped by human signers (`Key_ID` prefixes) and agent runs (`Run_ID` prefixes, signer keys, and workloads) with changed file paths and offline verification status.
   - `markdown`: PR-ready Markdown report with escaped descriptions, file paths, revset text, and workload names.
   - `json`: standard `ordinality.cli.v1` JSON envelope (`"command":"provenance"`).
+  - `html`: self-contained offline HTML5 audit report with interactive trust-status and actor filters.
 
 Note: Git author/committer fields and optional `Ord-Signer` / `Ord-Agent-Run` Git trailers (controlled via `ord config set git_provenance_trailers true`) are advisory claims until verified offline with `ord verify` or `ord proof verify`.
 
