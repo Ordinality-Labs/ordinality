@@ -832,8 +832,8 @@ def check_guide_subcommands_and_flags(
                 )
 
     errors.extend(check_reverse_primary_flags(cmd_sections, commands))
+    errors.extend(check_command_section_standalone_flags(guides, root, global_flags, commands))
     return errors
-
 
 def check_pqvcs_sign_docs(
     sign_src_dir: Path,
@@ -980,6 +980,6 @@ def check_extra_cli_docs(
 
 
 try:
-    from scripts.cli_docs_drift import ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, REVERSE_FLAG_PARITY_COMMANDS, YAML_ITEM_RE, YAML_SECTION_RE, check_agent_exit_status_subcommands, check_agent_scope_violation_modes, check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_reverse_primary_flags, check_revsets_help_paths, extract_action_readme_io, extract_action_yaml_io, extract_markdown_section_by_heading
+    from scripts.cli_docs_drift import ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, REVERSE_FLAG_PARITY_COMMANDS, YAML_ITEM_RE, YAML_SECTION_RE, check_agent_exit_status_subcommands, check_agent_scope_violation_modes, check_command_section_standalone_flags, check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_reverse_primary_flags, check_revsets_help_paths, extract_action_readme_io, extract_action_yaml_io, extract_markdown_section_by_heading
 except ModuleNotFoundError:
-    from cli_docs_drift import ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, REVERSE_FLAG_PARITY_COMMANDS, YAML_ITEM_RE, YAML_SECTION_RE, check_agent_exit_status_subcommands, check_agent_scope_violation_modes, check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_reverse_primary_flags, check_revsets_help_paths, extract_action_readme_io, extract_action_yaml_io, extract_markdown_section_by_heading  # type: ignore[import-not-found,no-redef]
+    from cli_docs_drift import ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, REVERSE_FLAG_PARITY_COMMANDS, YAML_ITEM_RE, YAML_SECTION_RE, check_agent_exit_status_subcommands, check_agent_scope_violation_modes, check_command_section_standalone_flags, check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_reverse_primary_flags, check_revsets_help_paths, extract_action_readme_io, extract_action_yaml_io, extract_markdown_section_by_heading  # type: ignore[import-not-found,no-redef]
