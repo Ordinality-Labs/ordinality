@@ -751,7 +751,7 @@ def _verify_inline_controls_and_json_inspector(page, port: int, screenshots_dir:
     initial_digest = digest_btn.text_content() or ""
 
     # Toggle a grant chip and verify digest recomputes
-    grant_btn = page.locator('#hosted-preview-lists button[data-hosted-toggle-val="evidence_writer"]')
+    grant_btn = page.locator('#hosted-preview-lists button[data-hosted-toggle-val="evidence-writer"]')
     assert grant_btn.get_attribute("aria-pressed") == "true"
     grant_btn.click()
     assert grant_btn.get_attribute("aria-pressed") == "false"

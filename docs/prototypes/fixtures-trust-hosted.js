@@ -82,14 +82,17 @@
   hostedPolicy: {
     status: {
       enrolled: true, sync_enabled: true, team: '00112233445566778899aabbccddeeff',
+      repository: '11223344556677889900aabbccddeeff',
       target: 'refs/heads/main', authority_journal: 'aa11bb22cc33dd44ee55ff6677889900',
-      trusted_policy_publisher: '5f1e2d3c4b5a69788796a5b4c3d2e1f0',
-      witness_roster_digest: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d', active_policy_version: 3
+      target_log: 'bb22cc33dd44ee55ff6677889900aa11',
+      trusted_policy_publisher: '5f1e2d3c4b5a69788796a5b4c3d2e1f05f1e2d3c4b5a69788796a5b4c3d2e1f05f1e2d3c4b5a69788796a5b4c3d2e1f0',
+      witness_roster_digest: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d',
+      active_policy_version: 3
     },
     enrollment: {
       preview_file: 'enrollment-preview.bin',
       publisher_key_file: 'policy-publisher.pub',
-      pin_digest: '7c4e91a20b8f34d65e12a9c0f8b7d6e5432109fedcba8765432109fedcba8765',
+      pin_digest: '7c4e91a20b8f34d65e12a9c0f8b7d6e5432109fedcba8765432109fedcba87657c4e91a20b8f34d65e12a9c0f8b7d6e5',
       publisher_trusted: true,
       enrolled_at: '2026-12-23T15:00:00Z'
     },
@@ -106,24 +109,27 @@
     previewPresets: {
       'strict-evidence': {
         label: 'Strict Evidence Only', target: 'refs/heads/main',
-        grants: ['enrolled_reader', 'policy_publisher', 'evidence_writer'],
-        transfers: ['policy_distribution', 'evidence_retention'],
-        evidence: ['enrollment_metadata', 'policy_releases', 'accepted_proof_bytes'],
+        grants: ['enrolled-reader', 'policy-publisher', 'evidence-writer'],
+        transfers: ['policy-distribution', 'evidence-retention'],
+        evidence: ['enrollment-metadata', 'policy-releases', 'accepted-proof-bytes'],
         retention_days: 90, cancellation_export_days: 30,
-        preview_digest: '7c4e91a20b8f34d65e12a9c0f8b7d6e5432109fedcba8765432109fedcba8765'
+        preview_digest: '7c4e91a20b8f34d65e12a9c0f8b7d6e5432109fedcba8765432109fedcba87657c4e91a20b8f34d65e12a9c0f8b7d6e5'
       },
       'full-audit': {
         label: 'Full Team Audit', target: 'refs/heads/main',
-        grants: ['enrolled_reader', 'policy_publisher', 'witness_submitter', 'evidence_writer', 'audit_reader'],
-        transfers: ['policy_distribution', 'witness_operations', 'evidence_retention', 'review_sharing'],
-        evidence: ['enrollment_metadata', 'policy_releases', 'accepted_proof_bytes', 'acw_evidence', 'witness_evidence'],
+        grants: ['enrolled-reader', 'policy-publisher', 'witness-submitter', 'evidence-writer', 'audit-reader'],
+        transfers: ['policy-distribution', 'witness-operations', 'evidence-retention', 'review-sharing'],
+        evidence: ['enrollment-metadata', 'policy-releases', 'accepted-proof-bytes', 'acw-evidence', 'witness-evidence'],
         retention_days: 365, cancellation_export_days: 60,
-        preview_digest: '2a9f44c81e0d73b56c21f8a9e7d6c5b4321098abcdef7654321098abcdef7654'
+        preview_digest: '2a9f44c81e0d73b56c21f8a9e7d6c5b4321098abcdef7654321098abcdef76542a9f44c81e0d73b56c21f8a9e7d6c5b4'
       }
     },
     policyReleases: [
       {
-        id: 'policy-release-v3.rec', version: 3, publisher: '5f1e2d3c4b5a6978',
+        id: 'policy-release-v3.rec', version: 3,
+        policy_id: '3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f',
+        digest: 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90',
+        publisher: '5f1e2d3c4b5a69788796a5b4c3d2e1f05f1e2d3c4b5a69788796a5b4c3d2e1f05f1e2d3c4b5a69788796a5b4c3d2e1f0',
         signature_valid: true, chain_continuous: true, activated: true,
         rule_deltas: [
           '+ require offline .ocp proof on refs/heads/main',
@@ -131,7 +137,10 @@
         ]
       },
       {
-        id: 'policy-release-v4-draft.rec', version: 4, publisher: '5f1e2d3c4b5a6978',
+        id: 'policy-release-v4-draft.rec', version: 4,
+        policy_id: '3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f',
+        digest: 'b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1',
+        publisher: '5f1e2d3c4b5a69788796a5b4c3d2e1f05f1e2d3c4b5a69788796a5b4c3d2e1f05f1e2d3c4b5a69788796a5b4c3d2e1f0',
         signature_valid: true, chain_continuous: true, activated: false,
         rule_deltas: [
           '+ require max agent delegation <= 8h on release/*',

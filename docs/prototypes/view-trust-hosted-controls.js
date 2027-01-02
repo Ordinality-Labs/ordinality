@@ -569,7 +569,8 @@
             setHostedFeedback('Digest mismatch: copy the active preview digest before enrolling.');
             return;
           }
-          var replaceFlag = st.enrolled ? ' --replace' : '';
+          var wasEnrolled = Boolean(st.enrolled);
+          var replaceFlag = wasEnrolled ? ' --replace' : '';
           st.target = preset.target;
           enrollment.pin_digest = preset.preview_digest;
           enrollment.enrolled_at = '2026-12-27T17:46:00Z';
@@ -580,9 +581,18 @@
             st.enrolled = true;
             st.sync_enabled = true;
           }
+          var activeRel = (hp.policyReleases || []).find(function (r) { return r.version === st.active_policy_version; });
           appendCliLog(
-            '$ ord hosted enroll --approve-digest ' + preset.preview_digest + ' --from-preview ' + enrollment.preview_file + replaceFlag,
-            'Enrolled ' + st.target + ' (pin_digest=' + preset.preview_digest + ', replaced=' + Boolean(replaceFlag) + ').'
+            '$ ord hosted enroll --approve-digest ' + preset.preview_digest + ' --from-preview ' + enrollment.preview_file + replaceFlag + ' --json',
+            window.OrdCliEnvelope.buildHosted('enroll', {
+              preview_digest: preset.preview_digest,
+              team: st.team,
+              repository: st.repository,
+              sync_enabled: true,
+              active_policy: activeRel ? { policy_id: activeRel.policy_id, epoch: activeRel.version, digest: activeRel.digest } : null,
+              last_sync: 'never-synced',
+              outcome: wasEnrolled ? 'replaced' : 'pinned'
+            })
           );
           setHostedFeedback('Pinned enrollment for ' + st.target + ' (' + preset.preview_digest.slice(0, 12) + '...).');
           onRerender();
@@ -590,6 +600,7 @@
 
         document.getElementById('hosted-unenroll-btn').addEventListener('click', function () {
           if (!st.enrolled) return;
+          var hadCreds = Boolean(tls.authenticated);
           if (window.OrdShellBus && window.OrdShellBus.store) {
             window.OrdShellBus.store.setHostedSyncEnabled(false, { enrolled: false, sourceView: 'hosted-policy-gates' });
           } else {
@@ -597,8 +608,14 @@
             st.sync_enabled = false;
           }
           appendCliLog(
-            '$ ord hosted unenroll --yes',
-            'Unenrolled local pin; local proofs and staged policies preserved.'
+            '$ ord hosted unenroll --yes --json',
+            window.OrdCliEnvelope.buildHosted('unenroll', {
+              preview_digest: enrollment.pin_digest || preset.preview_digest,
+              team: st.team,
+              repository: st.repository,
+              removed_credentials: hadCreds,
+              removed_transport_profile: true
+            })
           );
           setHostedFeedback('Removed local enrollment pin; local proofs and staged policies preserved.');
           onRerender();
@@ -607,8 +624,11 @@
         document.getElementById('hosted-trust-publisher-btn').addEventListener('click', function () {
           enrollment.publisher_trusted = true;
           appendCliLog(
-            '$ ord hosted trust-publisher ' + enrollment.publisher_key_file,
-            'Trusted policy publisher ' + st.trusted_policy_publisher + ' from ' + enrollment.publisher_key_file + '.'
+            '$ ord hosted trust-publisher ' + enrollment.publisher_key_file + ' --json',
+            window.OrdCliEnvelope.buildHosted('trust-publisher', {
+              key_id: st.trusted_policy_publisher,
+              installed: true
+            })
           );
           setHostedFeedback('Installed trusted policy publisher key from ' + enrollment.publisher_key_file + '.');
           onRerender();
@@ -631,10 +651,11 @@
           appendCliLog(
             '$ ord hosted login --endpoint ' + tls.endpoint + ' --json',
             window.OrdCliEnvelope.buildHosted('login', {
-              endpoint: tls.endpoint,
-              credentials_file: tls.credentials_file,
+              identity: 'operator@team.local',
               subject: tls.subject,
-              authenticated: true
+              expires_at_ms: 1798300800000,
+              credentials_path: tls.credentials_file,
+              exchange_endpoint: tls.endpoint
             })
           );
           setHostedFeedback('Simulated OIDC login complete; mTLS credentials written to ' + tls.credentials_file + '.');
@@ -650,6 +671,9 @@
           var pendingRel = hp.policyReleases.find(function (r) {
             return !r.activated;
           });
+          var targetRel = pendingRel || hp.policyReleases.find(function (r) {
+            return r.version === st.active_policy_version;
+          }) || hp.policyReleases[0];
           if (pendingRel) {
             pendingRel.activated = true;
             st.active_policy_version = pendingRel.version;
@@ -658,9 +682,12 @@
           appendCliLog(
             '$ ord hosted policy-pull --json',
             window.OrdCliEnvelope.buildHosted('policy-pull', {
-              target: st.target,
-              active_policy_version: st.active_policy_version,
-              verified: true
+              activated: Boolean(pendingRel),
+              dry_run: false,
+              policy_id: targetRel && targetRel.policy_id,
+              epoch: targetRel ? targetRel.version : st.active_policy_version,
+              digest: targetRel && targetRel.digest,
+              rule_preview: targetRel && Array.isArray(targetRel.rule_deltas) ? targetRel.rule_deltas.join('; ') : 'no rule changes'
             })
           );
           setHostedFeedback('Pulled and verified signed policy v' + st.active_policy_version + ' over simulated TLS.');
@@ -675,12 +702,14 @@
           }
           tls.pushed_proofs = (tls.pushed_proofs || 0) + 1;
           tls.last_sync = tls.pushed_proofs + ' proof(s) pushed';
+          var proofName = String(tls.proof_file || 'change.ocp').split('/').pop() || 'change.ocp';
           appendCliLog(
             '$ ord hosted proof-push ' + tls.proof_file + ' --json',
             window.OrdCliEnvelope.buildHosted('proof-push', {
-              proof: tls.proof_file,
-              accepted: true,
-              pushed_proofs: tls.pushed_proofs
+              outcome: 'host-accepted',
+              proof_name: proofName,
+              proof_id: enrollment.pin_digest || preset.preview_digest,
+              receipt_digest: st.witness_roster_digest
             })
           );
           setHostedFeedback('Pushed ' + tls.proof_file + ' to pinned appliance (simulated TLS).');
@@ -690,14 +719,16 @@
         document.getElementById('hosted-sync-status-btn').addEventListener('click', function () {
           if (!state.hostedClientMode) return;
           tls.last_sync = 'checked v' + st.active_policy_version + '/v' + tls.remote_policy_version;
+          var policySync = st.active_policy_version === tls.remote_policy_version ? 'in-sync' : 'update-available';
           appendCliLog(
             '$ ord hosted sync-status --json',
             window.OrdCliEnvelope.buildHosted('sync-status', {
-              enrolled: st.enrolled,
-              sync_enabled: st.sync_enabled,
-              local_policy_version: st.active_policy_version,
-              remote_policy_version: tls.remote_policy_version,
-              authenticated: tls.authenticated
+              sync_enabled: Boolean(st.sync_enabled),
+              remote_reachable: true,
+              remote_outcome: 'host-accepted',
+              policy_sync: policySync,
+              local_policy_epoch: st.active_policy_version,
+              remote_policy_epoch: tls.remote_policy_version
             })
           );
           setHostedFeedback(

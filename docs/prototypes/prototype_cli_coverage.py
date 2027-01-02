@@ -91,7 +91,6 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "git remote": "Remote repository URL management; terminal-first configuration utility.",
     "git setup-signing": "Local Git GPG/SSH config helper; terminal-first setup command.",
     "git submodule": "Nested Git submodule management; filesystem-level CLI utility.",
-    "hosted logout": "Local hosted credential removal and transport profile cleanup; terminal-first auth lifecycle command.",
     "key backup": "Passphrase-encrypted device signing key backup to file; terminal-first key recovery utility.",
     "key restore": "Passphrase-encrypted device signing key restore from backup file; terminal-first key recovery utility.",
     "op abandon": "Checkpointed operation-log prefix compaction utility; terminal-first maintenance command.",

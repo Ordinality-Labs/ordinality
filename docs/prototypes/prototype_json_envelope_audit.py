@@ -32,23 +32,17 @@ import subprocess
 
 try:
     from docs.prototypes.prototype_json_envelope_helpers import (
-        NODE_PR_CONTRACT_SCRIPT,
-        PROTOTYPE_DIR,
-        REPO_ROOT,
-        RUST_CLI_METADATA_RS,
-        _extract_brace_block,
-        _validate_html_proof_verify_blocks,
-        parse_rust_unsupported_json_commands,
+        NODE_PR_CONTRACT_SCRIPT, PROTOTYPE_DIR, REPO_ROOT, RUST_CLI_METADATA_RS,
+        _extract_brace_block, _validate_html_proof_verify_blocks,
+        parse_rust_hosted_enums, parse_rust_hosted_inner_schemas,
+        parse_rust_unsupported_json_commands, run_hosted_node_contract_check,
     )
 except ModuleNotFoundError:
     from prototype_json_envelope_helpers import (
-        NODE_PR_CONTRACT_SCRIPT,
-        PROTOTYPE_DIR,
-        REPO_ROOT,
-        RUST_CLI_METADATA_RS,
-        _extract_brace_block,
-        _validate_html_proof_verify_blocks,
-        parse_rust_unsupported_json_commands,
+        NODE_PR_CONTRACT_SCRIPT, PROTOTYPE_DIR, REPO_ROOT, RUST_CLI_METADATA_RS,
+        _extract_brace_block, _validate_html_proof_verify_blocks,
+        parse_rust_hosted_enums, parse_rust_hosted_inner_schemas,
+        parse_rust_unsupported_json_commands, run_hosted_node_contract_check,
     )
 
 _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
@@ -137,6 +131,22 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
     (
         "drifted_key_rotate_active_key",
         re.compile(r"\bactive_key\b"),
+        frozenset(),
+    ),
+    (
+        "invented_hosted_policy_pull_schema",
+        re.compile(r"ordinality\.hosted-policy-pull\.v1"),
+        frozenset(),
+    ),
+    (
+        "hosted_snake_case_enum_drift",
+        re.compile(
+            r"""['"](?:policy_distribution|witness_operations|evidence_retention|review_sharing|"""
+            r"""enrolled_reader|policy_publisher|witness_submitter|evidence_writer|evidence_reader|"""
+            r"""retention_administrator|audit_reader|enrollment_metadata|policy_releases|"""
+            r"""accepted_proof_bytes|acw_evidence|witness_evidence|dependency_objects|"""
+            r"""refusal_reports|git_mapping_observations|review_events|service_audit_metadata)['"]"""
+        ),
         frozenset(),
     ),
     (
@@ -525,24 +535,6 @@ if (klb) {
 
 __PR_CONTRACT_CHECKS__
 
-const hp = parseEnv(env.buildHosted('preview', { target: 'refs/heads/main' }), 'hosted preview');
-if (hp) assert(hp.data.schema === 'ordinality.hosted-enrollment-preview.v1', 'hosted preview inner schema mismatch');
-
-const hpi = parseEnv(env.buildHosted('policy-import', { dry_run: true }), 'hosted policy-import');
-if (hpi) assert(hpi.data.schema === 'ordinality.hosted-policy-import.v1', 'hosted policy-import inner schema mismatch');
-
-const hl = parseEnv(env.buildHosted('login', { logged_in: true }), 'hosted login');
-if (hl) assert(hl.data.schema === 'ordinality.hosted-login.v1', 'hosted login inner schema mismatch');
-
-const hpp = parseEnv(env.buildHosted('proof-push', { pushed: 1 }), 'hosted proof-push');
-if (hpp) assert(hpp.data.schema === 'ordinality.hosted-proof-push.v1', 'hosted proof-push inner schema mismatch');
-
-const hss = parseEnv(env.buildHosted('sync-status', { sync_enabled: true }), 'hosted sync-status');
-if (hss) assert(hss.data.schema === 'ordinality.hosted-sync-status.v1', 'hosted sync-status inner schema mismatch');
-
-const hs = parseEnv(env.buildHosted('status', { enrolled: true }), 'hosted status');
-if (hs) assert(hs.data.enrolled === true, 'hosted status data mismatch');
-
 const ac = parseEnv(
   env.buildAgentCompare({
     runs: [
@@ -698,31 +690,18 @@ def audit_json_envelopes(
     try:
         expected_unsupported = parse_rust_unsupported_json_commands(resolved_metadata_rs)
     except (OSError, ValueError) as exc:
-        errors.append({
-            "file": str(resolved_metadata_rs),
-            "line": 1,
-            "rule": "rust_metadata_parse",
-            "error": f"failed to parse Rust supports_json metadata: {exc}",
-        })
+        errors.append({"file": str(resolved_metadata_rs), "line": 1, "rule": "rust_metadata_parse", "error": f"failed to parse Rust supports_json metadata: {exc}"})
 
     envelope_js = prototype_dir / "cli-envelope.js"
     if not envelope_js.exists():
-        errors.append({
-            "file": "cli-envelope.js",
-            "line": 1,
-            "error": "missing shared CLI envelope builder module docs/prototypes/cli-envelope.js",
-        })
+        errors.append({"file": "cli-envelope.js", "line": 1, "error": "missing shared CLI envelope builder module docs/prototypes/cli-envelope.js"})
 
     for html_name in ("index.html", "HowItWorks.html"):
         html_path = prototype_dir / html_name
         if html_path.exists():
             html_text = html_path.read_text(encoding="utf-8")
             if "cli-envelope.js" not in html_text:
-                errors.append({
-                    "file": html_name,
-                    "line": 1,
-                    "error": f"{html_name} must load cli-envelope.js before workbench scripts",
-                })
+                errors.append({"file": html_name, "line": 1, "error": f"{html_name} must load cli-envelope.js before workbench scripts"})
 
     for path in sorted(prototype_dir.iterdir()):
         if not path.is_file() or path.suffix not in {".js", ".html"}:
@@ -735,22 +714,20 @@ def audit_json_envelopes(
                 continue
             for match in pattern.finditer(text):
                 line_no = text.count("\n", 0, match.start()) + 1
-                errors.append({
-                    "file": rel,
-                    "line": line_no,
-                    "rule": rule_name,
-                    "error": f"JSON envelope/schema drift ({rule_name}): {match.group(0)[:80]}",
-                })
+                errors.append({"file": rel, "line": line_no, "rule": rule_name, "error": f"JSON envelope/schema drift ({rule_name}): {match.group(0)[:80]}"})
         if rel != "cli-envelope.js":
             for line_no, snippet in _find_unwrapped_var_json_stringify(text):
-                errors.append({
-                    "file": rel,
-                    "line": line_no,
-                    "rule": "unwrapped_cli_json_var_missing_schema",
-                    "error": f"JSON envelope/schema drift (unwrapped_cli_json_var_missing_schema): {snippet[:80]}",
-                })
+                errors.append({"file": rel, "line": line_no, "rule": "unwrapped_cli_json_var_missing_schema", "error": f"JSON envelope/schema drift (unwrapped_cli_json_var_missing_schema): {snippet[:80]}"})
         if path.suffix == ".html":
             errors.extend(_validate_html_proof_verify_blocks(rel, text))
+
+    hosted_enums: dict[str, list[str]] | None = None
+    hosted_schemas: dict[str, str] | None = None
+    try:
+        hosted_enums = parse_rust_hosted_enums()
+        hosted_schemas = parse_rust_hosted_inner_schemas()
+    except (OSError, ValueError) as exc:
+        errors.append({"file": "crates/pqvcs-wire/src/hosted_enrollment.rs", "line": 1, "rule": "rust_hosted_parse", "error": f"failed to parse Rust hosted metadata: {exc}"})
 
     node_checked = False
     if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
@@ -758,28 +735,18 @@ def audit_json_envelopes(
         node_script = _NODE_CONTRACT_SCRIPT.replace("__PR_CONTRACT_CHECKS__", NODE_PR_CONTRACT_SCRIPT)
         proc = subprocess.run(
             ["node", "-e", node_script, str(envelope_js), json.dumps(expected_unsupported)],
-            capture_output=True,
-            text=True,
-            check=False,
+            capture_output=True, text=True, check=False,
         )
         if proc.returncode != 0:
             detail = (proc.stdout or proc.stderr or "node verification failed").strip()
             try:
                 parsed = json.loads(proc.stdout)
                 for err_msg in parsed.get("errors", []):
-                    errors.append({
-                        "file": "cli-envelope.js",
-                        "line": 1,
-                        "rule": "runtime_contract",
-                        "error": str(err_msg),
-                    })
+                    errors.append({"file": "cli-envelope.js", "line": 1, "rule": "runtime_contract", "error": str(err_msg)})
             except Exception:
-                errors.append({
-                    "file": "cli-envelope.js",
-                    "line": 1,
-                    "rule": "runtime_contract",
-                    "error": detail[:300],
-                })
+                errors.append({"file": "cli-envelope.js", "line": 1, "rule": "runtime_contract", "error": detail[:300]})
+        if hosted_enums is not None and hosted_schemas is not None:
+            errors.extend(run_hosted_node_contract_check(envelope_js, hosted_enums, hosted_schemas))
 
     return {
         "passed": len(errors) == 0,
