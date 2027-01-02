@@ -386,3 +386,285 @@ fn proof_verify_decodes_envelope_and_capsule_once_without_redundant_parses() {
     );
     assert_eq!(projected_envelope_digest_count() - proj_before, 1);
 }
+
+fn pack_all_loose_objects(store: &pqvcs_kernel_store::FsStore) {
+    let loose_ids: Vec<_> = store
+        .list_loose_objects()
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert!(
+        !loose_ids.is_empty(),
+        "expected loose objects before packing"
+    );
+    store.pack_objects(&loose_ids).unwrap();
+    store.remove_loose_objects(&loose_ids).unwrap();
+    assert!(
+        store.list_loose_objects().unwrap().is_empty(),
+        "expected all loose objects to be removed after packing"
+    );
+}
+
+#[test]
+fn resolve_objects_reads_packed_objects_and_enforces_budgets() {
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::object::Blob;
+    use pqvcs_kernel::store::ObjectStore;
+    use pqvcs_kernel_store::FsStore;
+
+    let dir = TempDir::new("packed-budget");
+    let store_root = dir.0.join("store");
+    let store = FsStore::new(&store_root, HashAlgorithm::Sha384);
+    let body_a = Blob {
+        content: b"packed-alpha-0123456789".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let body_b = Blob {
+        content: b"packed-beta--0123456789".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let body_c = Blob {
+        content: b"packed-gamma-0123456789".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let id_a: [u8; 48] = store.put(&body_a).unwrap().digest().try_into().unwrap();
+    let id_b: [u8; 48] = store.put(&body_b).unwrap().digest().try_into().unwrap();
+    let id_c: [u8; 48] = store.put(&body_c).unwrap().digest().try_into().unwrap();
+    pack_all_loose_objects(&store);
+
+    let objects_root = store_root.join("objects");
+    let required = BTreeSet::from([id_a, id_b, id_c]);
+    let resolved =
+        resolve_objects_from_roots(std::slice::from_ref(&objects_root), &required).unwrap();
+    assert_eq!(
+        resolved.get(id_a.as_slice()).map(Vec::as_slice),
+        Some(body_a.as_slice())
+    );
+    assert_eq!(
+        resolved.get(id_b.as_slice()).map(Vec::as_slice),
+        Some(body_b.as_slice())
+    );
+    assert_eq!(
+        resolved.get(id_c.as_slice()).map(Vec::as_slice),
+        Some(body_c.as_slice())
+    );
+
+    // Reject packed object exceeding per-file byte limit before buffering.
+    let err = resolve_objects_from_roots_with_budget(
+        std::slice::from_ref(&objects_root),
+        &BTreeSet::from([id_a]),
+        ObjectRootBudget {
+            max_file_bytes: (body_a.len() - 1) as u64,
+            max_files: 10,
+            max_total_bytes: 1024,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("per-file limit"),
+        "unexpected error: {err}"
+    );
+
+    // Reject packed objects exceeding total byte budget.
+    let err = resolve_objects_from_roots_with_budget(
+        std::slice::from_ref(&objects_root),
+        &BTreeSet::from([id_a, id_b]),
+        ObjectRootBudget {
+            max_file_bytes: 1024,
+            max_files: 10,
+            max_total_bytes: (body_a.len() + body_b.len() - 1) as u64,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("total bytes exceed budget"),
+        "unexpected error: {err}"
+    );
+
+    // Reject packed objects exceeding file count budget.
+    let err = resolve_objects_from_roots_with_budget(
+        std::slice::from_ref(&objects_root),
+        &required,
+        ObjectRootBudget {
+            max_file_bytes: 1024,
+            max_files: 2,
+            max_total_bytes: 1024,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("file count exceeds budget"),
+        "unexpected error: {err}"
+    );
+
+    // Missing `packs/` and empty `packs/` directories skip cleanly without creating files.
+    let missing_packs_root = dir.0.join("no-packs");
+    fs::create_dir_all(&missing_packs_root).unwrap();
+    let empty_packs_root = dir.0.join("empty-packs");
+    fs::create_dir_all(empty_packs_root.join("packs")).unwrap();
+    let missing_id = pqvcs_wire_proofs::change_proof::sha384(b"not-present");
+    let empty = resolve_objects_from_roots(
+        &[missing_packs_root.clone(), empty_packs_root.clone()],
+        &BTreeSet::from([missing_id]),
+    )
+    .unwrap();
+    assert!(empty.is_empty());
+    assert!(!missing_packs_root.join("packs").exists());
+    assert_eq!(
+        fs::read_dir(empty_packs_root.join("packs"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn proof_verify_resolves_packed_objects_via_auto_repo_flag_and_object_root() {
+    use pqvcs_cli_git::git::binary::test_support::EnvGuard;
+    use pqvcs_kernel::crypto::Profile;
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+    use pqvcs_kernel::record::op_type;
+    use pqvcs_kernel::store::ObjectStore;
+    use pqvcs_keystore::KeyStore;
+
+    use crate::commands::proof_create::{self, ProofCreateArgs};
+    use crate::commands::proof_verify::{self, ProofVerifyArgs};
+    use crate::commands::RunContext;
+    use crate::ops::record;
+    use crate::repo::Repo;
+
+    let mut env = EnvGuard::new();
+    let dir = TempDir::new("packed-verify");
+    let keys_dir = dir.0.join("keys");
+    let repo_root = dir.0.join("repo");
+    let outside_dir = dir.0.join("outside");
+    fs::create_dir_all(&repo_root).unwrap();
+    fs::create_dir_all(&outside_dir).unwrap();
+    env.set("ORD_KEY_DIR", keys_dir.as_os_str());
+
+    {
+        let repo = Repo::init(&repo_root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let mut idx = crate::commands::open_index_write(&repo).unwrap();
+        let key_store = KeyStore::file(keys_dir);
+        let device = crate::keys::device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
+        let empty = Tree::empty().encode().unwrap();
+        let tree = repo.store().put(&empty).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree,
+            description: Vec::new(),
+            time: 0,
+        };
+        let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+        let view = View::new(rev.clone(), Vec::new()).unwrap();
+        record(&repo, &mut idx, &device, op_type::INIT, &view, &[rev], None).unwrap();
+    }
+
+    let in_repo_ctx = RunContext::resolve_from(&repo_root, &[], None).unwrap();
+    fs::write(repo_root.join("packed.txt"), b"packed proof payload\n").unwrap();
+    let bundle_path = dir.0.join("proof.ocp");
+    proof_create::create(
+        &ProofCreateArgs {
+            message: Some("packed proof".to_owned()),
+            revision: None,
+            run: None,
+            warrant: None,
+            output: Some(bundle_path.clone()),
+        },
+        &in_repo_ctx,
+    )
+    .unwrap();
+
+    // Move all objects into `.ord/objects/packs/*.pack` and remove loose files.
+    {
+        let repo = Repo::open(&repo_root, crate::repo::LockMode::Write).unwrap();
+        pack_all_loose_objects(repo.store());
+    }
+
+    // 1. Auto-discovered repository from inside working tree.
+    proof_verify::verify(
+        &ProofVerifyArgs {
+            path: bundle_path.clone(),
+            repo: None,
+            no_auto_repo: false,
+            trust_anchors: Vec::new(),
+            object_roots: Vec::new(),
+            witness_trust_anchors: None,
+            evaluation_time: None,
+        },
+        &in_repo_ctx,
+    )
+    .unwrap();
+
+    // 2. Explicit `--repo` from outside the repository.
+    let outside_ctx = RunContext::resolve_from(&outside_dir, &[], None).unwrap();
+    proof_verify::verify(
+        &ProofVerifyArgs {
+            path: bundle_path.clone(),
+            repo: Some(repo_root.clone()),
+            no_auto_repo: true,
+            trust_anchors: Vec::new(),
+            object_roots: Vec::new(),
+            witness_trust_anchors: None,
+            evaluation_time: None,
+        },
+        &outside_ctx,
+    )
+    .unwrap();
+
+    // 3. Explicit `--object-root` + `--trust-anchors` from outside the repository.
+    proof_verify::verify(
+        &ProofVerifyArgs {
+            path: bundle_path.clone(),
+            repo: None,
+            no_auto_repo: true,
+            trust_anchors: vec![repo_root.join(".ord").join("signers")],
+            object_roots: vec![repo_root.join(".ord").join("objects")],
+            witness_trust_anchors: None,
+            evaluation_time: None,
+        },
+        &outside_ctx,
+    )
+    .unwrap();
+
+    // 4. Read-only `packs/` directory remains untouched and verifiable.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let packs_dir = repo_root.join(".ord").join("objects").join("packs");
+        let entries_before: Vec<_> = fs::read_dir(&packs_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        fs::set_permissions(&packs_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let verify_result = proof_verify::verify(
+            &ProofVerifyArgs {
+                path: bundle_path,
+                repo: Some(repo_root),
+                no_auto_repo: true,
+                trust_anchors: Vec::new(),
+                object_roots: Vec::new(),
+                witness_trust_anchors: None,
+                evaluation_time: None,
+            },
+            &outside_ctx,
+        );
+        fs::set_permissions(&packs_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        verify_result.unwrap();
+        let entries_after: Vec<_> = fs::read_dir(&packs_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries_before, entries_after);
+    }
+}
