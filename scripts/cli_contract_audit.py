@@ -32,6 +32,7 @@ try:
         JsonContract,
         audit_json_and_wire_contracts,
         command_supports_json,
+        extract_ord_commands_from_json,
         load_json_contract,
     )
     from scripts.cli_contract_schema import (
@@ -47,6 +48,7 @@ except ModuleNotFoundError:
         JsonContract,
         audit_json_and_wire_contracts,
         command_supports_json,
+        extract_ord_commands_from_json,
         load_json_contract,
     )
     from cli_contract_schema import (  # type: ignore[import-not-found,no-redef]
@@ -282,8 +284,10 @@ def _strip_html_to_lines(raw: str) -> str:
 
 
 def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str]]:
-    """Extract `ord ...` CLI invocations from HTML, JS, or Markdown files."""
+    """Extract `ord ...` CLI invocations from HTML, JS, Markdown, or JSON manifest files."""
     ext = path.suffix.lower()
+    if ext == ".json":
+        return extract_ord_commands_from_json(text, _NON_COMMAND_ORD_SECOND_TOKENS)
     extracted: list[tuple[int, str]] = []
     seen: set[tuple[int, str]] = set()
 
@@ -500,9 +504,7 @@ def validate_ord_command(
 ) -> str | None:
     """Validate a single `ord ...` invocation against the parsed CLI schema and runtime rules."""
     if re.match(r"^ord\s+resolve\b", command) and re.search(r"\s+#\s*(?:combined\s+)?hunk\b", command):
-        return (
-            f"shell comment `# hunk` used instead of `--hunk <N>` on `ord resolve` in `{command}`"
-        )
+        return f"shell comment `# hunk` used instead of `--hunk <N>` on `ord resolve` in `{command}`"
 
     try:
         tokens = shlex.split(command)
@@ -632,15 +634,11 @@ def validate_ord_command(
     path_tuple = tuple(cmd_path)
     if path_tuple == ("proof", "verify"):
         if "--trust-anchors" not in seen_flags and "--repo" not in seen_flags:
-            return (
-                f"runtime constraint: `ord proof verify` requires `--trust-anchors <PATH>` or `--repo <PATH>` in `{command}`"
-            )
+            return f"runtime constraint: `ord proof verify` requires `--trust-anchors <PATH>` or `--repo <PATH>` in `{command}`"
     elif path_tuple == ("undo",):
         if "--run" in seen_flags and "--json" in seen_flags and "--dry-run" not in seen_flags and "-n" not in seen_flags:
             if "--yes" not in seen_flags and "-y" not in seen_flags:
-                return (
-                    f"runtime constraint: `ord undo --run --json` requires `--yes` (or `--dry-run`) in `{command}`"
-                )
+                return f"runtime constraint: `ord undo --run --json` requires `--yes` (or `--dry-run`) in `{command}`"
 
     if json_contract is not None and "--json" in seen_flags:
         if not command_supports_json(path_tuple, seen_flags, json_contract):
@@ -661,7 +659,7 @@ def collect_target_files(target_dir: Path, extensions: tuple[str, ...] = SCAN_EX
         rel_parts = path.relative_to(target_dir).parts
         if "dist" in rel_parts or "__pycache__" in rel_parts:
             continue
-        if path.suffix.lower() in extensions:
+        if path.suffix.lower() in extensions or (extensions == SCAN_EXTENSIONS and path.name == "social-cards.json"):
             files.append(path)
     return files
 
