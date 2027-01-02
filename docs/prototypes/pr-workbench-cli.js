@@ -552,8 +552,11 @@
         var pre = document.getElementById('pr-cli-output-pre');
         var text = (pre && pre.textContent) || ctx.getLastOutput() || '';
         var statusEl = document.getElementById('pr-cli-output-status');
+        var coreHelpers = global.OrdWorkbenchCoreHelpers || {};
         var writePromise;
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        if (typeof coreHelpers.writeClipboardText === 'function') {
+          writePromise = coreHelpers.writeClipboardText(text);
+        } else if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
           try {
             writePromise = Promise.resolve(navigator.clipboard.writeText(text));
           } catch (err) {
@@ -564,6 +567,10 @@
         }
         writePromise.then(
           function () {
+            var liveBtn = document.getElementById('pr-cli-output-copy-btn');
+            if (liveBtn && typeof coreHelpers.flashCopyButton === 'function') {
+              coreHelpers.flashCopyButton(liveBtn, 'Copied', 1200);
+            }
             if (statusEl) {
               statusEl.dataset.sticky = 'copy';
               statusEl.textContent = 'Copied output';
@@ -571,6 +578,10 @@
             ctx.announce('Copied PR CLI output to clipboard.');
           },
           function () {
+            var liveBtn = document.getElementById('pr-cli-output-copy-btn');
+            if (liveBtn && typeof coreHelpers.flashCopyButton === 'function') {
+              coreHelpers.flashCopyButton(liveBtn, 'Copy failed', 2000);
+            }
             if (pre && window.getSelection) {
               var selection = window.getSelection();
               if (selection && typeof selection.selectAllChildren === 'function') {

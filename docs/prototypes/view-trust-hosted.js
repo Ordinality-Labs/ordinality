@@ -149,7 +149,10 @@
         keyListEl.querySelectorAll('[data-key-export]').forEach(function (btn) {
           btn.addEventListener('click', function () {
             if (controls) {
-              controls.exportKeyById(state, btn.getAttribute('data-key-export'));
+              var shortId = btn.getAttribute('data-key-export');
+              controls.exportKeyById(state, shortId, function () {
+                return Array.prototype.find.call(document.querySelectorAll('#key-trust-list [data-key-export]'), function (el) { return el.getAttribute('data-key-export') === shortId; }) || null;
+              });
               renderKeyTrustBlame();
             }
           });
@@ -565,7 +568,7 @@
             state.revealedFields[key] = !state.revealedFields[key];
             var val = key === 'hosted-team' ? st.team : st.trusted_policy_publisher;
             var lbl = key === 'hosted-team' ? 'Team ID' : 'Publisher key';
-            copyValueText(lbl, val, document.getElementById('hosted-sync-feedback'));
+            copyValueText(lbl, val, document.getElementById('hosted-sync-feedback'), '[data-copy-reveal="' + key + '"]');
             appendCliLog('$ ord hosted status --json', window.OrdCliEnvelope.buildHosted('status', st));
             renderHostedPolicy();
           });
@@ -722,11 +725,7 @@
           btn.addEventListener('click', function () {
             var key = btn.getAttribute('data-copy-reveal');
             state.revealedFields[key] = !state.revealedFields[key];
-            copyValueText(
-              'Preview digest',
-              preset.preview_digest,
-              document.getElementById('hosted-policy-feedback')
-            );
+            copyValueText('Preview digest', preset.preview_digest, document.getElementById('hosted-policy-feedback'), '[data-copy-reveal="' + key + '"]');
             appendCliLog(
               '$ ord hosted preview --target ' + preset.target + ' --json',
               window.OrdCliEnvelope.buildHosted('preview', preset)
