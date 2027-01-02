@@ -1,11 +1,10 @@
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
 use std::process::Command;
 
 use pqvcs_kernel::sync_policy::{skip_os_fsync, ForceRealFsyncGuard, TEST_NO_FSYNC_ENV};
-use zeroize::Zeroizing;
 
-use super::super::{fail_next_dir_sync_for_test, sync_dir, write_key, DirSyncFault, SecretText};
+use super::super::{fail_next_dir_sync_for_test, sync_dir, DirSyncFault};
 
 const CHILD_ENV: &str = "ORD_KEYSTORE_SYNC_POLICY_TEST_CHILD";
 
@@ -18,14 +17,18 @@ fn write_key_and_sync_dir_honor_sync_policy_and_dir_sync_fault() {
             "ORD_TEST_NO_FSYNC=1 must activate in debug builds only"
         );
 
-        let secret = SecretText(Zeroizing::new("pqvcs-test-secret".to_owned()));
-
         // On Linux, fsync(2) on /dev/null fails with EINVAL. Under
         // ORD_TEST_NO_FSYNC=1 in debug builds, write_key skips sync_all() and
         // succeeds; under ForceRealFsyncGuard it executes real sync_all() and
         // surfaces EINVAL.
         #[cfg(target_os = "linux")]
         {
+            use std::fs::OpenOptions;
+            use zeroize::Zeroizing;
+
+            use super::super::{write_key, SecretText};
+
+            let secret = SecretText(Zeroizing::new("pqvcs-test-secret".to_owned()));
             let mut dev_null = OpenOptions::new().write(true).open("/dev/null").unwrap();
             let res = write_key(&mut dev_null, &secret);
             if cfg!(debug_assertions) {
