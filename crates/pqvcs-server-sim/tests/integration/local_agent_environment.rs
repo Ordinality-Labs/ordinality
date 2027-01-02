@@ -1,5 +1,3 @@
-use std::sync::LazyLock;
-
 use pqvcs_kernel::crypto::SecretKey;
 use pqvcs_server_governance::local_agent_environment::{
     construct_agent_environment, AgentEnvironment, AgentRunMaterial, EnvironmentError,
@@ -89,19 +87,12 @@ fn request<'a>(platform: Platform, essentials: LaunchEssentials) -> LaunchReques
     }
 }
 
-static STRICT_AGENT_ENV_KEY_VALID: LazyLock<bool> =
-    LazyLock::new(|| SecretKey::from_text(TEST_ONLY_STRICT_AGENT_ENV_KEY).is_ok());
-
-fn is_valid_agent_key(text: &str) -> bool {
-    if text == TEST_ONLY_STRICT_AGENT_ENV_KEY {
-        *STRICT_AGENT_ENV_KEY_VALID
-    } else {
-        SecretKey::from_text(text).is_ok()
-    }
+fn is_expected_test_agent_key(text: &str) -> bool {
+    text == TEST_ONLY_STRICT_AGENT_ENV_KEY
 }
 
 fn construct(request: &LaunchRequest<'_>) -> Result<AgentEnvironment, EnvironmentError> {
-    construct_agent_environment(request, &material(), is_valid_agent_key)
+    construct_agent_environment(request, &material(), is_expected_test_agent_key)
 }
 
 fn entries(environment: &AgentEnvironment) -> Vec<(String, Vec<u8>, bool)> {
@@ -237,7 +228,7 @@ fn short_lived_grant_window_is_enforced() {
         let error = construct_agent_environment(
             &request(Platform::Posix, posix_essentials()),
             &material,
-            is_valid_agent_key,
+            is_expected_test_agent_key,
         )
         .unwrap_err();
         assert_eq!(error.kind, kind);
@@ -247,6 +238,14 @@ fn short_lived_grant_window_is_enforced() {
 
 #[test]
 fn agent_key_must_be_expected_secret_key_text() {
+    let valid_env = construct_agent_environment(
+        &request(Platform::Posix, posix_essentials()),
+        &material(),
+        |text| SecretKey::from_text(text).is_ok(),
+    )
+    .expect("TEST_ONLY_STRICT_AGENT_ENV_KEY passes real ML-DSA-87 secret key parsing");
+    assert_eq!(valid_env.get(AGENT_KEY_VAR), Some(key_text().as_slice()));
+
     for (key, position) in [
         (Vec::new(), 0),
         (b"not-a-key".to_vec(), 0),
