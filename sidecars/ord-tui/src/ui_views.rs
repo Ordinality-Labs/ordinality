@@ -201,7 +201,7 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
         PaneFocus::Right,
         panes[1],
         patch_title,
-        projected.lines,
+        crate::ui_diff::borrow_lines(&projected.lines),
         (app.diff_scroll, projected.paragraph_hscroll),
         projected.paragraph_wrap,
         Some(app.pane_search(Tab::Diff)),
