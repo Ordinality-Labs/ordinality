@@ -8,10 +8,13 @@ on:
       - "README.md"
       - "book.toml"
       - ".github/workflows/pages.yml"
+      - "scripts/automation/book_seo_support.py"
       - "scripts/automation/check_book_links.py"
       - "scripts/automation/check_pages_enabled.py"
       - "scripts/automation/mdbook_link_rewriter.py"
       - "scripts/automation/postprocess_book_seo.py"
+      - "site/social-cards.json"
+      - "site/social-*.jpg"
   workflow_dispatch:
 
 permissions:
@@ -31,6 +34,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Run prototype audit and unit tests
         run: |
