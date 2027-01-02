@@ -15,6 +15,11 @@ from __future__ import annotations
 from pathlib import Path
 import re
 
+try:
+    from docs.prototypes.prototype_rehearse_viewer_audit import check_rehearse_viewer_css_parity
+except ModuleNotFoundError:
+    from prototype_rehearse_viewer_audit import check_rehearse_viewer_css_parity  # type: ignore[import-not-found,no-redef]
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DAG_VIEWER_ASSETS_RS = (
     REPO_ROOT / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "log_export_html" / "assets.rs"
@@ -645,35 +650,7 @@ def audit_html_rehearse_viewer(
                         f"rehearse/html_export/styles.rs: dimmed selector must not use opacity < 1 (found opacity: {op_val})"
                     )
 
-    if not re.search(r"(?<![a-zA-Z0-9_-])\.topbar\s*\{[^}]*flex-wrap\s*:\s*wrap", cleaned_css, re.DOTALL):
-        a11y_errors.append("rehearse/html_export/styles.rs: .topbar must declare flex-wrap: wrap")
-    if re.search(r"(?<![a-zA-Z0-9_-])\.topbar\s*\{[^}]*overflow\s*:\s*hidden", cleaned_css, re.DOTALL):
-        a11y_errors.append("rehearse/html_export/styles.rs: .topbar must not clip controls with overflow: hidden")
-    if "min(140px, 100%)" not in css_text:
-        a11y_errors.append("rehearse/html_export/styles.rs: .search-input must use width: min(140px, 100%)")
-
-    shortcut_guide_blocks = re.findall(r"(?<![a-zA-Z0-9_-])\.shortcut-guide\s*\{([^}]*)\}", cleaned_css)
-    shortcut_guide_css = "\n".join(shortcut_guide_blocks)
-    if not re.search(r"\bmax-height\s*:", shortcut_guide_css) or not re.search(
-        r"\boverflow-y\s*:\s*auto\b", shortcut_guide_css
-    ):
-        a11y_errors.append(
-            "rehearse/html_export/styles.rs: .shortcut-guide must declare max-height and overflow-y: auto"
-        )
-
-    narrow_media_match = re.search(
-        r"@media\s*\(\s*max-width\s*:\s*960px\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}",
-        cleaned_css,
-        re.DOTALL,
-    )
-    if not narrow_media_match:
-        a11y_errors.append("rehearse/html_export/styles.rs: missing @media (max-width: 960px) reflow block")
-    else:
-        narrow_css = narrow_media_match.group(1)
-        if not re.search(r"\.workspace\s*\{[^}]*overflow\s*:\s*visible\b", narrow_css, re.DOTALL):
-            a11y_errors.append(
-                "rehearse/html_export/styles.rs: @media (max-width: 960px) .workspace must set overflow: visible"
-            )
+    check_rehearse_viewer_css_parity(css_text, cleaned_css, light_tokens, token_errors, a11y_errors)
 
     if '<svg id="rehearsal-svg" role="group"' not in views_js:
         aria_errors.append(
