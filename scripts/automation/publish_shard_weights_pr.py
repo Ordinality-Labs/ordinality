@@ -2,11 +2,11 @@
 """Publish refreshed shard weights manifest via branch push and pull request.
 
 Shared helper for `.github/workflows/refresh-windows-shard-weights.yml`
-(`refresh`, `refresh_linux`, and `refresh_macos` jobs) and
-`.github/workflows/compact-ratchet-baselines.yml`. Prefers a minted GitHub App
-token when configured, falls back to job-scoped `GITHUB_TOKEN`, and cleans up
-any newly pushed remote branch before falling back to artifact upload if
-repository policy denies pull request creation.
+(consolidated `publish` job aggregating drifted Windows, Linux, and macOS
+manifests) and `.github/workflows/compact-ratchet-baselines.yml`. Prefers a
+minted GitHub App token when configured, falls back to job-scoped
+`GITHUB_TOKEN`, and cleans up any newly pushed remote branch before falling
+back to artifact upload if repository policy denies pull request creation.
 """
 
 from __future__ import annotations

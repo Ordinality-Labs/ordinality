@@ -460,16 +460,22 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "--skip-failed",
             "--drift-threshold-secs",
             "steps.refresh.outputs.drift_exceeded == 'true'",
+            "needs: [refresh, refresh_linux, refresh_macos]",
             "actions/create-github-app-token@",
             "SHARD_WEIGHTS_APP_ID",
             "SHARD_WEIGHTS_APP_PRIVATE_KEY",
             "permission-contents: write",
             "permission-pull-requests: write",
             "scripts/automation/publish_shard_weights_pr.py",
+            "--branch chore/refresh-shard-weights",
+            "--artifact-name shard-weights-refresh",
             "actions/upload-artifact@",
+            "actions/download-artifact@",
             "steps.publish.outputs.fallback_artifacts == 'true'",
-            "Alert and fail on Windows PR publication fallback",
-            "::error title=Windows shard weights PR publication fallback::",
+            "Alert and fail on consolidated PR publication fallback",
+            "::error title=Shard weights PR publication fallback::",
+            "fallback_alert:",
+            "scripts/automation/shard_weights_fallback_issue.py",
         ):
             self.assertIn(needle, text)
         self.assertNotIn("cron: '37 6 * * 1'", text)
@@ -477,8 +483,16 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         for job_name in ("refresh", "refresh_linux", "refresh_macos"):
             self.assertEqual(
                 extract_job_permissions(text, job_name),
-                {"actions: read", "contents: write", "pull-requests: write"},
+                {"actions: read", "contents: read"},
             )
+        self.assertEqual(
+            extract_job_permissions(text, "publish"),
+            {"contents: write", "pull-requests: write"},
+        )
+        self.assertEqual(
+            extract_job_permissions(text, "fallback_alert"),
+            {"contents: read", "issues: write"},
+        )
 
     def test_macos_platform_mode_generates_manifest_and_preserves_shard_overhead(self) -> None:
         junit_dir = self.tmp_root / "macos_junits"
@@ -609,22 +623,22 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
     def _assert_scheduled_refresh_platform_contract(self, platform: str) -> str:
         self.assertTrue(REFRESH_WORKFLOW.is_file(), f"Missing {REFRESH_WORKFLOW}")
         text = REFRESH_WORKFLOW.read_text(encoding="utf-8")
-        display = "macOS" if platform == "macos" else platform.capitalize()
         for needle in (
             f"refresh_{platform}:", f"^{platform}-shard-junit-[1-4]$", f"{platform}-shard-junit-*",
             f"--platform {platform}", f"--output .config/{platform}-shard-weights.json",
-            f"chore/refresh-{platform}-shard-weights", "-type f -name '*.xml' -print -quit",
-            f"{platform}-shard-weights-refresh",
-            f"Alert and fail on {display} PR publication fallback",
-            f"::error title={display} shard weights PR publication fallback::",
+            "-type f -name '*.xml' -print -quit",
+            f"{platform}-shard-weights-candidate",
         ):
             self.assertIn(needle, text)
+        self.assertNotIn(f"chore/refresh-{platform}-shard-weights", text)
         return text
 
     def test_scheduled_refresh_workflow_linux_contract(self) -> None:
         text = self._assert_scheduled_refresh_platform_contract("linux")
-        for needle in ("actions/create-github-app-token@", "scripts/automation/publish_shard_weights_pr.py", "actions/upload-artifact@"):
-            self.assertEqual(text.count(needle), 3)
+        self.assertEqual(text.count("actions/create-github-app-token@"), 1)
+        self.assertEqual(text.count("scripts/automation/publish_shard_weights_pr.py"), 1)
+        self.assertEqual(text.count("actions/download-artifact@"), 3)
+        self.assertEqual(text.count("actions/upload-artifact@"), 4)
 
     def test_scheduled_refresh_workflow_macos_contract(self) -> None:
         self._assert_scheduled_refresh_platform_contract("macos")
