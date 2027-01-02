@@ -367,6 +367,99 @@ def run_suite() -> None:
             assert cp_metrics["docScrollWidth"] <= 1280, cp_metrics
             clip_page.close()
 
+            # 7. Shared interactive diff surfaces & status cards across all 6 core views at 1280x800
+            interactive_ctrl_sel = "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]"
+            surface_page = browser.new_page(
+                viewport={"width": 1280, "height": 800},
+                permissions=["clipboard-read", "clipboard-write"],
+            )
+            surface_page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            surface_page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            # 7a. Working Copy baseline
+            surface_page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+            surface_page.wait_for_selector("#view-working-copy.is-active")
+            assert surface_page.evaluate("document.documentElement.scrollWidth") <= 1280
+            assert surface_page.locator(f"#diff-container {interactive_ctrl_sel}").count() > 0
+
+            # 7b. PR Workbench baseline
+            surface_page.goto(f"http://127.0.0.1:{port}/index.html#pr-workbench", wait_until="load")
+            surface_page.wait_for_selector("#view-pr-workbench.is-active")
+            assert surface_page.evaluate("document.documentElement.scrollWidth") <= 1280
+            assert surface_page.locator(f"#pr-diff-lines {interactive_ctrl_sel}").count() > 0
+
+            # 7c. Git Bridge: interactive .stat-grid-2 + #bridge-diff-body hunk controls
+            surface_page.goto(f"http://127.0.0.1:{port}/index.html#git-bridge", wait_until="load")
+            surface_page.wait_for_selector("#view-git-bridge.is-active")
+            assert surface_page.evaluate("document.documentElement.scrollWidth") <= 1280
+            assert surface_page.locator(f"#view-git-bridge .stat-grid-2 {interactive_ctrl_sel}").count() >= 2
+            assert surface_page.locator(f"#bridge-diff-body {interactive_ctrl_sel}").count() >= 6
+
+            surface_page.click("#bridge-stat-parked-btn")
+            assert surface_page.locator("#bridge-stat-parked-btn").get_attribute("aria-pressed") == "true"
+            assert surface_page.locator("#bridge-revisions-tbody tr").count() == 1
+            surface_page.click("#bridge-stat-parked-btn")
+            assert surface_page.locator("#bridge-stat-parked-btn").get_attribute("aria-pressed") == "false"
+            assert surface_page.locator("#bridge-revisions-tbody tr").count() == 3
+
+            assert "2/2 hunks selected" in (surface_page.locator("#bridge-diff-body [data-ids-summary-count]").text_content() or "")
+            surface_page.locator("#bridge-diff-body .ids-hunk-checkbox").first.uncheck()
+            assert "1/2 hunks selected" in (surface_page.locator("#bridge-diff-body [data-ids-summary-count]").text_content() or "")
+            surface_page.click("#bridge-sync-selected-btn")
+            assert "Synced 1 hunk" in (surface_page.locator("#dry-run-output").text_content() or "")
+            surface_page.locator('#bridge-diff-body [data-ids-hunk-action="sync-hunk"]').first.click()
+            assert "Synced 1 hunk" in (surface_page.locator("#dry-run-output").text_content() or "")
+            assert surface_page.evaluate("document.documentElement.scrollWidth") <= 1280
+
+            # 7d. Agent Guardrails: interactive .unified-diff-box hunk actions (Filter Path & Deny Path)
+            surface_page.goto(f"http://127.0.0.1:{port}/index.html#agent-guardrails", wait_until="load")
+            surface_page.wait_for_selector("#view-agent-guardrails.is-active")
+            assert surface_page.evaluate("document.documentElement.scrollWidth") <= 1280
+            assert surface_page.locator(f"#view-agent-guardrails .unified-diff-box {interactive_ctrl_sel}").count() >= 4
+
+            filter_path_btn = surface_page.locator('#view-agent-guardrails .unified-diff-box [data-ids-hunk-action="filter-path"]').first
+            filter_path_btn.click()
+            assert filter_path_btn.get_attribute("aria-pressed") == "true"
+            assert "src/auth/token.rs" in (surface_page.locator("#agent-pane-label").text_content() or "")
+            filter_path_btn.click()
+            assert filter_path_btn.get_attribute("aria-pressed") == "false"
+
+            deny_path_btn = surface_page.locator('#view-agent-guardrails .unified-diff-box [data-ids-hunk-action="deny-path"]').first
+            deny_path_btn.click()
+            assert "src/auth/token.rs" in (surface_page.locator("#agent-policy-denies").text_content() or "")
+            assert surface_page.evaluate("document.documentElement.scrollWidth") <= 1280
+
+            # 7e. Action Log: interactive #diff-lines hunk controls + Open in Working Copy
+            surface_page.goto(f"http://127.0.0.1:{port}/index.html#action-log", wait_until="load")
+            surface_page.wait_for_selector("#view-action-log.is-active")
+            assert surface_page.evaluate("document.documentElement.scrollWidth") <= 1280
+            assert surface_page.locator(f"#diff-lines {interactive_ctrl_sel}").count() >= 3
+
+            surface_page.click("#al-diff-changed-only-btn")
+            assert surface_page.locator(f"#diff-lines {interactive_ctrl_sel}").count() >= 3
+            surface_page.locator('#diff-lines [data-ids-hunk-action="open-wc"]').first.click()
+            assert surface_page.locator("#view-working-copy").evaluate("el => el.classList.contains('is-active')")
+
+            # 7f. Conflict Resolver: Base column line pickers + interactive .attestation-card buttons
+            surface_page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
+            surface_page.wait_for_selector("#view-conflict-resolver.is-active")
+            assert surface_page.evaluate("document.documentElement.scrollWidth") <= 1280
+            base_pickers = surface_page.locator('#resolver-diff-grid .diff-col:first-child .diff-code .diff-line-checkbox[data-picker-side="base"]')
+            assert base_pickers.count() >= 1, "Expected interactive Base line pickers in Conflict Resolver"
+            assert surface_page.locator(f"#view-conflict-resolver .attestation-card {interactive_ctrl_sel}").count() >= 3
+
+            base_pickers.first.check()
+            hunk1_val = surface_page.locator('textarea[data-hunk-editor="0"]').input_value()
+            assert "SystemTime::now()" in hunk1_val, f"Expected Base line in resolved preview, got {hunk1_val!r}"
+
+            surface_page.click("#resolver-attestation-signer-btn")
+            assert "agent-runner-04" in (surface_page.locator("#resolver-proof-verify-status").text_content() or "")
+            assert surface_page.evaluate("document.documentElement.scrollWidth") <= 1280
+            surface_page.close()
+
             assert not console_errors, f"Console errors encountered: {console_errors}"
             assert not page_errors, f"Page errors encountered: {page_errors}"
 
