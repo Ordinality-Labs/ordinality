@@ -5,9 +5,11 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_core::git_dirs::resolve_linked_worktree_gitfile;
+use pqvcs_cli_core::helpers::{is_real_dir_metadata, strip_windows_verbatim_prefix};
 use pqvcs_cli_engine::commands::workspace::{
-    create_workspace, isolated_workspace_root, remove_workspace, CreateWorkspaceOptions,
-    RemoveWorkspaceOptions,
+    create_workspace, isolated_workspace_root, primary_root, remove_workspace,
+    CreateWorkspaceOptions, RemoveWorkspaceOptions,
 };
 use pqvcs_kernel::crypto::SecretKey;
 
@@ -251,30 +253,46 @@ pub(super) fn spawn_off(
     )
 }
 
-/// Resolves the colocated Git common directory when `workspace_root/.git` is a
-/// linked-worktree gitfile pointing outside `workspace_root` (as in `--isolated`).
-pub(super) fn resolve_colocated_git_dir(workspace_root: &Path) -> Option<PathBuf> {
-    let dot_git = workspace_root.join(".git");
-    if dot_git.is_dir() {
+/// Resolves and validates the colocated Git common directory when `repo` is a
+/// managed `--isolated` workspace or verified secondary workspace whose
+/// `<workspace_root>/.git` is a linked-worktree gitfile belonging to the
+/// trusted primary repository.
+///
+/// Returns `None` for the primary workspace, non-colocated repositories, or
+/// any unvalidated `.git` file (symlinks, cross-owner targets, missing
+/// directories, submodules, or gitfiles pointing outside the primary `.git`).
+pub(super) fn resolve_colocated_git_dir(repo: &Repo, is_isolated: bool) -> Option<PathBuf> {
+    if !is_isolated && !repo.is_secondary_workspace() {
         return None;
     }
-    let content = fs::read_to_string(&dot_git).ok()?;
-    let gitdir_raw = content.trim().strip_prefix("gitdir:")?.trim();
-    let gitdir = if Path::new(gitdir_raw).is_absolute() {
-        PathBuf::from(gitdir_raw)
-    } else {
-        workspace_root.join(gitdir_raw)
-    };
-    let canonical = fs::canonicalize(&gitdir).unwrap_or(gitdir);
-    // Linked worktree gitdir is `<common_git>/worktrees/<name>`; allow the
-    // common `.git` directory so Git operations work inside `--isolated`.
-    if let Some(parent) = canonical.parent()
-        && parent.file_name().is_some_and(|n| n == "worktrees")
-        && let Some(common) = parent.parent()
-    {
-        return Some(common.to_path_buf());
+    if !super::super::has_colocated_git(repo) {
+        return None;
     }
-    Some(canonical)
+    let primary_repo_root = primary_root(repo).ok()?;
+    resolve_validated_worktree_common_dir(repo.root(), &primary_repo_root)
+}
+
+/// Validates `<workspace_root>/.git` as a linked-worktree gitfile and verifies
+/// that its canonical `common_dir` matches the canonical real directory
+/// `<primary_repo_root>/.git`.
+fn resolve_validated_worktree_common_dir(
+    workspace_root: &Path,
+    primary_repo_root: &Path,
+) -> Option<PathBuf> {
+    let primary_dot_git = primary_repo_root.join(".git");
+    let primary_meta = fs::symlink_metadata(&primary_dot_git).ok()?;
+    if !is_real_dir_metadata(&primary_meta) {
+        return None;
+    }
+    let expected_common_dir = fs::canonicalize(&primary_dot_git).ok()?;
+    let expected_common_dir = strip_windows_verbatim_prefix(&expected_common_dir).into_owned();
+
+    let dot_git = workspace_root.join(".git");
+    let resolved = resolve_linked_worktree_gitfile(workspace_root, &dot_git).ok()?;
+    if resolved.common_dir != expected_common_dir {
+        return None;
+    }
+    Some(resolved.common_dir)
 }
 
 /// Generates a deterministic workspace name (`agent-<8-hex-prefix>`) for an
