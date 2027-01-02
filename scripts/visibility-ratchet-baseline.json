@@ -102,8 +102,8 @@
       "own_test_only_pub": 163
     },
     "pqvcs-kernel-store": {
-      "unreferenced_pub": 10,
-      "own_test_only_pub": 31
+      "unreferenced_pub": 9,
+      "own_test_only_pub": 30
     },
     "pqvcs-kernel-test-support": {
       "unreferenced_pub": 0,
