@@ -10,9 +10,13 @@ fn compact_title(title: &str) -> String {
         .or_else(|| title.strip_prefix("Git: "))
         .or_else(|| title.strip_prefix("PR: "))
         .or_else(|| title.strip_prefix("Remote: "))
+        .or_else(|| title.strip_prefix("Oplog: "))
         .unwrap_or(title);
     let base = trimmed.split(" (").next().unwrap_or(trimmed);
     base.replace("Save Working Copy", "Save (ord save --non-interactive)")
+        .replace("Compare Two Revisions", "Compare Revs")
+        .replace("Diff Selected Op to Current", "Op Diff @")
+        .replace("Compare Two Operations", "Compare Ops")
         .replace("Edit Revision Description", "Describe")
         .replace("Last Operation", "Op")
         .replace("Redo Operation", "Redo")
@@ -186,7 +190,7 @@ impl Keymap {
         ];
 
         // Emit all domain categories directly from `Action::ALL` / `Action::meta()`.
-        self.format_catalog_chunks("Working Copy & History", "History", 6, &mut lines);
+        self.format_catalog_chunks("Working Copy & History", "History", 7, &mut lines);
         self.format_catalog_chunks("Conflicts", "Conflicts", 5, &mut lines);
         self.format_catalog_chunks("Agents", "Agents", 6, &mut lines);
         self.format_catalog_chunks("Workspaces", "Workspaces", 5, &mut lines);

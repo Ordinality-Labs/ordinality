@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app_commands::{LogTargetSelection, PendingExternalCommand};
+use crate::app_diff::OplogTargetSelection;
 use crate::app_mouse::MouseState;
 use crate::app_status_preview::StatusDiffPreview;
 use crate::client::OrdClient;
@@ -300,6 +301,7 @@ pub struct App {
     pub oplog_selected: usize,
     pub oplog_detail: Option<OpShowData>,
     pub oplog_scroll: u16,
+    pub(crate) oplog_target_select: Option<OplogTargetSelection>,
 
     pub(crate) worker: WorkerHandle,
     pub(crate) next_request_id: RequestId,
@@ -456,6 +458,7 @@ impl App {
             oplog_selected: 0,
             oplog_detail: None,
             oplog_scroll: 0,
+            oplog_target_select: None,
             worker,
             next_request_id: 1,
             in_flight: HashSet::new(),
@@ -620,6 +623,7 @@ impl App {
         self.focused_pane = PaneFocus::Left;
         self.filter_editing = false;
         self.log_target_select = None;
+        self.oplog_target_select = None;
         self.stop_pane_search_editing();
         self.clear_cached_pane_scroll_bounds();
         self.ensure_tab_loaded(tab);
@@ -702,6 +706,11 @@ impl App {
 
         if self.log_target_select.is_some() {
             self.handle_log_target_select_key(key);
+            return;
+        }
+
+        if self.oplog_target_select.is_some() {
+            self.handle_oplog_target_select_key(key);
             return;
         }
 

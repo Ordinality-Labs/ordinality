@@ -161,19 +161,26 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
     };
 
     let base_title = if let Some(sel) = &app.log_target_select {
+        let enter_label = match sel.op {
+            crate::app_commands::LogTargetOp::Compare => "Diff",
+            crate::app_commands::LogTargetOp::Squash | crate::app_commands::LogTargetOp::Rebase => {
+                "Preview"
+            }
+        };
         format!(
-            "Select {} Target for {} (j/k: Move, Enter: Preview, m: Manual revset, Esc: Cancel)",
+            "Select {} Target for {} (j/k: Move, Enter: {enter_label}, m: Manual revset, Esc: Cancel)",
             sel.op.label(),
             sanitize_display(short_id(&sel.source_revision, 8))
         )
     } else {
         match &app.log_revset {
             Some(expr) => format!(
-                "Revision Graph [revset: {}] (/: Revset, f: Filter, d: Describe, S: Squash, R: Rebase)",
+                "Revision Graph [revset: {}] (/: Revset, f: Filter, d: Describe, m: Compare, S: Squash, R: Rebase)",
                 sanitize_display(expr)
             ),
             None => {
-                "Revision Graph (/: Revset, f: Filter, d: Describe, S: Squash, R: Rebase)".to_owned()
+                "Revision Graph (/: Revset, f: Filter, d: Describe, m: Compare, S: Squash, R: Rebase)"
+                    .to_owned()
             }
         }
     };

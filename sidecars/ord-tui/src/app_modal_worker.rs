@@ -380,7 +380,7 @@ impl App {
                             header: format!("Dry-Run Preview: ord op restore {target_short}"),
                             lines,
                             confirm_prompt:
-                                "Press [y] to execute `ord op restore --json`, or [n]/[Esc] to cancel."
+                                "Press [y] to execute `ord op restore --json`, [d] to inspect diff, or [n]/[Esc] to cancel."
                                     .to_owned(),
                             scroll: 0,
                             action: ConfirmAction::OpRestore { op_id },
