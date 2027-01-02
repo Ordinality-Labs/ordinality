@@ -162,9 +162,157 @@ fn collect_live_conflicts_reports_live_conflicted_revisions_and_skips_superseded
         no_reuse_resolutions: false,
     };
 
-    let conflicts = collect_live_conflicts(&store, &state, &live_conflicted_rev).unwrap();
+    let mut cache = TreeCache::new(&store);
+    let conflicts =
+        output::collect_live_conflicts_with_cache(&store, &mut cache, &state, &live_conflicted_rev)
+            .unwrap();
     assert_eq!(
         conflicts,
         vec![(live_conflicted_rev, vec![b"live.txt".to_vec()])]
     );
+}
+
+#[test]
+fn collect_live_conflicts_zero_subtree_reads_on_warm_clean_revisions() {
+    use std::collections::{HashMap, VecDeque};
+
+    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
+    use pqvcs_kernel_test_support::CountingStore;
+
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
+    let blob = store_file(
+        &store,
+        HashAlgorithm::Sha384,
+        b"clean leaf content\n",
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let deep_tree = store
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"keep.txt".to_vec(),
+                kind: EntryKind::File,
+                target: blob.clone(),
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let shared_sib = store
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"deep".to_vec(),
+                kind: EntryKind::Directory,
+                target: deep_tree.clone(),
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+
+    let mut created = Vec::new();
+    let mut rewritten = HashMap::new();
+    let mut roots = Vec::new();
+    for i in 0..4usize {
+        let rev_blob = store_file(
+            &store,
+            HashAlgorithm::Sha384,
+            format!("rev-{i}\n").as_bytes(),
+            &ChunkerParams::default(),
+        )
+        .unwrap();
+        let root_tree = store
+            .put(
+                &Tree::new(vec![
+                    TreeEntry {
+                        name: format!("file_{i}.txt").into_bytes(),
+                        kind: EntryKind::File,
+                        target: rev_blob,
+                    },
+                    TreeEntry {
+                        name: b"sib".to_vec(),
+                        kind: EntryKind::Directory,
+                        target: shared_sib.clone(),
+                    },
+                ])
+                .unwrap()
+                .encode()
+                .unwrap(),
+            )
+            .unwrap();
+        let orig = Change {
+            id: ChangeId::random().unwrap(),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree: root_tree.clone(),
+            description: Vec::new(),
+            time: SystemClock.now(),
+        };
+        let orig_id = store.put(&orig.encode().unwrap()).unwrap();
+        let rebased = Change {
+            id: orig.id,
+            parents: Vec::new(),
+            predecessors: vec![orig_id.clone()],
+            tree: root_tree.clone(),
+            description: Vec::new(),
+            time: SystemClock.now(),
+        };
+        let rebased_id = store.put(&rebased.encode().unwrap()).unwrap();
+        rewritten.insert(orig_id, rebased_id.clone());
+        created.push(rebased_id);
+        roots.push(root_tree);
+    }
+
+    let final_wc_rev = created.last().unwrap().clone();
+    let state = RebaseState {
+        original_view_id: created[0].clone(),
+        current_head: final_wc_rev.clone(),
+        had_commit_step: true,
+        trailing_empty_wc: None,
+        rewritten,
+        created: created.clone(),
+        remaining: VecDeque::new(),
+        no_reuse_resolutions: false,
+    };
+
+    // Cold pass with one shared TreeCache: shared_sib and deep_tree are each
+    // read at most once across all 4 live revisions.
+    let mut cache = TreeCache::new(&store);
+    store.reset();
+    let cold_conflicts =
+        output::collect_live_conflicts_with_cache(&store, &mut cache, &state, &final_wc_rev)
+            .unwrap();
+    assert!(cold_conflicts.is_empty());
+    assert_eq!(
+        store.get_count_for(&shared_sib),
+        1,
+        "shared sibling subtree should be read once across all live revisions"
+    );
+    assert_eq!(
+        store.get_count_for(&deep_tree),
+        1,
+        "nested deep subtree should be read once across all live revisions"
+    );
+
+    // Warm pass: every revision root is already cached clean, so zero tree or
+    // subtree reads occur — only the 4 Change objects are loaded.
+    store.reset();
+    let warm_conflicts =
+        output::collect_live_conflicts_with_cache(&store, &mut cache, &state, &final_wc_rev)
+            .unwrap();
+    assert!(warm_conflicts.is_empty());
+    assert_eq!(
+        store.get_count(),
+        created.len(),
+        "warm clean revisions should perform zero tree/subtree reads (only Change loads)"
+    );
+    for root in &roots {
+        assert_eq!(store.get_count_for(root), 0);
+    }
+    assert_eq!(store.get_count_for(&shared_sib), 0);
+    assert_eq!(store.get_count_for(&deep_tree), 0);
 }
