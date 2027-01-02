@@ -10,10 +10,16 @@ relative to the repository root. Comments and string literals are ignored.
 
 from __future__ import annotations
 
+import argparse
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+try:
+    from scripts.audit_root import add_root_arguments, resolve_audit_root
+except ModuleNotFoundError:
+    from audit_root import add_root_arguments, resolve_audit_root  # type: ignore[import-not-found,no-redef]
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SCAN_ROOTS: tuple[str, ...] = ("crates", "sidecars")
@@ -156,17 +162,18 @@ def strip_comments_and_strings(source: str) -> str:
     return "".join(out)
 
 
-def tracked_crate_rs_files() -> list[Path]:
+def tracked_crate_rs_files(repo_root: Path | None = None) -> list[Path]:
     """Return tracked `.rs` files under `crates/` and `sidecars/`, falling back to filesystem walk."""
+    base_root = ROOT if repo_root is None else repo_root
     try:
         proc = subprocess.run(
             ["git", "ls-files", "-z", "--", *DEFAULT_SCAN_ROOTS],
-            cwd=ROOT,
+            cwd=base_root,
             check=True,
             capture_output=True,
         )
         entries = [
-            ROOT / entry.decode("utf-8", errors="surrogateescape")
+            base_root / entry.decode("utf-8", errors="surrogateescape")
             for entry in proc.stdout.split(b"\0")
             if entry
         ]
@@ -174,20 +181,21 @@ def tracked_crate_rs_files() -> list[Path]:
     except (OSError, subprocess.CalledProcessError):
         files: list[Path] = []
         for root_name in DEFAULT_SCAN_ROOTS:
-            root_dir = ROOT / root_name
+            root_dir = base_root / root_name
             if root_dir.is_dir():
                 files.extend(p for p in root_dir.rglob("*.rs") if p.is_file())
         return sorted(files)
 
 
-def iter_target_files(args: list[str]) -> list[Path]:
+def iter_target_files(args: list[str], repo_root: Path | None = None) -> list[Path]:
+    base_root = ROOT if repo_root is None else repo_root
     if not args:
-        return tracked_crate_rs_files()
+        return tracked_crate_rs_files(base_root)
     files: list[Path] = []
     for raw in args:
         path = Path(raw)
         if not path.is_absolute():
-            path = ROOT / path
+            path = base_root / path
         if path.is_file():
             if path.suffix == ".rs":
                 files.append(path)
@@ -199,12 +207,13 @@ def iter_target_files(args: list[str]) -> list[Path]:
     return files
 
 
-def check_file(path: Path) -> list[str]:
+def check_file(path: Path, repo_root: Path | None = None) -> list[str]:
+    base_root = ROOT if repo_root is None else repo_root
     try:
-        rel = path.relative_to(ROOT)
+        rel = path.relative_to(base_root)
     except ValueError:
         try:
-            rel = path.resolve().relative_to(ROOT)
+            rel = path.resolve().relative_to(base_root.resolve())
         except ValueError:
             rel = path
     raw_bytes = path.read_bytes()
@@ -228,11 +237,33 @@ def check_file(path: Path) -> list[str]:
     return violations
 
 
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Verify tracked Rust files under crates/ and sidecars/ contain no #[path = ...] attributes."
+    )
+    add_root_arguments(parser, default=None)
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        help="Optional Rust files or directories to scan (defaults to tracked files under crates/ and sidecars/).",
+    )
+    return parser.parse_args(argv)
+
+
 def main(argv: list[str]) -> int:
-    files = iter_target_files(argv)
+    parsed = _parse_args(argv)
+    if parsed.root is not None:
+        try:
+            repo_root = resolve_audit_root(parsed.root, ROOT)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    else:
+        repo_root = ROOT
+    files = iter_target_files(parsed.paths, repo_root=repo_root)
     violations: list[str] = []
     for path in files:
-        violations.extend(check_file(path))
+        violations.extend(check_file(path, repo_root=repo_root))
     if violations:
         for item in violations:
             print(item, file=sys.stderr)
