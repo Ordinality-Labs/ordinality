@@ -114,12 +114,12 @@ class LinuxPrScopeGraphTest(unittest.TestCase):
                     {
                         "schema_version": 1,
                         "test_weights_secs": {
-                            "crate-a::unit::t1": 4.5,
-                            "crate-a::unit::t2": 4.8,
-                            "crate-b::unit::t1": 12.0,
-                            "crate-b::unit::t2": 8.0,
+                            "crate-a::unit::t1": 25.0,
+                            "crate-a::unit::t2": 30.0,
+                            "crate-b::unit::t1": 20.0,
+                            "crate-b::unit::t2": 25.0,
                             "crate-c::integration::t1": 35.0,
-                            "crate-c::integration::t2": 20.0,
+                            "crate-c::integration::t2": 25.0,
                             "crate-d::integration::t1": 65.0,
                             "crate-a::unit::ignored_bool": True,
                             "crate-a::unit::ignored_zero": 0.0,
@@ -130,8 +130,8 @@ class LinuxPrScopeGraphTest(unittest.TestCase):
                             # Present in test_weights_secs: must NOT double-count into crate-a.
                             "crate-a::unit": 50.0,
                             # Absent from test_weights_secs: falls back to summing module_weights_secs.
-                            "crate-fallback::mod_a": 10.0,
-                            "crate-fallback::mod_b": 8.0,
+                            "crate-fallback::mod_a": 35.0,
+                            "crate-fallback::mod_b": 30.0,
                             "crate-fallback::ignored_bool": True,
                             "crate-fallback::ignored_neg": -5.0,
                         },
@@ -140,11 +140,11 @@ class LinuxPrScopeGraphTest(unittest.TestCase):
                 encoding="utf-8",
             )
             loaded = load_linux_shard_package_weights(weights_file)
-            self.assertAlmostEqual(loaded["crate-a"], 9.3)
-            self.assertAlmostEqual(loaded["crate-b"], 20.0)
-            self.assertAlmostEqual(loaded["crate-c"], 55.0)
+            self.assertAlmostEqual(loaded["crate-a"], 55.0)
+            self.assertAlmostEqual(loaded["crate-b"], 45.0)
+            self.assertAlmostEqual(loaded["crate-c"], 60.0)
             self.assertAlmostEqual(loaded["crate-d"], 65.0)
-            self.assertAlmostEqual(loaded["crate-fallback"], 18.0)
+            self.assertAlmostEqual(loaded["crate-fallback"], 65.0)
 
             self.assertEqual(compute_linux_shard_count(("crate-a",), weights_path=weights_file), 1)
             self.assertEqual(compute_linux_shard_count(("crate-a", "crate-b"), weights_path=weights_file), 2)
@@ -154,10 +154,9 @@ class LinuxPrScopeGraphTest(unittest.TestCase):
             )
             # Per-package fallback to module_weights_secs when absent from test_weights_secs.
             self.assertEqual(compute_linux_shard_count(("crate-fallback",), weights_path=weights_file), 2)
-            # Package-count scaling also expands even when weights are absent.
-            self.assertEqual(compute_linux_shard_count([f"pkg-{i}" for i in range(9)], weights_path=weights_file), 2)
-            self.assertEqual(compute_linux_shard_count([f"pkg-{i}" for i in range(21)], weights_path=weights_file), 3)
-            self.assertEqual(compute_linux_shard_count([f"pkg-{i}" for i in range(41)], weights_path=weights_file), 4)
+            # Weight-only scaling when weights load: unweighted closures stay on 1 shard regardless of package count.
+            for pkg_count in (9, 21, 41):
+                self.assertEqual(compute_linux_shard_count([f"pkg-{i}" for i in range(pkg_count)], weights_path=weights_file), 1)
             # Empty package list fails closed to 4 shards.
             self.assertEqual(compute_linux_shard_count((), weights_path=weights_file), 4)
 
@@ -171,36 +170,30 @@ class LinuxPrScopeGraphTest(unittest.TestCase):
                 self.assertEqual(load_linux_shard_package_weights(bad_path), {})
                 self.assertEqual(compute_linux_shard_count(("crate-a",), weights_path=bad_path), 1)
                 self.assertEqual(compute_linux_shard_count([f"pkg-{i}" for i in range(9)], weights_path=bad_path), 2)
+                self.assertEqual(compute_linux_shard_count([f"pkg-{i}" for i in range(21)], weights_path=bad_path), 3)
+                self.assertEqual(compute_linux_shard_count([f"pkg-{i}" for i in range(41)], weights_path=bad_path), 4)
 
     def test_real_manifest_shard_tiers_scale_heavy_closures(self) -> None:
         self.assertEqual(compute_linux_shard_count(("pqvcs-bench",), weights_path=WEIGHTS_PATH), 1)
-        self.assertEqual(compute_linux_shard_count(("pqvcs-cli",), weights_path=WEIGHTS_PATH), 3)
-        self.assertEqual(compute_linux_shard_count(("pqvcs-cli", "pqvcs-cli-git"), weights_path=WEIGHTS_PATH), 4)
-
-        hosted_plan = ci_scope_graph.compute_linux_test_plan(
-            ROOT, ["crates/pqvcs-hosted-service/src/lib.rs"], graph=self.graph
+        self.assertEqual(compute_linux_shard_count(("pqvcs-cli",), weights_path=WEIGHTS_PATH), 2)
+        self.assertEqual(compute_linux_shard_count(("pqvcs-cli", "pqvcs-cli-git"), weights_path=WEIGHTS_PATH), 3)
+        self.assertEqual(
+            compute_linux_shard_count(("pqvcs-cli", "pqvcs-cli-git", "pqvcs-kernel", "pqvcs-cli-core"), weights_path=WEIGHTS_PATH),
+            4,
         )
-        self.assertEqual(hosted_plan.shard_count, 2)
 
-        server_sim_plan = ci_scope_graph.compute_linux_test_plan(
-            ROOT, ["crates/pqvcs-server-sim/src/lib.rs"], graph=self.graph
-        )
-        self.assertEqual(server_sim_plan.shard_count, 2)
-
-        cli_plan = ci_scope_graph.compute_linux_test_plan(
-            ROOT, ["crates/pqvcs-cli/src/lib.rs"], graph=self.graph
-        )
-        self.assertEqual(cli_plan.shard_count, 3)
-
-        cli_wc_plan = ci_scope_graph.compute_linux_test_plan(
-            ROOT, ["crates/pqvcs-cli-wc/src/lib.rs"], graph=self.graph
-        )
-        self.assertEqual(cli_wc_plan.shard_count, 4)
-
-        kernel_plan = ci_scope_graph.compute_linux_test_plan(
-            ROOT, ["crates/pqvcs-kernel/src/lib.rs"], graph=self.graph
-        )
-        self.assertEqual(kernel_plan.shard_count, 4)
+        for rel_path, expected_shards in (
+            ("crates/pqvcs-hosted-service/src/lib.rs", 1),
+            ("crates/pqvcs-server-sim/src/lib.rs", 1),
+            ("crates/pqvcs-server-foundation/src/lib.rs", 1),
+            ("crates/pqvcs-cli/src/lib.rs", 2),
+            ("crates/pqvcs-cli-wc/src/lib.rs", 3),
+            ("crates/pqvcs-cli-core/src/lib.rs", 4),
+            ("crates/pqvcs-kernel/src/lib.rs", 4),
+        ):
+            with self.subTest(path=rel_path):
+                plan = ci_scope_graph.compute_linux_test_plan(ROOT, [rel_path], graph=self.graph)
+                self.assertEqual(plan.shard_count, expected_shards)
 
     def test_cli_subprocess_emits_linux_test_plan_fields(self) -> None:
         proc = subprocess.run(
