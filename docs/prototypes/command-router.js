@@ -397,26 +397,33 @@
         return undoLoadingResult;
       }
       var undoParsed = parseUndoArgs(parsed.args);
-      if (!undoParsed.ok) {
+      var undoEval =
+        undoParsed.ok && global.OrdCliBuilders && typeof global.OrdCliBuilders.evaluateUndoInvocation === 'function'
+          ? global.OrdCliBuilders.evaluateUndoInvocation(undoParsed)
+          : null;
+      if (!undoParsed.ok || (undoEval && !undoEval.ok)) {
         matchedAdapterName = isWorkingCopyContext ? 'working-copy' : 'cli-drawer';
         matchedAdapterLabel = isWorkingCopyContext ? getAdapterLabel('working-copy') || 'Working Copy' : 'Action Log';
+        var undoErrCode = !undoParsed.ok ? 'invalid_argument' : (undoEval.code || 'confirmation_required');
+        var undoErrMsg = !undoParsed.ok ? undoParsed.error : ('REFUSED (exit 1): ' + undoErrCode + ' — ' + undoEval.message);
+        var undoEnvMsg = !undoParsed.ok ? undoParsed.error : (undoEval.message || undoErrMsg);
         var undoArgOut =
           parsed.args.indexOf('--json') !== -1 && global.OrdCliEnvelope
-            ? global.OrdCliEnvelope.cliErrorEnvelope('undo', 'invalid_argument', undoParsed.error)
-            : undoParsed.error;
+            ? global.OrdCliEnvelope.cliErrorEnvelope('undo', undoErrCode, undoEnvMsg)
+            : undoErrMsg;
         rawResult = {
-          output: undoArgOut, exitCode: 1, announcement: undoParsed.error,
+          output: undoArgOut, exitCode: 1, announcement: undoErrMsg,
           isError: true, syncWorkingCopy: activeView === 'working-copy'
         };
       } else if ((isWorkingCopyContext || !cliAdapter || typeof cliAdapter.executeUndo !== 'function') && wcAdapter && typeof wcAdapter.executeUndo === 'function') {
         matchedAdapterName = 'working-copy';
         matchedAdapterLabel = wcAdapter.label || 'Working Copy';
-        rawResult = wcAdapter.executeUndo(parsed, undoParsed);
+        rawResult = wcAdapter.executeUndo(parsed, undoParsed, undoEval);
         if (rawResult) rawResult.syncWorkingCopy = true;
       } else if (cliAdapter && typeof cliAdapter.executeUndo === 'function') {
         matchedAdapterName = 'cli-drawer';
         matchedAdapterLabel = 'Action Log';
-        rawResult = cliAdapter.executeUndo(parsed, undoParsed);
+        rawResult = cliAdapter.executeUndo(parsed, undoParsed, undoEval);
         if (rawResult && activeView === 'working-copy') rawResult.syncWorkingCopy = true;
       }
     } else if (parsed.verb === 'status' || parsed.verb === 'log' || parsed.verb === 'proof') {
@@ -596,7 +603,7 @@
     return -1;
   }
 
-  function executeWorkingCopyUndo(ctx, parsed, undoParsed) {
+  function executeWorkingCopyUndo(ctx, parsed, undoParsed, undoEval) {
     ctx.setActiveVerbButton('ord undo');
     var ws = ctx.getActiveWorkspace();
     var cleaned = (parsed && (parsed.normalizedCmd || parsed.cleaned)) || '';
@@ -617,14 +624,8 @@
         return undoErr('target_not_found', 'error: no revision or action log operation matched undo target "' + undoParsed.targetToken + '".');
       }
     }
-    if (undoParsed && undoParsed.targetKind === 'run' && global.OrdCliBuilders) {
-      var undoCheck = global.OrdCliBuilders.evaluateUndoRunInvocation(cleaned);
-      if (!undoCheck.ok) {
-        return undoErr(undoCheck.code || 'undo_refused', 'REFUSED (exit 1): ' + undoCheck.code + ' — ' + undoCheck.message);
-      }
-      if (undoCheck.requiresConfirmation) {
-        return { output: undoCheck.message, exitCode: 0, announcement: undoCheck.message, isError: false };
-      }
+    if (undoEval && undoEval.requiresConfirmation) {
+      return { output: undoEval.message, exitCode: 0, announcement: undoEval.message, isError: false };
     }
     var targetRev = ws.revisions[targetIdx];
     if (!targetRev) return undoErr('nothing_to_undo', 'Cannot undo: no active revision selected.');

@@ -39,6 +39,7 @@ try:
         _extract_brace_block,
         _validate_html_proof_verify_blocks,
         parse_rust_unsupported_json_commands,
+        run_undo_router_contract_checks,
     )
 except ModuleNotFoundError:
     from prototype_json_envelope_helpers import (
@@ -49,6 +50,7 @@ except ModuleNotFoundError:
         _extract_brace_block,
         _validate_html_proof_verify_blocks,
         parse_rust_unsupported_json_commands,
+        run_undo_router_contract_checks,
     )
 
 _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
@@ -753,11 +755,12 @@ def audit_json_envelopes(
             errors.extend(_validate_html_proof_verify_blocks(rel, text))
 
     node_checked = False
-    if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
+    node_bin = shutil.which("node")
+    if envelope_js.exists() and expected_unsupported is not None and node_bin:
         node_checked = True
         node_script = _NODE_CONTRACT_SCRIPT.replace("__PR_CONTRACT_CHECKS__", NODE_PR_CONTRACT_SCRIPT)
         proc = subprocess.run(
-            ["node", "-e", node_script, str(envelope_js), json.dumps(expected_unsupported)],
+            [node_bin, "-e", node_script, str(envelope_js), json.dumps(expected_unsupported)],
             capture_output=True,
             text=True,
             check=False,
@@ -780,6 +783,7 @@ def audit_json_envelopes(
                     "rule": "runtime_contract",
                     "error": detail[:300],
                 })
+        errors.extend(run_undo_router_contract_checks(prototype_dir, node_bin))
 
     return {
         "passed": len(errors) == 0,
