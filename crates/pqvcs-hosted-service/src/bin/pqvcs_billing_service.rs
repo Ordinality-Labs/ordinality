@@ -2,7 +2,7 @@
 //!
 //! Runs strictly outside the `ordinality.dev` Cloudflare Worker and outside
 //! customer self-hosted appliances. Loads the ML-DSA-87 vendor root signing
-//! key from a KMS/HSM-mounted secret path (`PQVCS_LICENSE_SIGNING_KEY_FILE`).
+//! key from a mounted secret file (`PQVCS_LICENSE_SIGNING_KEY_FILE`, local software key file).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -36,7 +36,7 @@ fn run() -> Result<(), String> {
              Isolated Stripe billing webhook and ML-DSA-87 offline license-signing service.\n\n\
              Environment variables:\n\
                PQVCS_BILLING_BIND               Bind address (default: 0.0.0.0:$PORT or 127.0.0.1:8088)\n\
-               PQVCS_LICENSE_SIGNING_KEY_FILE   Path to KMS/HSM-mounted ML-DSA-87 secret key\n\
+               PQVCS_LICENSE_SIGNING_KEY_FILE   Path to mounted ML-DSA-87 secret key file (local software key)\n\
                PQVCS_BILLING_STATE_FILE         Optional path to atomic JSON billing state file\n\
                PQVCS_BILLING_GCS_BUCKET         Optional GCS bucket for durable multi-instance state\n\
                PQVCS_BILLING_GCS_OBJECT         Optional GCS state object name (default: billing-state.json)\n\
