@@ -357,6 +357,7 @@ fn conversion_config(autocrlf: AutoCrlfSpec, eol: EolSpec) -> GitConfig {
         object_format: ObjectFormat::Sha1,
         ref_storage: RefStorage::Files,
         sparse_checkout: false,
+        sparse_checkout_cone: None,
         worktree: None,
         bare: false,
         filters: std::collections::BTreeMap::new(),
