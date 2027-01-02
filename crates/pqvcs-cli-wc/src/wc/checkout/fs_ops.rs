@@ -1,5 +1,6 @@
 //! Working-copy inspection, single-read recheck, parent creation, removal and file staging on [`Ctx`].
 
+use std::collections::HashMap;
 #[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -10,11 +11,11 @@ use std::path::{Path, PathBuf};
 
 #[cfg(not(target_os = "linux"))]
 use pqvcs_cli_core::helpers::{classify_metadata_at, FsEntryKind};
-use pqvcs_kernel::chunk::read_file_to_writer;
 #[cfg(unix)]
 use pqvcs_kernel::chunk::store_file;
 #[cfg(unix)]
 use pqvcs_kernel::chunk::ChunkerParams;
+use pqvcs_kernel::chunk::{read_file_to_writer, read_file_to_writer_from_encoded};
 #[cfg(unix)]
 use rustix::fs::{
     fstat, openat, readlinkat, statat, unlinkat, AtFlags, FileType, Mode as FsMode, OFlags,
@@ -32,6 +33,7 @@ use super::dir_cache::{
     abs_path_or_root, is_non_dir_errno, stat_exec_bit, stat_of_unix, DirLookup, FileFingerprint,
     PrepassFile,
 };
+use super::staging::TrackedWriter;
 use super::{
     abs_path, fault, is_busy, remove_entry, set_exec, state, wait_for_retry, CliError, Ctx, Disk,
     Entry, ObjectId, ObjectStore, Point, BACKOFF_MS,
@@ -770,34 +772,8 @@ impl<'a> Ctx<'a> {
         abs: &Path,
         target: &ObjectId,
         exec: bool,
+        prefetched: &HashMap<&ObjectId, Vec<u8>>,
     ) -> Result<Result<(PathBuf, File, usize), io::Error>, CliError> {
-        struct TrackedWriter<'a> {
-            file: &'a mut File,
-            written: usize,
-            write_err: Option<io::Error>,
-        }
-
-        impl Write for TrackedWriter<'_> {
-            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-                match self.file.write(buf) {
-                    Ok(n) => {
-                        self.written = self.written.saturating_add(n);
-                        Ok(n)
-                    }
-                    Err(e) => {
-                        let kind = e.kind();
-                        let msg = e.to_string();
-                        self.write_err = Some(e);
-                        Err(io::Error::new(kind, msg))
-                    }
-                }
-            }
-
-            fn flush(&mut self) -> io::Result<()> {
-                self.file.flush()
-            }
-        }
-
         let temp = self.temp_path(abs);
 
         #[cfg(unix)]
@@ -874,7 +850,12 @@ impl<'a> Ctx<'a> {
             written: 0,
             write_err: None,
         };
-        let stream_res = read_file_to_writer(self.store(), target, &mut writer);
+        let stream_res = match prefetched.get(target) {
+            Some(encoded) => {
+                read_file_to_writer_from_encoded(self.store(), target, encoded, &mut writer)
+            }
+            None => read_file_to_writer(self.store(), target, &mut writer),
+        };
         let written = writer.written;
         let write_err = writer.write_err;
         if let Err(err) = stream_res {

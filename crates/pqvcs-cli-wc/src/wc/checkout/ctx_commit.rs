@@ -1,6 +1,4 @@
-#[cfg(any(unix, test))]
-use std::collections::HashMap;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,7 +10,7 @@ use pqvcs_cli_core::ops::OpIndex;
 #[cfg(any(unix, test))]
 use pqvcs_cli_core::repo::flush_dir;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::chunk::{read_file, read_file_from_encoded};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 #[cfg(unix)]
@@ -51,7 +49,8 @@ impl<'a> Ctx<'a> {
         path: &[u8],
         e: &Entry,
     ) -> Result<PreparedWrite, CliError> {
-        self.stage_write_with_mode(path, e, false)
+        let empty = HashMap::new();
+        self.stage_write_with_mode(path, e, false, &empty)
     }
 
     /// Returns cached decoded blob bytes for `target` from planning, releasing
@@ -81,6 +80,7 @@ impl<'a> Ctx<'a> {
         path: &[u8],
         e: &Entry,
         use_syncfs: bool,
+        prefetched: &HashMap<&ObjectId, Vec<u8>>,
     ) -> Result<PreparedWrite, CliError> {
         #[cfg(not(target_os = "linux"))]
         let _ = use_syncfs;
@@ -103,7 +103,7 @@ impl<'a> Ctx<'a> {
                 } else {
                     dir_cache::note_blob_handoff_miss();
                     self.stage_object_file_recreating_parents(
-                        path, &abs, &e.target, exec, use_syncfs,
+                        path, &abs, &e.target, exec, use_syncfs, prefetched,
                     )?
                 };
                 let (temp, pending_sync) = match staged {
@@ -128,7 +128,10 @@ impl<'a> Ctx<'a> {
                     b
                 } else {
                     dir_cache::note_blob_handoff_miss();
-                    owned_bytes = read_file(self.store(), &e.target)?;
+                    owned_bytes = match prefetched.get(&e.target) {
+                        Some(encoded) => read_file_from_encoded(self.store(), &e.target, encoded)?,
+                        None => read_file(self.store(), &e.target)?,
+                    };
                     &owned_bytes
                 };
                 if cfg!(windows) && std::str::from_utf8(bytes).is_err() {
@@ -214,11 +217,13 @@ impl<'a> Ctx<'a> {
         target: &ObjectId,
         exec: bool,
         use_syncfs: bool,
+        prefetched: &HashMap<&ObjectId, Vec<u8>>,
     ) -> Result<io::Result<(PathBuf, PendingSync)>, CliError> {
-        let (temp, file, written) = match self.stage_object_file(path, abs, target, exec)? {
-            Ok(staged) => staged,
-            Err(err) => return Ok(Err(err)),
-        };
+        let (temp, file, written) =
+            match self.stage_object_file(path, abs, target, exec, prefetched)? {
+                Ok(staged) => staged,
+                Err(err) => return Ok(Err(err)),
+            };
         Ok(self.finalize_pending_sync(path, temp, file, use_syncfs, written))
     }
 
