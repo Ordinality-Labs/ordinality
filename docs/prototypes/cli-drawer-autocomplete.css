@@ -2,6 +2,7 @@
  * Extracted from workbench-extensions.css to stay under the file-size ratchet.
  */
 
+@layer workbench-base {
 .cli-entry-view-badge {
   display: inline-block;
   padding: var(--space-px) var(--space-1-5);
@@ -100,4 +101,5 @@
   line-height: 16px;
   user-select: none;
   pointer-events: none;
+}
 }

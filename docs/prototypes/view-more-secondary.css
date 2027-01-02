@@ -1,6 +1,7 @@
 /* Extracted from styles.css: Views 5-9 Secondary Grids */
 /* ── Views 5–9: Expanded CLI Workflow Grids ────────────────────────────── */
 
+@layer workbench-base {
 .rehearsal-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -338,12 +339,6 @@
   border-radius: var(--radius-sm);
 }
 
-.status-chip-btn.is-active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--on-accent);
-}
-
 .unified-diff-box {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -449,4 +444,12 @@
     overflow-x: auto;
   }
 }
+}
 
+@layer workbench-overrides {
+.status-chip-btn.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+}

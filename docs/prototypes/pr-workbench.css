@@ -4,6 +4,7 @@
 
 /* ── Pull Requests Workbench (3-Column 1280px Grid) ───────────────────── */
 
+@layer workbench-base {
 .pr-workbench-grid {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr) 300px;
@@ -81,12 +82,6 @@
 .pr-forge-btn:focus-visible {
   position: relative;
   z-index: 1;
-}
-
-.pr-forge-btn[aria-pressed="true"] {
-  background: var(--cobalt);
-  color: var(--panel);
-  font-weight: 600;
 }
 
 .pr-list {
@@ -694,4 +689,14 @@
   .pr-review-grid {
     grid-template-columns: 1fr;
   }
+}
+}
+
+@layer workbench-overrides {
+.pr-forge-btn[aria-pressed="true"] {
+  background: var(--cobalt);
+  border-color: var(--cobalt);
+  color: var(--panel);
+  font-weight: 600;
+}
 }

@@ -4,6 +4,7 @@
 
 /* ── Top Header Workspace Selector & Popover ───────────────────────────── */
 
+@layer workbench-base {
 .workspace-selector-wrap {
   position: relative; display: inline-flex; align-items: center;
   flex-shrink: 0;
@@ -820,4 +821,5 @@
   font-size: var(--text-xs);
   font-weight: 600;
   color: var(--accent);
+}
 }

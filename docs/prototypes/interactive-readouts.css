@@ -5,6 +5,7 @@
 
 /* ── Shared Design-Token Utility Classes ─────────────────────────────────────── */
 
+@layer workbench-base {
 .text-xs {
   font-size: var(--text-xs);
 }
@@ -147,18 +148,6 @@
   color: var(--cobalt);
 }
 
-.btn-patch-cmd-primary:hover {
-  background: var(--accent-fixed);
-  border-color: var(--cobalt);
-  color: var(--cobalt-hover);
-}
-
-.btn-patch-cmd-primary:active {
-  background: var(--accent-fixed);
-  border-color: var(--cobalt-hover);
-  color: var(--cobalt-hover);
-}
-
 .hunk-absorb-target {
   display: inline-flex;
   align-items: center;
@@ -224,13 +213,6 @@
   border-radius: var(--radius-sm);
   cursor: pointer;
   white-space: nowrap;
-}
-
-.doctor-toggle-btn:hover,
-.doctor-toggle-btn[aria-expanded="true"] {
-  background: var(--cobalt-tint);
-  border-color: var(--cobalt-hover);
-  color: var(--cobalt-hover);
 }
 
 @media (max-width: 480px) {
@@ -327,4 +309,26 @@
 
 .chunk-load-error-msg {
   flex: 1 1 220px;
+}
+}
+
+@layer workbench-overrides {
+.btn-patch-cmd-primary:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--accent-fixed);
+  border-color: var(--cobalt);
+  color: var(--cobalt-hover);
+}
+
+.btn-patch-cmd-primary:active:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--accent-fixed);
+  border-color: var(--cobalt-hover);
+  color: var(--cobalt-hover);
+}
+
+.doctor-toggle-btn:hover:not(:disabled):not([aria-disabled="true"]),
+.doctor-toggle-btn[aria-expanded="true"] {
+  background: var(--cobalt-tint);
+  border-color: var(--cobalt-hover);
+  color: var(--cobalt-hover);
+}
 }

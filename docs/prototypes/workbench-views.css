@@ -2,6 +2,7 @@
 
 /* ── Canonical Action Log Three-Column Workbench (#view-action-log) ────── */
 
+@layer workbench-base {
 .al-workbench-grid {
   width: 100%;
   max-width: 1280px;
@@ -84,12 +85,6 @@
   color: var(--ink);
 }
 
-#view-action-log .filter-pill.is-active {
-  border-color: var(--cobalt);
-  background-color: var(--cobalt);
-  color: var(--panel);
-}
-
 #view-action-log .delegation-tree {
   list-style: none;
   margin: 0;
@@ -135,12 +130,6 @@
 #view-action-log .tree-node-agent {
   padding: var(--space-2);
   border: 1px solid var(--control-border);
-  background-color: var(--panel);
-  color: var(--ink);
-}
-
-#view-action-log .tree-node.is-active {
-  border-color: var(--cobalt);
   background-color: var(--panel);
   color: var(--ink);
 }
@@ -387,11 +376,6 @@
   font-weight: 500;
 }
 
-#view-action-log .btn-outline:hover {
-  background-color: var(--cobalt);
-  color: var(--panel);
-}
-
 #view-action-log .btn-confirm {
   flex: 1;
   padding: var(--space-1-5) var(--space-3);
@@ -402,16 +386,6 @@
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 500;
-}
-
-#view-action-log .btn-confirm:hover:not(:disabled) {
-  background-color: var(--cobalt);
-  color: var(--panel);
-}
-
-#view-action-log .btn-confirm:disabled {
-  opacity: 0.6;
-  cursor: default;
 }
 
 #view-action-log .btn-ghost {
@@ -907,3 +881,25 @@
 #view-hosted-policy-gates .notice-bar { padding: var(--space-1-5) var(--space-2); font-size: var(--text-xs); line-height: 15px; }
 #view-hosted-policy-gates .dry-run-box { padding: var(--space-1-5) var(--space-2); }
 #view-hosted-policy-gates .save-feedback { margin-top: var(--space-1); min-height: 14px; }
+}
+
+@layer workbench-overrides {
+#view-action-log .filter-pill.is-active {
+  border-color: var(--cobalt);
+  background-color: var(--cobalt);
+  color: var(--panel);
+}
+
+#view-action-log .tree-node.is-active {
+  border-color: var(--cobalt);
+  background-color: var(--panel);
+  color: var(--ink);
+}
+
+#view-action-log .btn-outline:hover:not(:disabled):not([aria-disabled="true"]),
+#view-action-log .btn-confirm:hover:not(:disabled):not([aria-disabled="true"]) {
+  background-color: var(--cobalt);
+  border-color: var(--cobalt);
+  color: var(--panel);
+}
+}

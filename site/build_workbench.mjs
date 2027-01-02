@@ -19,6 +19,9 @@ export function extractWorkbenchViews(rawHtml) {
   return views;
 }
 
+export const WORKBENCH_LAYER_ORDER =
+  '@layer control-primitives, workbench-base, control-states, workbench-overrides;';
+
 export const workbenchCoreCssFiles = [
   'tokens.css', 'control-states.css', 'styles.css', 'workbench-layout.css',
   'workbench-controls.css', 'workbench-extensions.css', 'interactive-readouts.css'
@@ -355,16 +358,26 @@ export function bundleWorkbench({
 }) {
   const stripProtoImports = name =>
     readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', '');
+  const wrapWorkbenchBase = (css, name) => {
+    if (name === 'tokens.css' || name === 'control-states.css' || /^\s*(?:\/\*[\s\S]*?\*\/\s*)*@layer\b/.test(css)) {
+      return css;
+    }
+    return `@layer workbench-base {\n${css}\n}`;
+  };
   const coreCssInline = minifyCss([
-    ...workbenchCoreCssFiles.map(stripProtoImports),
-    read('workbench-masthead.css')
+    WORKBENCH_LAYER_ORDER,
+    ...workbenchCoreCssFiles.map(name => wrapWorkbenchBase(stripProtoImports(name), name)),
+    wrapWorkbenchBase(read('workbench-masthead.css'), 'workbench-masthead.css')
   ].join('\n'));
   cspHashes.workbenchStyleHash = `'sha256-${createHash('sha256').update(coreCssInline).digest('base64')}'`;
 
   const styleUrlMap = {};
   for (const [styleName, files] of Object.entries(workbenchLazyCssChunks)) {
     styleUrlMap[styleName] = addStaticText(
-      `/workbench/chunks/${styleName}.css`, 'text/css', files.map(stripProtoImports).join('\n'), workbenchAssetUrls
+      `/workbench/chunks/${styleName}.css`,
+      'text/css',
+      files.map(name => wrapWorkbenchBase(stripProtoImports(name), name)).join('\n'),
+      workbenchAssetUrls
     );
   }
 

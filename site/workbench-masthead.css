@@ -2,6 +2,7 @@
  * Consumes docs/prototypes/tokens.css variables with zero gradients, shadows, or animations.
  */
 
+@layer workbench-base {
 header.masthead.sticky {
   position: sticky;
   top: 0;
@@ -237,4 +238,5 @@ header.masthead .github:hover {
   :root {
     --settings-popover-top: var(--space-2);
   }
+}
 }

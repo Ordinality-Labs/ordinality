@@ -5,6 +5,7 @@
 @import "./control-states.css";
 /* ── Shared Static-Preview Disclosure Banner & Cross-Page Navigation ──── */
 
+@layer workbench-base {
 .ord-walkthrough-bar {
   width: 100%;
   background: var(--panel);
@@ -989,4 +990,5 @@ main[tabindex="-1"]:focus-visible {
 
 .ord-footer-nav a:hover {
   color: var(--ink);
+}
 }
