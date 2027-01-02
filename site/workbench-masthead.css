@@ -147,7 +147,7 @@ header.masthead .github:hover {
 }
 
 :root {
-  --settings-popover-top: calc(var(--masthead-height, var(--sticky-header-height, 65px)) + var(--space-2));
+  --settings-popover-top: calc(var(--masthead-height, var(--sticky-header-height, 65px)) + var(--workbench-subbar-height, 85px) + var(--space-2));
 }
 
 .settings-popover {
@@ -171,7 +171,7 @@ header.masthead .github:hover {
   :root {
     --sticky-header-scroll-padding: 116px;
     --doctor-drawer-top: var(--masthead-height, 98px);
-    --settings-popover-top: calc(var(--masthead-height, 98px) + var(--space-2));
+    --settings-popover-top: calc(var(--masthead-height, 98px) + var(--workbench-subbar-height, 49px) + var(--space-2));
   }
   header.masthead.sticky {
     height: auto;
