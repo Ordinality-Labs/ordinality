@@ -93,6 +93,11 @@ fn cache_export_and_import_replays_cleanly_across_repositories() {
         &["--json", "resolve", "--cache-export", bundle_arg],
     ));
     assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &export_json);
+    let exported_bundle = fs::read_to_string(&bundle_path).unwrap();
+    assert_valid_against_schema(
+        "docs/m9/schemas/resolution-cache-bundle-v1.schema.json",
+        &exported_bundle,
+    );
     assert!(export_json.contains("\"mode\":\"cache_export\""));
     assert!(export_json.contains("\"entries\":1"));
     assert!(export_json.contains("\"objects\":1"));
@@ -117,6 +122,11 @@ fn cache_export_and_import_replays_cleanly_across_repositories() {
     assert!(
         export_text.contains("exported 1 cached resolution(s) and 1 object(s)"),
         "unexpected human export output:\n{export_text}"
+    );
+    let exported_human_bundle = fs::read_to_string(&bundle_human).unwrap();
+    assert_valid_against_schema(
+        "docs/m9/schemas/resolution-cache-bundle-v1.schema.json",
+        &exported_human_bundle,
     );
 
     // Dry-run import into fresh Repo B previews counts without mutating `.ord/`.
@@ -209,6 +219,10 @@ fn tampered_bundle_fails_verification_and_leaves_target_repo_unchanged() {
     );
 
     let raw = fs::read_to_string(&bundle_path).unwrap();
+    assert_valid_against_schema(
+        "docs/m9/schemas/resolution-cache-bundle-v1.schema.json",
+        &raw,
+    );
     let needle = "\"bytes_hex\":\"";
     let idx = raw.find(needle).unwrap() + needle.len();
     let mut bytes = raw.into_bytes();
@@ -297,6 +311,10 @@ fn rehearse_package_resolution_bundle_handoff_is_read_only_and_opt_in() {
     );
 
     let companion_bytes = fs::read(&companion_path).unwrap();
+    assert_valid_against_schema(
+        "docs/m9/schemas/resolution-cache-bundle-v1.schema.json",
+        std::str::from_utf8(&companion_bytes).unwrap(),
+    );
     let expected_sha = format!(
         "sha384:{}",
         hex::encode(HashAlgorithm::Sha384.digest(&companion_bytes))
