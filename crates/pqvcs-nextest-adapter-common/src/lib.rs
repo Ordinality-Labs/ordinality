@@ -29,7 +29,7 @@ fn run_program_with_env(
     program: &str,
     args: Vec<OsString>,
     libtest_json: bool,
-    extra_env: &[(&str, &str)],
+    extra_env: &[(&str, Option<&str>)],
 ) -> io::Result<Output> {
     let mut command = Command::new(program);
     command
@@ -40,32 +40,42 @@ fn run_program_with_env(
         command.env(LIBTEST_JSON_ENV, "1");
     }
     for &(key, value) in extra_env {
-        command.env(key, value);
+        match value {
+            Some(val) => {
+                command.env(key, val);
+            }
+            None => {
+                command.env_remove(key);
+            }
+        }
     }
     command.output()
 }
 
+/// Child environment variable override: `Some(value)` sets `key=value` and `None` removes `key`.
+pub type EnvEntry<'a> = (&'a str, Option<&'a str>);
+
 /// Spawn `cargo` with piped stdout, inherited stderr, optional
 /// `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`, and extra child environment
-/// variables.
+/// variables (`Some(v)` sets `k=v`; `None` removes `k`).
 pub fn run_cargo_with_env(
     args: Vec<OsString>,
     libtest_json: bool,
-    extra_env: &[(&str, &str)],
+    extra_env: &[EnvEntry<'_>],
 ) -> io::Result<Output> {
     run_program_with_env("cargo", args, libtest_json, extra_env)
 }
 
 /// Spawn `cargo-nextest` directly with piped stdout, inherited stderr,
 /// optional `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`, and extra child environment
-/// variables.
+/// variables (`Some(v)` sets `k=v`; `None` removes `k`).
 ///
 /// Prebuilt archive shards invoke `cargo-nextest` directly so `rustup` never
 /// downloads a toolchain on shards that intentionally skip Rust toolchain setup.
 pub fn run_nextest_with_env(
     args: Vec<OsString>,
     libtest_json: bool,
-    extra_env: &[(&str, &str)],
+    extra_env: &[EnvEntry<'_>],
 ) -> io::Result<Output> {
     run_program_with_env("cargo-nextest", args, libtest_json, extra_env)
 }
@@ -408,3 +418,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod env_tests;
