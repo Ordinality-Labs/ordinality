@@ -7,17 +7,16 @@
 //! traversing symlink or Windows junction ancestors or resolving case-folded,
 //! 8.3 short-name, reserved-device, or Alternate Data Stream aliases.
 
-#[cfg(unix)]
-use std::collections::VecDeque;
+#[cfg(all(not(unix), windows))]
+use std::collections::HashMap;
+#[cfg(all(not(unix), not(windows)))]
 use std::collections::{HashMap, HashSet};
-#[cfg(not(unix))]
+#[cfg(unix)]
+use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(all(not(unix), not(windows)))]
 use std::ffi::OsString;
 use std::fmt;
-#[cfg(not(unix))]
-use std::fs;
 use std::fs::{File, Metadata};
-#[cfg(not(unix))]
-use std::io::ErrorKind;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -194,6 +193,13 @@ pub(crate) enum SafeSymlink {
 enum NegativeDir {
     Missing,
     Blocked,
+    CaseMismatch,
+}
+
+#[cfg(unix)]
+struct CachedDirFd {
+    fd: OwnedFd,
+    exact_verified: bool,
 }
 
 #[cfg(not(unix))]
@@ -211,7 +217,7 @@ pub(crate) struct WorktreeResolver {
     #[cfg(unix)]
     root_fd: Option<OwnedFd>,
     #[cfg(unix)]
-    dir_fds: HashMap<Vec<u8>, OwnedFd>,
+    dir_fds: HashMap<Vec<u8>, CachedDirFd>,
     #[cfg(unix)]
     dir_fd_order: VecDeque<Vec<u8>>,
     #[cfg(unix)]
@@ -220,7 +226,7 @@ pub(crate) struct WorktreeResolver {
     exact_entries: HashMap<Vec<u8>, HashSet<Vec<u8>>>,
     #[cfg(not(unix))]
     dirs: HashMap<Vec<u8>, NonUnixDirState>,
-    #[cfg(not(unix))]
+    #[cfg(all(not(unix), not(windows)))]
     exact_entries: HashMap<Vec<u8>, HashSet<OsString>>,
 }
 
@@ -251,7 +257,7 @@ impl WorktreeResolver {
             exact_entries: HashMap::new(),
             #[cfg(not(unix))]
             dirs: HashMap::new(),
-            #[cfg(not(unix))]
+            #[cfg(all(not(unix), not(windows)))]
             exact_entries: HashMap::new(),
         }
     }
@@ -284,7 +290,7 @@ impl WorktreeResolver {
         };
         #[cfg(unix)]
         {
-            self.open_regular_file_unix(&ancestors, leaf)
+            self.open_regular_file_unix(&ancestors, leaf, self.ignore_case)
         }
         #[cfg(not(unix))]
         {
@@ -305,6 +311,36 @@ impl WorktreeResolver {
         }
     }
 
+    /// Safely opens and reads at most `max_bytes` from a regular file at
+    /// `rel_path` with case-relaxed lookup on Unix (matching `.gitattributes`
+    /// resolution while keeping ancestor symlink confinement and preserving
+    /// exact-case verification tracking for later file refreshes). On non-Unix
+    /// targets, exact-entry verification remains enforced.
+    pub(crate) fn read_regular_file_relaxed(
+        &mut self,
+        rel_path: &[u8],
+        max_bytes: u64,
+    ) -> SafeRead {
+        #[cfg(unix)]
+        {
+            let Some((ancestors, leaf)) = split_validated_components(rel_path) else {
+                return SafeRead::InvalidPath;
+            };
+            match self.open_regular_file_unix(&ancestors, leaf, false) {
+                SafeOpen::File(opened) => opened.read_bounded(max_bytes),
+                SafeOpen::NotFound => SafeRead::NotFound,
+                SafeOpen::Blocked => SafeRead::Blocked,
+                SafeOpen::NotRegular => SafeRead::NotRegular,
+                SafeOpen::InvalidPath => SafeRead::InvalidPath,
+                SafeOpen::Io(err) => SafeRead::Io(err),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            self.read_regular_file(rel_path, max_bytes)
+        }
+    }
+
     /// Safely inspects a symlink at `rel_path` on Unix via `statat`
     /// (`AT_SYMLINK_NOFOLLOW`) and `readlinkat`.
     #[cfg(unix)]
@@ -312,7 +348,7 @@ impl WorktreeResolver {
         let Some((ancestors, leaf)) = split_validated_components(rel_path) else {
             return SafeSymlink::InvalidPath;
         };
-        let parent_key = match self.ensure_ancestor_dir_unix(&ancestors) {
+        let parent_key = match self.ensure_ancestor_dir_unix(&ancestors, self.ignore_case) {
             Ok(key) => key,
             Err(DirError::Missing) => return SafeSymlink::NotFound,
             Err(DirError::Blocked) => return SafeSymlink::Blocked,
@@ -387,7 +423,7 @@ impl WorktreeResolver {
         if key.is_empty() {
             self.root_fd.as_ref().map(AsFd::as_fd)
         } else {
-            self.dir_fds.get(key).map(AsFd::as_fd)
+            self.dir_fds.get(key).map(|entry| entry.fd.as_fd())
         }
     }
 
@@ -420,14 +456,14 @@ impl WorktreeResolver {
         evicted
     }
 
-    fn insert_dir_fd(&mut self, key: Vec<u8>, fd: OwnedFd, protect: &[u8]) {
+    fn insert_dir_fd(&mut self, key: Vec<u8>, entry: CachedDirFd, protect: &[u8]) {
         if self.dir_fds.len() >= MAX_CACHED_DIR_FDS {
             self.evict_one_fd(protect);
         }
         if !self.dir_fds.contains_key(&key) {
             self.dir_fd_order.push_back(key.clone());
         }
-        self.dir_fds.insert(key, fd);
+        self.dir_fds.insert(key, entry);
     }
 
     fn verify_exact_entry_unix(
@@ -483,7 +519,11 @@ impl WorktreeResolver {
         Ok(present)
     }
 
-    fn ensure_ancestor_dir_unix(&mut self, ancestors: &[&[u8]]) -> Result<Vec<u8>, DirError> {
+    fn ensure_ancestor_dir_unix(
+        &mut self,
+        ancestors: &[&[u8]],
+        verify_exact_case: bool,
+    ) -> Result<Vec<u8>, DirError> {
         self.ensure_root_fd()?;
         let mut current_key = Vec::new();
         for &comp in ancestors {
@@ -500,14 +540,37 @@ impl WorktreeResolver {
             next_key.extend_from_slice(comp);
 
             if let Some(&neg) = self.negative_dirs.get(&next_key) {
-                return Err(match neg {
-                    NegativeDir::Missing => DirError::Missing,
-                    NegativeDir::Blocked => DirError::Blocked,
-                });
+                match neg {
+                    NegativeDir::Missing => return Err(DirError::Missing),
+                    NegativeDir::Blocked => return Err(DirError::Blocked),
+                    NegativeDir::CaseMismatch if verify_exact_case => {
+                        return Err(DirError::Missing);
+                    }
+                    NegativeDir::CaseMismatch => {}
+                }
             }
-            if self.dir_fds.contains_key(&next_key) {
-                current_key = next_key;
-                continue;
+            if let Some(cached) = self.dir_fds.get(&next_key) {
+                if !verify_exact_case || cached.exact_verified || is_case_invariant_ascii(comp) {
+                    current_key = next_key;
+                    continue;
+                }
+                let st = fstat(&cached.fd).map_err(|err| DirError::Io(io::Error::from(err)))?;
+                match self.verify_exact_entry_unix(&current_key, comp, stat_dev_ino(&st)) {
+                    Ok(true) => {
+                        if let Some(entry) = self.dir_fds.get_mut(&next_key) {
+                            entry.exact_verified = true;
+                        }
+                        current_key = next_key;
+                        continue;
+                    }
+                    Ok(false) => {
+                        self.dir_fds.remove(&next_key);
+                        self.negative_dirs
+                            .insert(next_key, NegativeDir::CaseMismatch);
+                        return Err(DirError::Missing);
+                    }
+                    Err(err) => return Err(DirError::Io(err)),
+                }
             }
 
             let comp_os = OsStr::from_bytes(comp);
@@ -530,13 +593,16 @@ impl WorktreeResolver {
                 Err(err) => return Err(self.classify_dir_open_errno(&next_key, err)),
             };
 
-            if self.ignore_case && !is_case_invariant_ascii(comp) {
+            let exact_verified = if is_case_invariant_ascii(comp) {
+                true
+            } else if verify_exact_case {
                 let st = fstat(&fd).map_err(|err| DirError::Io(io::Error::from(err)))?;
                 match self.verify_exact_entry_unix(&current_key, comp, stat_dev_ino(&st)) {
-                    Ok(true) => {}
+                    Ok(true) => true,
                     Ok(false) => {
                         drop(fd);
-                        self.negative_dirs.insert(next_key, NegativeDir::Missing);
+                        self.negative_dirs
+                            .insert(next_key, NegativeDir::CaseMismatch);
                         return Err(DirError::Missing);
                     }
                     Err(err) => {
@@ -544,9 +610,15 @@ impl WorktreeResolver {
                         return Err(DirError::Io(err));
                     }
                 }
-            }
+            } else {
+                false
+            };
 
-            self.insert_dir_fd(next_key.clone(), fd, &current_key);
+            self.insert_dir_fd(
+                next_key.clone(),
+                CachedDirFd { fd, exact_verified },
+                &current_key,
+            );
             current_key = next_key;
         }
         Ok(current_key)
@@ -569,7 +641,7 @@ impl WorktreeResolver {
     }
 
     fn stat_regular_file_unix(&mut self, ancestors: &[&[u8]], leaf: &[u8]) -> SafeStat {
-        let parent_key = match self.ensure_ancestor_dir_unix(ancestors) {
+        let parent_key = match self.ensure_ancestor_dir_unix(ancestors, self.ignore_case) {
             Ok(key) => key,
             Err(DirError::Missing) => return SafeStat::NotFound,
             Err(DirError::Blocked) => return SafeStat::Blocked,
@@ -614,8 +686,13 @@ impl WorktreeResolver {
         }
     }
 
-    fn open_regular_file_unix(&mut self, ancestors: &[&[u8]], leaf: &[u8]) -> SafeOpen {
-        let parent_key = match self.ensure_ancestor_dir_unix(ancestors) {
+    fn open_regular_file_unix(
+        &mut self,
+        ancestors: &[&[u8]],
+        leaf: &[u8],
+        verify_exact_case: bool,
+    ) -> SafeOpen {
+        let parent_key = match self.ensure_ancestor_dir_unix(ancestors, verify_exact_case) {
             Ok(key) => key,
             Err(DirError::Missing) => return SafeOpen::NotFound,
             Err(DirError::Blocked) => return SafeOpen::Blocked,
@@ -650,7 +727,7 @@ impl WorktreeResolver {
         if !metadata.file_type().is_file() {
             return SafeOpen::NotRegular;
         }
-        if self.ignore_case {
+        if verify_exact_case {
             match self.verify_exact_entry_unix(&parent_key, leaf, (metadata.dev(), metadata.ino()))
             {
                 Ok(true) => {}
@@ -712,190 +789,7 @@ fn classify_leaf_open_errno(err: Errno) -> SafeOpen {
 }
 
 #[cfg(not(unix))]
-impl WorktreeResolver {
-    fn verify_exact_entry_non_unix(
-        &mut self,
-        dir_key: &[u8],
-        dir_path: &Path,
-        name: &std::ffi::OsStr,
-    ) -> Result<bool, io::Error> {
-        self.has_exact_entry_non_unix(dir_key, dir_path, name)
-    }
-
-    fn has_exact_entry_non_unix(
-        &mut self,
-        dir_key: &[u8],
-        dir_path: &Path,
-        name: &std::ffi::OsStr,
-    ) -> Result<bool, io::Error> {
-        if let Some(entries) = self.exact_entries.get(dir_key) {
-            return Ok(entries.contains(name));
-        }
-        let mut names = HashSet::new();
-        for entry in fs::read_dir(dir_path)? {
-            let entry = entry?;
-            names.insert(entry.file_name());
-        }
-        let present = names.contains(name);
-        self.exact_entries.insert(dir_key.to_vec(), names);
-        Ok(present)
-    }
-
-    fn ensure_ancestor_dir_non_unix(
-        &mut self,
-        ancestors: &[&[u8]],
-    ) -> Result<(Vec<u8>, PathBuf), DirError> {
-        let mut current_key = Vec::new();
-        let mut current_path = self.root.clone();
-        for &comp in ancestors {
-            let Ok(comp_str) = std::str::from_utf8(comp) else {
-                return Err(DirError::Blocked);
-            };
-            let mut next_key = Vec::with_capacity(
-                current_key
-                    .len()
-                    .saturating_add(comp.len())
-                    .saturating_add(1),
-            );
-            if !current_key.is_empty() {
-                next_key.extend_from_slice(&current_key);
-                next_key.push(b'/');
-            }
-            next_key.extend_from_slice(comp);
-
-            if let Some(cached) = self.dirs.get(&next_key) {
-                match cached {
-                    NonUnixDirState::Verified(path) => {
-                        current_path = path.clone();
-                        current_key = next_key;
-                        continue;
-                    }
-                    NonUnixDirState::Missing => return Err(DirError::Missing),
-                    NonUnixDirState::Blocked => return Err(DirError::Blocked),
-                }
-            }
-
-            let next_path = current_path.join(comp_str);
-            match fs::symlink_metadata(&next_path) {
-                Ok(meta) => {
-                    if !pqvcs_cli_core::helpers::is_real_dir_metadata(&meta)
-                        || pqvcs_cli_core::helpers::is_symlink_or_reparse(&meta)
-                    {
-                        self.dirs.insert(next_key, NonUnixDirState::Blocked);
-                        return Err(DirError::Blocked);
-                    }
-                    match self.verify_exact_entry_non_unix(
-                        &current_key,
-                        &current_path,
-                        std::ffi::OsStr::new(comp_str),
-                    ) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            self.dirs.insert(next_key, NonUnixDirState::Missing);
-                            return Err(DirError::Missing);
-                        }
-                        Err(err) if err.kind() == ErrorKind::NotFound => {
-                            self.dirs.insert(next_key, NonUnixDirState::Missing);
-                            return Err(DirError::Missing);
-                        }
-                        Err(err) => return Err(DirError::Io(err)),
-                    }
-                    self.dirs.insert(
-                        next_key.clone(),
-                        NonUnixDirState::Verified(next_path.clone()),
-                    );
-                    current_path = next_path;
-                    current_key = next_key;
-                }
-                Err(err) if err.kind() == ErrorKind::NotFound => {
-                    self.dirs.insert(next_key, NonUnixDirState::Missing);
-                    return Err(DirError::Missing);
-                }
-                Err(err) => return Err(DirError::Io(err)),
-            }
-        }
-        Ok((current_key, current_path))
-    }
-
-    fn stat_regular_file_non_unix(&mut self, ancestors: &[&[u8]], leaf: &[u8]) -> SafeStat {
-        let Ok(leaf_str) = std::str::from_utf8(leaf) else {
-            return SafeStat::InvalidPath;
-        };
-        let (parent_key, parent_path) = match self.ensure_ancestor_dir_non_unix(ancestors) {
-            Ok(dir) => dir,
-            Err(DirError::Missing) => return SafeStat::NotFound,
-            Err(DirError::Blocked) => return SafeStat::Blocked,
-            Err(DirError::Io(_)) => return SafeStat::Io,
-        };
-        match self.verify_exact_entry_non_unix(
-            &parent_key,
-            &parent_path,
-            std::ffi::OsStr::new(leaf_str),
-        ) {
-            Ok(true) => {}
-            Ok(false) => return SafeStat::NotFound,
-            Err(err) if err.kind() == ErrorKind::NotFound => return SafeStat::NotFound,
-            Err(_) => return SafeStat::Io,
-        }
-        let target_path = parent_path.join(leaf_str);
-        match fs::symlink_metadata(&target_path) {
-            Ok(metadata) => {
-                if !metadata.file_type().is_file()
-                    || pqvcs_cli_core::helpers::is_symlink_or_reparse(&metadata)
-                {
-                    return SafeStat::NotRegular;
-                }
-                let Some(stat) = StatFields::from_metadata(&metadata) else {
-                    return SafeStat::Io;
-                };
-                SafeStat::Regular {
-                    stat,
-                    len: metadata.len(),
-                }
-            }
-            Err(err) if err.kind() == ErrorKind::NotFound => SafeStat::NotFound,
-            Err(_) => SafeStat::Io,
-        }
-    }
-
-    fn open_regular_file_non_unix(&mut self, ancestors: &[&[u8]], leaf: &[u8]) -> SafeOpen {
-        let Ok(leaf_str) = std::str::from_utf8(leaf) else {
-            return SafeOpen::InvalidPath;
-        };
-        let (parent_key, parent_path) = match self.ensure_ancestor_dir_non_unix(ancestors) {
-            Ok(dir) => dir,
-            Err(DirError::Missing) => return SafeOpen::NotFound,
-            Err(DirError::Blocked) => return SafeOpen::Blocked,
-            Err(DirError::Io(err)) => return SafeOpen::Io(err),
-        };
-        match self.verify_exact_entry_non_unix(
-            &parent_key,
-            &parent_path,
-            std::ffi::OsStr::new(leaf_str),
-        ) {
-            Ok(true) => {}
-            Ok(false) => return SafeOpen::NotFound,
-            Err(err) if err.kind() == ErrorKind::NotFound => return SafeOpen::NotFound,
-            Err(err) => return SafeOpen::Io(err),
-        }
-        let target_path = parent_path.join(leaf_str);
-        match pqvcs_kernel::regular_file::open_with_metadata(&target_path, false) {
-            Ok((file, metadata)) => {
-                if !metadata.file_type().is_file()
-                    || pqvcs_cli_core::helpers::is_symlink_or_reparse(&metadata)
-                {
-                    return SafeOpen::NotRegular;
-                }
-                #[cfg(debug_assertions)]
-                record_regular_file_open();
-                SafeOpen::File(SafeRegularFile { file, metadata })
-            }
-            Err(err) if err.kind() == ErrorKind::NotFound => SafeOpen::NotFound,
-            Err(err) if err.kind() == ErrorKind::InvalidInput => SafeOpen::NotRegular,
-            Err(err) => SafeOpen::Io(err),
-        }
-    }
-}
+mod non_unix;
 
 /// Validates and splits a Git `/`-separated relative path into `(ancestors, leaf)`.
 /// Rejects empty paths, leading/trailing/empty segments, `.`, `..`, NUL bytes,
