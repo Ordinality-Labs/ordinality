@@ -680,6 +680,74 @@ class CliDocsGuideChecksTests(unittest.TestCase):
             self.assertTrue(any("`1`" in e and "`ord diff --exit-code`" in e for e in swapped_errs), swapped_errs)
             self.assertTrue(any("`2`" in e and "`ord diff --check`" in e for e in swapped_errs), swapped_errs)
 
+    def test_proof_reverse_flags_standalone_flags_and_agent_policy_precedence(self) -> None:
+        self.assertIn("proof create", drift.REVERSE_FLAG_PARITY_COMMANDS)
+        self.assertIn("proof verify", drift.REVERSE_FLAG_PARITY_COMMANDS)
+        for changed in ("crates/pqvcs-cli-core/src/agent_policy.rs", "crates/pqvcs-cli-proof/src/commands/proof_verify.rs"):
+            scope = drift.plan_cli_docs_scope([changed])
+            self.assertTrue(scope.check_guides and scope.check_guide_detail, (changed, scope))
+
+        proof_spec = parity.CommandFlagsSpec(
+            "proof", False, {},
+            {
+                "create": parity.CommandFlagsSpec("create", False, {"--revision": True, "--run": True, "--output": True}, {}, primary_longs=("--revision", "--run", "--output")),
+                "warrant": parity.CommandFlagsSpec("warrant", False, {"--run": True, "--output": True}, {}, primary_longs=("--run", "--output")),
+                "verify": parity.CommandFlagsSpec("verify", False, {"--repo": True, "--no-auto-repo": False}, {}, primary_longs=("--repo", "--no-auto-repo")),
+            },
+        )
+        good_proof_md = (
+            "### `ord proof <create | warrant | verify>`\n\n"
+            "#### `ord proof create [--revision <rev> | --run <id>] [--output <path>]`\n"
+            "- `--revision <rev>`: rev.\n- `--run <id>`: run.\n- `--output <path>`: out.\n\n"
+            "#### `ord proof warrant --run <id> --output <path>`\n- `--run <id>`: run.\n\n"
+            "#### `ord proof verify <path> [--repo <path>] [--no-auto-repo]`\n"
+            "- `--repo <path>`: repo.\n- `--no-auto-repo`: disable auto discovery.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            g = root / "proofs.md"
+            g.write_text(good_proof_md, encoding="utf-8")
+            self.assertEqual(parity.check_guide_subcommands_and_flags((g,), root, {}, {"proof": proof_spec}, {"proof": ["create", "warrant", "verify"]}), [])
+            # Omitting `--run` from `proof create` must fail even though `proof warrant` has `--run`.
+            g.write_text(good_proof_md.replace(" | --run <id>", "").replace("- `--run <id>`: run.\n", "", 1), encoding="utf-8")
+            errs = parity.check_guide_subcommands_and_flags((g,), root, {}, {"proof": proof_spec}, {"proof": ["create", "warrant", "verify"]})
+            self.assertTrue(any("Primary flag `--run` for `ord proof create`" in e for e in errs), errs)
+            # Omitting `--no-auto-repo` from `proof verify` or adding an unknown standalone flag must fail.
+            g.write_text(good_proof_md.replace(" [--no-auto-repo]", "").replace("- `--no-auto-repo`: disable auto discovery.\n", "- `--bogus-flag`: nope.\n"), encoding="utf-8")
+            errs = parity.check_guide_subcommands_and_flags((g,), root, {}, {"proof": proof_spec}, {"proof": ["create", "warrant", "verify"]})
+            self.assertTrue(any("Primary flag `--no-auto-repo` for `ord proof verify`" in e for e in errs), errs)
+            self.assertTrue(any("unknown standalone flag `--bogus-flag`" in e for e in errs), errs)
+
+        agent_policy_src = (
+            "let _ = resolve_layered_field(layered, profile, &PrefKey::AgentRemoteActions, "
+            "AgentProfileField::RemoteActions, RemoteActionsPolicy::DEFAULT, RemoteActionsPolicy::parse_pref)?;\n"
+        )
+        agent_prefs_src = "impl RemoteActionsPolicy { pub const DEFAULT: Self = Self::Prompt; }\n"
+        agent_spec = parity.CommandFlagsSpec(
+            "agent", False,
+            {f: True for f in ("--name", "--sandbox", "--network", "--allow-host", "--allow-read", "--allow-write", "--allow-env")},
+            {},
+        )
+        good_agent_md = (
+            "### Shipped `ord agent` flags\n\n- `--name <name>`: name.\n\n"
+            "### Preference keys and resolution order\n\n"
+            "Resolution precedence for `name`, `remote_actions`, `sandbox`, `network`, `network_allowlist`, `allow_read`, `allow_write`, `allow_env` is:\n\n"
+            "1. Built-in defaults (`remote_actions`: `prompt`, `sandbox`: `workspace`, `network`: `off`)\n"
+            "6. Explicit CLI flags (`--name`, `--sandbox`, `--network`, `--allow-host`, `--allow-read`, `--allow-write`, `--allow-env`).\n\n"
+            "## 4. Wrapping coding tools\n`--yes` `--message`\n## 5. Connecting MCP clients\n`--read-only` `--toolset`\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p_rs, a_rs, md = root / "agent_policy.rs", root / "agent.rs", root / "agent-workflows.md"
+            p_rs.write_text(agent_policy_src, encoding="utf-8")
+            a_rs.write_text(agent_prefs_src, encoding="utf-8")
+            md.write_text(good_agent_md, encoding="utf-8")
+            self.assertEqual(drift.check_agent_workflows_policy_precedence(p_rs, a_rs, md, commands={"agent": agent_spec}), [])
+            md.write_text(good_agent_md.replace("`remote_actions`: `prompt`", "`remote_actions`: `deny`").replace("`--name`", "`--name`, `--remote-actions`"), encoding="utf-8")
+            bad_errs = drift.check_agent_workflows_policy_precedence(p_rs, a_rs, md, commands={"agent": agent_spec})
+            self.assertTrue(any("`--remote-actions`" in e for e in bad_errs), bad_errs)
+            self.assertTrue(any("`remote_actions` default `deny`" in e for e in bad_errs), bad_errs)
+
 
 if __name__ == "__main__":
     unittest.main()

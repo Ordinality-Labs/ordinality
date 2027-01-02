@@ -21,6 +21,24 @@ OS_SANDBOX_QUALIFICATION_RE = re.compile(
     r"(?:`?--sandbox(?:=|\s+)off`?|\bWindows\b[^.\n]{0,80}\b(?:preview|AppContainer)\b|\bpreview\s+Windows\b)",
     re.IGNORECASE,
 )
+WINDOWS_APPCONTAINER_RE = re.compile(r"(?:\bWindows\s+AppContainer\b|\bwindows-appcontainer\b)", re.IGNORECASE)
+WINDOWS_PREVIEW_QUALIFICATION_RE = re.compile(r"\bpreview\b", re.IGNORECASE)
+FALSE_PROOF_VERIFY_AMBIENT_RE = re.compile(
+    r"(?:\bwithout\s+ambient\s+`?\.ord/signers`?\s+discovery\b|\bwithout\s+ambient\s+(?:repository|repo)\s+discovery\b)",
+    re.IGNORECASE,
+)
+FALSE_PROOF_VERIFY_REQUIRED_RE = re.compile(
+    r"\bat\s+least\s+one\s+(?:explicit\s+signer\s+trust-anchor\s+source\s*\([^)]+\)|of\s+`?--trust-anchors`?\s+or\s+`?--repo`?)\s+is\s+required\b",
+    re.IGNORECASE,
+)
+PROOF_VERIFY_AUTO_REPO_QUALIFICATION_RE = re.compile(r"(?:`?--no-auto-repo`?|\boutside\s+a\s+matching\b)", re.IGNORECASE)
+
+
+def _is_public_guide_path(rel_path: str) -> bool:
+    return (
+        rel_path in ("README.md", "docs/m2/README.md", "docs/m3/README.md")
+        or rel_path.startswith(("docs/guides/", "docs/onramp/", "examples/"))
+    )
 
 
 def check_os_sandbox_block(
@@ -30,17 +48,29 @@ def check_os_sandbox_block(
     *,
     in_non_goal_section: bool = False,
 ) -> list[str]:
-    """Flag unqualified `not OS-level sandboxing` claims unless scoped to `--sandbox off` or preview Windows."""
-    if in_non_goal_section or not STALE_NO_OS_SANDBOX_RE.search(joined) or OS_SANDBOX_QUALIFICATION_RE.search(joined):
+    """Flag unqualified `not OS-level sandboxing` or uncaveated Windows AppContainer claims."""
+    if in_non_goal_section:
         return []
-    lineno = block[0][0]
-    for cand_lineno, cand_line in block:
-        if STALE_NO_OS_SANDBOX_RE.search(cand_line):
-            lineno = cand_lineno
-            break
-    return [
-        f"{rel_path}:{lineno}: unqualified `not OS-level sandboxing` claim; scope to `--sandbox off` or preview Windows containment"
-    ]
+    violations: list[str] = []
+    if STALE_NO_OS_SANDBOX_RE.search(joined) and not OS_SANDBOX_QUALIFICATION_RE.search(joined):
+        lineno = block[0][0]
+        for cand_lineno, cand_line in block:
+            if STALE_NO_OS_SANDBOX_RE.search(cand_line):
+                lineno = cand_lineno
+                break
+        violations.append(
+            f"{rel_path}:{lineno}: unqualified `not OS-level sandboxing` claim; scope to `--sandbox off` or preview Windows containment"
+        )
+    if _is_public_guide_path(rel_path) and WINDOWS_APPCONTAINER_RE.search(joined) and not WINDOWS_PREVIEW_QUALIFICATION_RE.search(joined):
+        lineno = block[0][0]
+        for cand_lineno, cand_line in block:
+            if WINDOWS_APPCONTAINER_RE.search(cand_line):
+                lineno = cand_lineno
+                break
+        violations.append(
+            f"{rel_path}:{lineno}: Windows AppContainer sandboxing claim in public guide must include a preview disclaimer"
+        )
+    return violations
 
 
 def scan_onboarding_hygiene(rel_path: str, text: str) -> list[str]:
@@ -79,6 +109,16 @@ def scan_onboarding_hygiene(rel_path: str, text: str) -> list[str]:
                     f"{rel_path}:{lineno}: mentions `brew install ordinality` without preceding `brew tap Ordinality-Labs/tap`"
                 )
         offset += len(line)
+
+    if rel_path == "docs/guides/proofs-and-hosted.md":
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if FALSE_PROOF_VERIFY_AMBIENT_RE.search(line) or (
+                FALSE_PROOF_VERIFY_REQUIRED_RE.search(line)
+                and not PROOF_VERIFY_AUTO_REPO_QUALIFICATION_RE.search(line)
+            ):
+                violations.append(
+                    f"{rel_path}:{lineno}: falsely claims `ord proof verify` fails closed without ambient repository discovery; document enclosing `.ord` auto-discovery and `--no-auto-repo`"
+                )
     return violations
 
 
@@ -178,6 +218,41 @@ def make_onboarding_honesty_test_case(scan_repository):
                 demo.write_text("Passing `--sandbox off` opts out to cooperative-only attribution (not OS-level sandboxing).\n", encoding="utf-8")
                 self.assertEqual(scan_repository(root), [])
                 demo.write_text("Preview Windows AppContainer containment is not OS-level sandboxing yet.\n", encoding="utf-8")
+                self.assertEqual(scan_repository(root), [])
+
+        def test_rejects_uncaveated_windows_appcontainer_and_false_proof_verify_fail_closed_claims(self) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "docs/guides").mkdir(parents=True)
+                agent_guide = root / "docs/guides/agent-workflows.md"
+                proof_guide = root / "docs/guides/proofs-and-hosted.md"
+                agent_guide.write_text(
+                    "- **Windows:** Uses Windows AppContainer isolation paired with a Windows Job Object (`windows-appcontainer`).\n",
+                    encoding="utf-8",
+                )
+                proof_guide.write_text(
+                    "At least one explicit signer trust-anchor source (`--trust-anchors` or `--repo`) is required; "
+                    "verification fails closed without ambient `.ord/signers` discovery.\n",
+                    encoding="utf-8",
+                )
+                violations = scan_repository(root)
+                self.assertTrue(
+                    any(v.startswith("docs/guides/agent-workflows.md:1:") and "Windows AppContainer" in v for v in violations),
+                    violations,
+                )
+                self.assertTrue(
+                    any(v.startswith("docs/guides/proofs-and-hosted.md:1:") and "ambient repository discovery" in v for v in violations),
+                    violations,
+                )
+                agent_guide.write_text(
+                    "- **Windows (preview):** Windows AppContainer containment remains in preview (`windows-appcontainer`).\n",
+                    encoding="utf-8",
+                )
+                proof_guide.write_text(
+                    "When `--trust-anchors` and `--repo` are omitted, `ord proof verify` auto-discovers a matching enclosing `.ord` repository; "
+                    "outside a matching repository or with `--no-auto-repo`, at least one of `--trust-anchors` or `--repo` is required.\n",
+                    encoding="utf-8",
+                )
                 self.assertEqual(scan_repository(root), [])
 
     return OnboardingHonestyTests

@@ -60,6 +60,39 @@ fi
 echo "==> 1. Initialize colocated repository"
 "$ORD" init
 
+echo "==> 1b. Verify default ord agent policy output and reject nonexistent --remote-actions flag"
+default_policy_out="$("$ORD" agent policy)"
+if ! printf '%s\n' "$default_policy_out" | grep -Eq 'remote_actions:[[:space:]]+prompt\b'; then
+    echo "error: expected default ord agent policy to report remote_actions: prompt" >&2
+    echo "$default_policy_out" >&2
+    exit 1
+fi
+if ! printf '%s\n' "$default_policy_out" | grep -Eq 'sandbox:[[:space:]]+workspace\b'; then
+    echo "error: expected default ord agent policy to report sandbox: workspace" >&2
+    echo "$default_policy_out" >&2
+    exit 1
+fi
+if ! printf '%s\n' "$default_policy_out" | grep -Eq 'network:[[:space:]]+off\b'; then
+    echo "error: expected default ord agent policy to report network: off" >&2
+    echo "$default_policy_out" >&2
+    exit 1
+fi
+
+set +e
+bad_flag_out="$("$ORD" agent --remote-actions deny -- true 2>&1)"
+bad_flag_rc=$?
+set -e
+if [[ "$bad_flag_rc" -eq 0 ]]; then
+    echo "error: expected ord agent --remote-actions to be rejected, but it exited 0" >&2
+    echo "$bad_flag_out" >&2
+    exit 1
+fi
+if [[ "$bad_flag_out" != *"--remote-actions"* ]]; then
+    echo "error: expected rejection output to mention --remote-actions" >&2
+    echo "$bad_flag_out" >&2
+    exit 1
+fi
+
 echo "==> 2. Accepted path-scoped agent edit (src/** minus src/secrets/**)"
 "$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" --allow-env ORD -m "add helper" -- \
     sh -c 'mkdir -p src && printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" > src/lib.rs && "$ORD" save -m "add helper"'
