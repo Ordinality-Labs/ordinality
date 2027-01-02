@@ -103,6 +103,67 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
       assert.match(params.get('body') || '', /\$588 \/ year/);
     }
 
+    // Tier card selection, >50 seat Enterprise threshold switching, and live license.txt preview
+    const licensePreview = previewDoc.getElementById('license-quota-preview');
+    assert.ok(licensePreview, 'Preview /pricing/ must include #license-quota-preview');
+    const communityBtn = previewDoc.querySelector('[data-select-tier="community"]');
+    const pilotBtn = previewDoc.querySelector('[data-select-tier="pilot"]');
+    const teamBtn = previewDoc.querySelector('[data-select-tier="team"]');
+    const enterpriseBtn = previewDoc.querySelector('[data-select-tier="enterprise"]');
+    assert.ok(communityBtn && pilotBtn && teamBtn && enterpriseBtn, 'All four tier select buttons must exist');
+    assert.equal(teamBtn.getAttribute('aria-pressed'), 'true');
+    assert.match(licensePreview.textContent, /tier: team/);
+    assert.match(licensePreview.textContent, /max_seats: 1/);
+    assert.match(licensePreview.textContent, /mode: self-hosted-single-tenant/);
+
+    // Dragging #team-seats-range above 50 switches active tier to Enterprise
+    previewRange.value = '60';
+    previewRange.dispatchEvent(new MiniEvent('input'));
+    assert.equal(enterpriseBtn.getAttribute('aria-pressed'), 'true', '60 seats must switch active tier to Enterprise');
+    assert.equal(teamBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(previewTotal.textContent, '$71,280 / year');
+    assert.match(previewBreakdown.textContent, /60 seats × \$99\/mo × 12 months/);
+    assert.match(licensePreview.textContent, /tier: enterprise/);
+    assert.match(licensePreview.textContent, /max_seats: 60/);
+    assert.match(licensePreview.textContent, /mode: self-hosted-single-tenant/);
+    {
+      const params = parseMailtoParams(previewMailto.href);
+      assert.match(params.get('subject') || '', /Ordinality Enterprise License/);
+      assert.match(params.get('body') || '', /Tier: Enterprise/);
+      assert.match(params.get('body') || '', /\$71,280 \/ year/);
+    }
+
+    // Dragging #team-seats-range back to <=50 switches back to Team
+    previewRange.value = '20';
+    previewRange.dispatchEvent(new MiniEvent('input'));
+    assert.equal(teamBtn.getAttribute('aria-pressed'), 'true', '20 seats must switch active tier back to Team');
+    assert.equal(enterpriseBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(previewTotal.textContent, '$11,760 / year');
+    assert.match(licensePreview.textContent, /tier: team/);
+
+    // Selecting Pilot clamps to 1..25 and shows $0 / 30 days
+    pilotBtn.click();
+    assert.equal(pilotBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(previewTotal.textContent, '$0 / 30 days');
+    assert.match(licensePreview.textContent, /tier: pilot/);
+    assert.match(licensePreview.textContent, /self-hosted-single-tenant/);
+
+    // Selecting Community disables seat/repo inputs and shows $0 / forever
+    communityBtn.click();
+    assert.equal(communityBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(previewRange.disabled, true);
+    assert.equal(previewSeats.disabled, true);
+    assert.equal(previewRepos.disabled, true);
+    assert.equal(previewTotal.textContent, '$0 / forever');
+    assert.match(licensePreview.textContent, /tier: community/);
+
+    // Selecting Enterprise re-enables inputs and defaults to 60 seats
+    enterpriseBtn.click();
+    assert.equal(enterpriseBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(previewRange.disabled, false);
+    assert.equal(previewSeats.value, '60');
+    assert.equal(previewTotal.textContent, '$71,280 / year');
+
     previewDoc.getElementById('team-checkout-form').dispatchEvent(new MiniEvent('submit'));
     previewDoc.getElementById('pilot-trial-form').dispatchEvent(new MiniEvent('submit'));
     await new Promise(resolve => setImmediate(resolve));
