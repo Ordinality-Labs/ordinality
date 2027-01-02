@@ -188,7 +188,7 @@ classify_paths() {
         case "$path" in actions/sign/*.md|actions/verify-proof/*.md|actions/verify-provenance/*.md) ;; actions/sign/*|actions/verify-proof/*|actions/verify-provenance/*|actions/fetch-preview-binary.sh|actions/resolve-source-build-cache-keys.sh|actions/verify-common.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml) action_cold=true ;; esac
         case "$path" in sidecars/sentry-telemetry/*.md) ;; sidecars/sentry-telemetry/*|deny.toml|scripts/check-sidecar-deny.py|scripts/check_sidecar_deny.py|rust-toolchain.toml|.github/workflows/check.yml) sentry_sidecar=true ;; esac
         case "$path" in
-            crates/pqvcs-cli-test-support/*|sidecars/ord-tui/*.md|sidecars/ord-mcp/*.md|editors/vscode/*.md) ;;
+            crates/pqvcs-cli-test-support/*|sidecars/ord-tui/*.md|sidecars/ord-mcp/*.md|editors/vscode/*.md|editors/neovim/*.md) ;;
             sidecars/ord-tui/*) ord_tui=true ;; sidecars/ord-mcp/*) ord_mcp=true ;;
             deny.toml|scripts/check-sidecar-deny.py|scripts/check_sidecar_deny.py) ord_tui=true; ord_mcp=true ;;
             editors/vscode/*) vscode_extension=true ;; editors/neovim/*|.github/workflows/linux-neovim-plugin.yml) neovim_plugin=true ;;

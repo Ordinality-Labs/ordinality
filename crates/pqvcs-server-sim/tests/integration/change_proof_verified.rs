@@ -36,7 +36,7 @@ use pqvcs_wire::hosted_enrollment::{
 };
 
 use pqvcs_server_sim_test_support::m6_signed_proof::{
-    scope_from_proof, signed_agent_proof_for_scope, SignedM6Proof, POSITIVE_PROOF,
+    signed_agent_proof_with_alpha_beta_scopes, SignedM6Proof,
 };
 
 fn set_record_field(rec: &mut ProofRecord, id: u64, value: PccValue) {
@@ -48,10 +48,8 @@ fn set_record_field(rec: &mut ProofRecord, id: u64, value: PccValue) {
 }
 
 fn signed_agent_proof_fixture() -> &'static SignedM6Proof {
-    static FIXTURE: LazyLock<SignedM6Proof> = LazyLock::new(|| {
-        let scope = scope_from_proof([0x01; 16], POSITIVE_PROOF);
-        signed_agent_proof_for_scope(&scope, 100, 200)
-    });
+    static FIXTURE: LazyLock<SignedM6Proof> =
+        LazyLock::new(|| signed_agent_proof_with_alpha_beta_scopes(100, 200).signed);
     &FIXTURE
 }
 

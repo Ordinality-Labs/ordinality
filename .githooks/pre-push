@@ -3,8 +3,8 @@
 # non-delete push over its pushed commit range, classifies pushed ref ranges
 # with scripts/ci-scope.sh, runs workflow action-pin checks, path-targeted
 # automation unit tests, Pulumi TypeScript checks, Sentry telemetry sidecar
-# checks, ord-tui sidecar checks, and VS Code extension checks when relevant
-# paths change, and runs targeted worker checks
+# checks, ord-tui sidecar checks, VS Code extension checks, and Neovim
+# plugin checks when relevant paths change, and runs targeted worker checks
 # (scripts/check.sh --worker / pwsh scripts/check.ps1 -Worker with
 # PROPTEST_CASES=16) when Rust paths change. Set ORD_FULL_PREPUSH=1 to run
 # the full automation, standalone package, and workspace validation suite
@@ -444,6 +444,27 @@ has_pushed_vscode_extension_files() {
     )
 }
 
+has_pushed_neovim_plugin_files() {
+    printf '%s\n' "$pushed_changed_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                editors/neovim/*.md) ;;
+                editors/neovim/*|.github/workflows/linux-neovim-plugin.yml) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
+}
+
+resolve_nvim_bin() {
+    _nvim_candidate="${NVIM_BIN:-nvim}"
+    if command -v "$_nvim_candidate" >/dev/null 2>&1; then
+        printf '%s\n' "$_nvim_candidate"
+        return 0
+    fi
+    return 1
+}
+
 verify_vscode_vsix() {
     _vsix_count=0
     _vsix_file=""
@@ -500,6 +521,27 @@ run_vscode_extension_checks() {
     fi
 }
 
+run_neovim_plugin_test_runner() {
+    without_hook_git_environment_command "$python_bin" bash editors/neovim/tests/run.sh < /dev/null
+}
+
+run_neovim_plugin_checks() {
+    if [ ! -f "editors/neovim/tests/run.sh" ]; then
+        return 0
+    fi
+    if ! resolve_nvim_bin >/dev/null 2>&1; then
+        if [ "$neovim_plugin_strict" = "true" ]; then
+            printf 'FAILED [pre-push]: nvim (or NVIM_BIN) is required for Neovim plugin tests in editors/neovim but was not found.\n' >&2
+            printf 'Install Neovim (0.10+) or set NVIM_BIN, then verify locally with:\n' >&2
+            printf '  cargo build --locked -p pqvcs-cli --bin ord && bash editors/neovim/tests/run.sh < /dev/null\n' >&2
+            exit 1
+        fi
+        printf '==> [pre-push] skipping Neovim plugin tests locally (nvim was not found on PATH; set NVIM_BIN or install Neovim to enable locally; enforced in CI)\n'
+        return 0
+    fi
+    step "Neovim plugin tests (editors/neovim)" run_neovim_plugin_test_runner
+}
+
 is_zero_oid() {
     case "$1" in
         ""|*[!0]*) return 1 ;;
@@ -520,6 +562,7 @@ fail_open_all() {
     needs_ord_tui=true
     needs_ord_mcp=true
     needs_vscode_extension=true
+    needs_neovim_plugin=true
     needs_pulumi=true
     needs_site=true
     affected_crates=""
@@ -548,7 +591,7 @@ reset_parsed_scope() {
     parsed_local_rust=""; parsed_local_rust_workspace=""
     parsed_deps=""; parsed_action_pins=""; parsed_automation=""; parsed_m8_lab=""
     parsed_docs_static=""; parsed_binary_replay=""; parsed_sentry_sidecar=""
-    parsed_ord_tui=""; parsed_ord_mcp=""; parsed_vscode_extension=""; parsed_pulumi=""; parsed_site=""
+    parsed_ord_tui=""; parsed_ord_mcp=""; parsed_vscode_extension=""; parsed_neovim_plugin=""; parsed_pulumi=""; parsed_site=""
     parsed_affected_crates=""; parsed_check_workflow_scoped=""
     parsed_cargo_lock_internal_only=""; parsed_cargo_lock_crates=""
     parsed_has_check_workflow=""; parsed_has_cargo_lock=""
@@ -602,6 +645,9 @@ apply_parsed_scope() {
     if [ "${parsed_vscode_extension:-true}" = "true" ]; then
         needs_vscode_extension=true
     fi
+    if [ "${parsed_neovim_plugin:-true}" = "true" ]; then
+        needs_neovim_plugin=true
+    fi
     if [ "${parsed_pulumi:-true}" = "true" ]; then
         needs_pulumi=true
     fi
@@ -650,6 +696,7 @@ parse_scope_line() {
         ord_tui=true|ord_tui=false) parsed_ord_tui="${1#ord_tui=}" ;;
         ord_mcp=true|ord_mcp=false) parsed_ord_mcp="${1#ord_mcp=}" ;;
         vscode_extension=true|vscode_extension=false) parsed_vscode_extension="${1#vscode_extension=}" ;;
+        neovim_plugin=true|neovim_plugin=false) parsed_neovim_plugin="${1#neovim_plugin=}" ;;
         pulumi=true|pulumi=false) parsed_pulumi="${1#pulumi=}" ;;
         site=true|site=false) parsed_site="${1#site=}" ;;
         affected_crates=*) parsed_affected_crates="${1#affected_crates=}" ;;
@@ -840,6 +887,7 @@ needs_sentry_sidecar=false
 needs_ord_tui=false
 needs_ord_mcp=false
 needs_vscode_extension=false
+needs_neovim_plugin=false
 needs_pulumi=false
 needs_site=false
 cargo_env_sourced=false
@@ -1528,6 +1576,7 @@ pid_sentry_sidecar=""
 pid_ord_tui=""
 pid_ord_mcp=""
 pid_vscode_extension=""
+pid_neovim_plugin=""
 visual_bg_pids=""
 
 if [ "$has_new_commits" = "true" ] || [ "$privacy_fail_open" = "true" ]; then
@@ -1651,8 +1700,8 @@ elif [ "$has_non_delete_push" = "true" ]; then
     exit 0
 fi
 
-if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_python_imports" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_ord_tui" = "false" ] && [ "$needs_ord_mcp" = "false" ] && [ "$needs_vscode_extension" = "false" ] && [ "$needs_pulumi" = "false" ] && [ "$needs_site" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, scripts Python, docs, binary replay, Sentry sidecar, ord-tui, ord-mcp, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
+if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_python_imports" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_ord_tui" = "false" ] && [ "$needs_ord_mcp" = "false" ] && [ "$needs_vscode_extension" = "false" ] && [ "$needs_neovim_plugin" = "false" ] && [ "$needs_pulumi" = "false" ] && [ "$needs_site" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, scripts Python, docs, binary replay, Sentry sidecar, ord-tui, ord-mcp, VS Code extension, Neovim plugin, Pulumi, or site files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -1717,6 +1766,7 @@ wait_and_flush_visual_bg_pids() {
     rc_ord_tui=0; [ -n "$pid_ord_tui" ] && { wait "$pid_ord_tui" || rc_ord_tui=$?; }
     rc_ord_mcp=0; [ -n "$pid_ord_mcp" ] && { wait "$pid_ord_mcp" || rc_ord_mcp=$?; }
     rc_vscode_extension=0; [ -n "$pid_vscode_extension" ] && { wait "$pid_vscode_extension" || rc_vscode_extension=$?; }
+    rc_neovim_plugin=0; [ -n "$pid_neovim_plugin" ] && { wait "$pid_neovim_plugin" || rc_neovim_plugin=$?; }
     visual_bg_pids=""
     pre_push_bg_pids="$py_bg_pids"
 
@@ -1726,11 +1776,13 @@ wait_and_flush_visual_bg_pids() {
     flush_visual_bg_step "$pid_ord_tui" "ord-tui sidecar checks" "$pre_push_tmp/ord_tui" "$rc_ord_tui"
     flush_visual_bg_step "$pid_ord_mcp" "ord-mcp sidecar checks" "$pre_push_tmp/ord_mcp" "$rc_ord_mcp"
     flush_visual_bg_step "$pid_vscode_extension" "VS Code extension checks" "$pre_push_tmp/vscode_extension" "$rc_vscode_extension"
+    flush_visual_bg_step "$pid_neovim_plugin" "Neovim plugin checks" "$pre_push_tmp/neovim_plugin" "$rc_neovim_plugin"
     pid_pulumi=""
     pid_sentry_sidecar=""
     pid_ord_tui=""
     pid_ord_mcp=""
     pid_vscode_extension=""
+    pid_neovim_plugin=""
     return "$visual_batch_rc"
 }
 
@@ -1767,6 +1819,14 @@ if [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
     vscode_extension_strict=true
 fi
 
+neovim_plugin_strict=false
+if [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
+    || [ "$rust_fail_open" = "true" ] \
+    || [ "$privacy_fail_open" = "true" ] \
+    || has_pushed_neovim_plugin_files; then
+    neovim_plugin_strict=true
+fi
+
 if [ "$site_audit_ran_bg" != "true" ] && { [ "$needs_site" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; }; then
     run_site_checks
 fi
@@ -1801,12 +1861,21 @@ if { [ "$needs_vscode_extension" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" 
     will_run_vscode_extension=true
 fi
 
+will_run_neovim_plugin=false
+if { [ "$needs_neovim_plugin" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; } \
+    && [ -f "editors/neovim/tests/run.sh" ]; then
+    will_run_neovim_plugin=true
+fi
+
 will_need_ord_cli=false
 if [ "$will_run_ord_tui" = "true" ] || [ "$will_run_ord_mcp" = "true" ]; then
     will_need_ord_cli=true
 elif [ "$will_run_vscode_extension" = "true" ] \
     && command -v npm >/dev/null 2>&1 \
     && [ -d "editors/vscode/node_modules" ]; then
+    will_need_ord_cli=true
+elif [ "$will_run_neovim_plugin" = "true" ] \
+    && resolve_nvim_bin >/dev/null 2>&1; then
     will_need_ord_cli=true
 fi
 
@@ -1821,7 +1890,7 @@ fi
 
 if [ "$will_run_pulumi" = "true" ] \
     || [ "$will_run_sentry_sidecar" = "true" ] \
-    || { [ "$defer_cli_visual_checks" = "false" ] && { [ "$will_run_ord_tui" = "true" ] || [ "$will_run_ord_mcp" = "true" ] || [ "$will_run_vscode_extension" = "true" ]; }; }; then
+    || { [ "$defer_cli_visual_checks" = "false" ] && { [ "$will_run_ord_tui" = "true" ] || [ "$will_run_ord_mcp" = "true" ] || [ "$will_run_vscode_extension" = "true" ] || [ "$will_run_neovim_plugin" = "true" ]; }; }; then
     ensure_pre_push_tmp
 fi
 
@@ -1854,6 +1923,12 @@ if [ "$defer_cli_visual_checks" = "false" ]; then
         start_bg_step "$pre_push_tmp/vscode_extension" run_vscode_extension_checks
         pid_vscode_extension="$bg_step_pid"
         visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_vscode_extension"
+    fi
+
+    if [ "$will_run_neovim_plugin" = "true" ]; then
+        start_bg_step "$pre_push_tmp/neovim_plugin" run_neovim_plugin_checks
+        pid_neovim_plugin="$bg_step_pid"
+        visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_neovim_plugin"
     fi
 fi
 
@@ -2027,7 +2102,7 @@ if [ "$visual_bg_rc" -ne 0 ]; then
 fi
 
 if [ "$defer_cli_visual_checks" = "true" ] \
-    && { [ "$will_run_ord_tui" = "true" ] || [ "$will_run_ord_mcp" = "true" ] || [ "$will_run_vscode_extension" = "true" ]; }; then
+    && { [ "$will_run_ord_tui" = "true" ] || [ "$will_run_ord_mcp" = "true" ] || [ "$will_run_vscode_extension" = "true" ] || [ "$will_run_neovim_plugin" = "true" ]; }; then
     if [ "$will_need_ord_cli" = "true" ]; then
         ensure_ord_cli_built
     fi
@@ -2046,6 +2121,11 @@ if [ "$defer_cli_visual_checks" = "true" ] \
         start_bg_step "$pre_push_tmp/vscode_extension" run_vscode_extension_checks
         pid_vscode_extension="$bg_step_pid"
         visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_vscode_extension"
+    fi
+    if [ "$will_run_neovim_plugin" = "true" ]; then
+        start_bg_step "$pre_push_tmp/neovim_plugin" run_neovim_plugin_checks
+        pid_neovim_plugin="$bg_step_pid"
+        visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_neovim_plugin"
     fi
     if [ -n "$visual_bg_pids" ]; then
         wait_and_flush_visual_bg_pids || exit $?
