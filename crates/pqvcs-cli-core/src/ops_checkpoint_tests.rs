@@ -454,3 +454,308 @@ fn compacted_checkpoint_log_detects_open_agent_run_across_boundary() {
     let (ro_closed, _) = OpIndex::open_read_only(&repo).unwrap();
     assert!(!ro_closed.has_open_agent_runs());
 }
+
+struct TestLog {
+    _dir: TestDir,
+    repo: Repo,
+    device: Signer,
+    idx: OpIndex,
+    last_view: View,
+}
+
+impl TestLog {
+    fn new(tag: &str) -> Self {
+        let (_dir, repo, device, idx) = init_test_repo(tag);
+        let view_id = idx.current_view().unwrap().clone();
+        let last_view = View::decode(&repo.store().get(&view_id).unwrap()).unwrap();
+        Self {
+            _dir,
+            repo,
+            device,
+            idx,
+            last_view,
+        }
+    }
+
+    fn put_rev(&self, id_byte: u8, desc: &[u8]) -> pqvcs_kernel::hash::ObjectId {
+        let tree = self
+            .repo
+            .store()
+            .put(&Tree::empty().encode().unwrap())
+            .unwrap();
+        let change = Change {
+            id: ChangeId([id_byte; 16]),
+            parents: vec![],
+            predecessors: vec![],
+            tree,
+            description: desc.to_vec(),
+            time: u64::from(id_byte),
+        };
+        self.repo.store().put(&change.encode().unwrap()).unwrap()
+    }
+
+    fn put_sync(
+        &self,
+        branch: &[u8],
+        revisions: Vec<pqvcs_kernel::hash::ObjectId>,
+    ) -> pqvcs_kernel::hash::ObjectId {
+        use pqvcs_kernel::git::{GitSyncRecord, HeadState, ObjectFormat};
+        let sync = GitSyncRecord::new(
+            ObjectFormat::Sha1,
+            HeadState::Unborn(branch.to_vec()),
+            vec![],
+            vec![],
+            revisions,
+        )
+        .unwrap();
+        self.repo.store().put(&sync.encode().unwrap()).unwrap()
+    }
+
+    fn snap_rev(&mut self, rev: &pqvcs_kernel::hash::ObjectId) -> pqvcs_kernel::hash::ObjectId {
+        self.last_view = View::new(rev.clone(), vec![]).unwrap();
+        record(
+            &self.repo,
+            &mut self.idx,
+            &self.device,
+            op_type::SNAPSHOT,
+            &self.last_view,
+            std::slice::from_ref(rev),
+            None,
+        )
+        .unwrap()
+    }
+
+    fn git_import(
+        &mut self,
+        branch: &[u8],
+        rev: &pqvcs_kernel::hash::ObjectId,
+    ) -> (pqvcs_kernel::hash::ObjectId, pqvcs_kernel::hash::ObjectId) {
+        self.last_view = View::new(rev.clone(), vec![]).unwrap();
+        let sync = self.put_sync(branch, vec![rev.clone()]);
+        let op = record(
+            &self.repo,
+            &mut self.idx,
+            &self.device,
+            op_type::GIT_IMPORT,
+            &self.last_view,
+            std::slice::from_ref(&sync),
+            None,
+        )
+        .unwrap();
+        (op, sync)
+    }
+
+    fn git_export(&mut self, branch: &[u8]) {
+        let sync = self.put_sync(branch, vec![]);
+        record(
+            &self.repo,
+            &mut self.idx,
+            &self.device,
+            op_type::GIT_EXPORT,
+            &self.last_view,
+            &[sync],
+            None,
+        )
+        .unwrap();
+    }
+
+    fn undo(&mut self, target: &pqvcs_kernel::hash::ObjectId) {
+        record(
+            &self.repo,
+            &mut self.idx,
+            &self.device,
+            op_type::UNDO,
+            &self.last_view,
+            &[],
+            Some(target),
+        )
+        .unwrap();
+    }
+
+    fn rebuild_deferred_checkpoint(&self) {
+        let _ = std::fs::remove_file(checkpoint_path(&self.repo));
+        let _ = OpIndex::open(&self.repo).unwrap();
+    }
+}
+
+#[test]
+fn lazy_creator_resolves_multiple_recent_local_revisions_without_full_load() {
+    let mut t = TestLog::new("ckpt-v7-recent-creator");
+    let ckpt_path = checkpoint_path(&t.repo);
+
+    let imp_rev = t.put_rev(10, b"imp");
+    t.git_import(b"refs/heads/main", &imp_rev);
+
+    let mut local_revs = Vec::new();
+    for i in 11u8..16u8 {
+        let rev = t.put_rev(i, &[b'r', i]);
+        let op_id = t.snap_rev(&rev);
+        local_revs.push((rev, op_id));
+    }
+    t.git_export(b"refs/heads/main");
+
+    let ckpt_snapshot = std::fs::read(&ckpt_path).unwrap();
+    assert!(ckpt_snapshot.starts_with(CHECKPOINT_MAGIC));
+
+    // 1. All 5 recent local revisions resolve via the cached recent window with 0 full loads.
+    let (ro, _) = OpIndex::open_read_only(&t.repo).unwrap();
+    let loads_before = OpIndex::thread_full_index_load_count();
+    for (rev, expected_op_id) in &local_revs {
+        assert_eq!(&ro.creator(rev).unwrap().op_id, expected_op_id);
+    }
+    assert!(!ro.is_full_index_loaded());
+    assert_eq!(OpIndex::thread_full_index_load_count(), loads_before);
+
+    // 2. With non-empty non-undo tail_ops, checkpointed recent creators still stay on the fast path.
+    let tail_rev = t.put_rev(16, b"tail-snap");
+    t.snap_rev(&tail_rev);
+    std::fs::write(&ckpt_path, &ckpt_snapshot).unwrap();
+
+    let (ro_tail, _) = OpIndex::open_read_only(&t.repo).unwrap();
+    assert!(ro_tail.has_uncheckpointed_ops());
+    let loads_before = OpIndex::thread_full_index_load_count();
+    for (rev, expected_op_id) in &local_revs {
+        assert_eq!(&ro_tail.creator(rev).unwrap().op_id, expected_op_id);
+    }
+    assert!(!ro_tail.is_full_index_loaded());
+    assert_eq!(OpIndex::thread_full_index_load_count(), loads_before);
+
+    // 3. With a trailing UNDO in tail_ops, creator() must not return stale undone=false.
+    let (target_rev, target_op_id) = &local_revs[2];
+    t.undo(target_op_id);
+    std::fs::write(&ckpt_path, &ckpt_snapshot).unwrap();
+
+    let (ro_undo, _) = OpIndex::open_read_only(&t.repo).unwrap();
+    let creator = ro_undo.creator(target_rev).unwrap();
+    assert_eq!(&creator.op_id, target_op_id);
+    assert!(creator.undone);
+}
+
+#[test]
+fn selective_creator_matches_get_or_hydrate_on_duplicates_and_undone_imports() {
+    let mut t = TestLog::new("ckpt-v7-dup-undone");
+
+    // A. Duplicate local revision: second snapshot must not shadow first snapshot.
+    let dup_local = t.put_rev(20, b"dup-local");
+    let first_local_op = t.snap_rev(&dup_local);
+    t.snap_rev(&dup_local);
+
+    // B. Revision created by GIT_IMPORT and then duplicated by a later SNAPSHOT.
+    let dup_imp_rev = t.put_rev(21, b"dup-imp");
+    let (first_imp_op, _) = t.git_import(b"refs/heads/main", &dup_imp_rev);
+    t.snap_rev(&dup_imp_rev);
+
+    let (ro_hydrated, _) = OpIndex::open_read_only(&t.repo).unwrap();
+    assert_eq!(
+        ro_hydrated.creator(&dup_local).unwrap().op_id,
+        first_local_op
+    );
+    assert_eq!(
+        ro_hydrated.creator(&dup_imp_rev).unwrap().op_id,
+        first_imp_op
+    );
+
+    t.rebuild_deferred_checkpoint();
+    let (ro1, _) = OpIndex::open_read_only(&t.repo).unwrap();
+    assert_eq!(ro1.creator(&dup_local).unwrap().op_id, first_local_op);
+    let (uncached1, _) = OpIndex::open_read_only_uncached(&t.repo).unwrap();
+    assert!(!uncached1.index_data().unhydrated_git_syncs.is_empty());
+    assert_eq!(uncached1.creator(&dup_imp_rev).unwrap().op_id, first_imp_op);
+    let h1 = uncached1.get_or_hydrate();
+    assert_eq!(
+        h1.ops[h1.revision_creator[&dup_local]].op_id,
+        first_local_op
+    );
+    assert_eq!(
+        h1.ops[h1.revision_creator[&dup_imp_rev]].op_id,
+        first_imp_op
+    );
+
+    // C. Undone GIT_IMPORT followed by a second GIT_IMPORT creating the same revision.
+    let reimp_rev = t.put_rev(22, b"reimp");
+    let (undone_imp_op, _) = t.git_import(b"refs/heads/reimp", &reimp_rev);
+    t.undo(&undone_imp_op);
+    t.git_import(b"refs/heads/reimp", &reimp_rev);
+
+    t.rebuild_deferred_checkpoint();
+    let (ro2, _) = OpIndex::open_read_only(&t.repo).unwrap();
+    let creator = ro2.creator(&reimp_rev).unwrap();
+    assert_eq!(creator.op_id, undone_imp_op);
+    assert!(creator.undone);
+    let h2 = ro2.get_or_hydrate();
+    assert_eq!(h2.ops[h2.revision_creator[&reimp_rev]].op_id, undone_imp_op);
+}
+
+#[test]
+fn selective_git_sync_lookup_avoids_decoding_unrelated_records_and_preserves_corrupt_error() {
+    use crate::error::CliError;
+    use pqvcs_kernel::KernelError;
+
+    let mut t = TestLog::new("ckpt-v7-selective-sync");
+
+    let early_local = t.put_rev(30, b"early-local");
+    let early_local_op = t.snap_rev(&early_local);
+
+    let imp1_rev = t.put_rev(31, b"imp1");
+    let (imp1_op, imp1_sync) = t.git_import(b"refs/heads/b1", &imp1_rev);
+    let imp1_pos = t.idx.by_id(&imp1_op).unwrap().position;
+    t.git_export(b"refs/heads/b1");
+
+    let imp2_rev = t.put_rev(32, b"imp2");
+    let (imp2_op, _) = t.git_import(b"refs/heads/b2", &imp2_rev);
+    let imp2_pos = t.idx.by_id(&imp2_op).unwrap().position;
+    t.git_export(b"refs/heads/b2");
+
+    // Push early_local, imp1, and imp2 outside the 32-op recent window.
+    for i in 40u8..74u8 {
+        let rev = t.put_rev(i, &[b'p', i]);
+        t.snap_rev(&rev);
+    }
+
+    // Rebuild checkpoint via oplog replay so all 4 GitSyncRecords are unhydrated.
+    t.rebuild_deferred_checkpoint();
+    let (ro, _) = OpIndex::open_read_only(&t.repo).unwrap();
+    assert_eq!(ro.creator(&early_local).unwrap().op_id, early_local_op);
+    assert!(ro.hydrated.get().is_none());
+    assert!(ro
+        .partial_git_syncs
+        .lock()
+        .unwrap()
+        .decoded_positions
+        .is_empty());
+
+    // Newer GIT_IMPORT decodes ONLY imp2_pos (skips exp2, exp1, and imp1).
+    assert_eq!(ro.creator(&imp2_rev).unwrap().op_id, imp2_op);
+    assert!(ro.hydrated.get().is_none());
+    {
+        let decoded = &ro.partial_git_syncs.lock().unwrap().decoded_positions;
+        assert_eq!(decoded.len(), 1);
+        assert!(decoded.contains(&imp2_pos));
+    }
+    assert_eq!(ro.creator(&imp2_rev).unwrap().op_id, imp2_op);
+    assert_eq!(
+        ro.partial_git_syncs.lock().unwrap().decoded_positions.len(),
+        1
+    );
+
+    // Remove imp1's loose object: creator(&imp2_rev) still succeeds,
+    // creator(&imp1_rev) skips it safely, and ensure_git_syncs_hydrated() reports Corrupt.
+    let imp1_hex = hex::encode(imp1_sync.digest());
+    std::fs::remove_file(
+        t.repo
+            .dir()
+            .join("objects")
+            .join(imp1_sync.alg().name())
+            .join(&imp1_hex[..2])
+            .join(&imp1_hex[2..]),
+    )
+    .unwrap();
+
+    let (ro_corrupt, _) = OpIndex::open_read_only(&t.repo).unwrap();
+    assert_eq!(ro_corrupt.creator(&imp2_rev).unwrap().op_id, imp2_op);
+    assert!(ro_corrupt.creator(&imp1_rev).is_none());
+    assert!(matches!(
+        ro_corrupt.ensure_git_syncs_hydrated(),
+        Err(CliError::Kernel(KernelError::Corrupt { index })) if index == imp1_pos as u64
+    ));
+}
