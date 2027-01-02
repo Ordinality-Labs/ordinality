@@ -438,3 +438,160 @@ fn colocated_create_and_switch_with_track_and_dry_run() {
 
     ok_ord_in_process(&ord, &["verify"]);
 }
+
+#[test]
+fn colocated_branch_list_refreshes_stale_and_missing_config_cache() {
+    #[cfg(debug_assertions)]
+    use pqvcs_cli_git::git::config as git_config;
+
+    let (ord, _bare) = colocated_with_untracked_bare_origin("branch-list-config-cache-refresh");
+    ok_ord_in_process(&ord, &["branch", "track", "origin/main"]);
+
+    let config_cache_path = ord.work().join(".ord").join("git").join("config-cache");
+
+    // Prime `.ord/git/config-cache` and capture expected JSON output.
+    let warm_json = stdout(&ok_ord_in_process(&ord, &["branch", "list", "--json"]));
+    assert!(
+        warm_json.contains("\"upstream\":\"origin/main\"")
+            || warm_json.contains("\"name\":\"origin/main\""),
+        "expected upstream origin/main in branch list JSON: {warm_json}"
+    );
+    assert!(
+        config_cache_path.exists(),
+        "branch list --json should populate .ord/git/config-cache"
+    );
+    let cache_before = fs::read(&config_cache_path).unwrap();
+
+    // 1. Warm cache: zero uncached probes and cache unchanged.
+    #[cfg(debug_assertions)]
+    git_config::reset_read_uncached_count();
+    let warm_again = stdout(&ok_ord_in_process(&ord, &["branch", "list", "--json"]));
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        git_config::read_uncached_count(),
+        0,
+        "warm config-cache should perform 0 uncached Git config reads"
+    );
+    assert_eq!(warm_again, warm_json);
+    assert_eq!(fs::read(&config_cache_path).unwrap(), cache_before);
+
+    // 2. Stale cache: mutate `.git/config`; first call probes once and heals cache.
+    git_text(&ord, &["config", "user.name", "Stale Cache Test User"]);
+    #[cfg(debug_assertions)]
+    git_config::reset_read_uncached_count();
+    let stale_json = stdout(&ok_ord_in_process(&ord, &["branch", "list", "--json"]));
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        git_config::read_uncached_count(),
+        1,
+        "stale config-cache should probe Git config once"
+    );
+    let cache_after_stale = fs::read(&config_cache_path).unwrap();
+    assert_ne!(
+        cache_after_stale, cache_before,
+        "branch list --json should refresh stale .ord/git/config-cache"
+    );
+    assert_eq!(stale_json, warm_json);
+
+    // 3. Subsequent call after stale refresh hits warm cache with 0 uncached probes.
+    #[cfg(debug_assertions)]
+    git_config::reset_read_uncached_count();
+    let after_stale_json = stdout(&ok_ord_in_process(&ord, &["branch", "list", "--json"]));
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        git_config::read_uncached_count(),
+        0,
+        "refreshed config-cache should perform 0 uncached Git config reads"
+    );
+    assert_eq!(fs::read(&config_cache_path).unwrap(), cache_after_stale);
+    assert_eq!(after_stale_json, warm_json);
+
+    // 4. Missing cache: remove `.ord/git/config-cache`; first call probes once and recreates it.
+    fs::remove_file(&config_cache_path).unwrap();
+    assert!(!config_cache_path.exists());
+    #[cfg(debug_assertions)]
+    git_config::reset_read_uncached_count();
+    let missing_json = stdout(&ok_ord_in_process(&ord, &["branch", "list", "--json"]));
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        git_config::read_uncached_count(),
+        1,
+        "missing config-cache should probe Git config once"
+    );
+    assert!(
+        config_cache_path.exists(),
+        "branch list --json should recreate missing .ord/git/config-cache"
+    );
+    assert_eq!(missing_json, warm_json);
+
+    // 5. Subsequent call after recreating cache hits warm cache with 0 uncached probes.
+    #[cfg(debug_assertions)]
+    git_config::reset_read_uncached_count();
+    let after_missing_json = stdout(&ok_ord_in_process(&ord, &["branch", "list", "--json"]));
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        git_config::read_uncached_count(),
+        0,
+        "recreated config-cache should perform 0 uncached Git config reads"
+    );
+    assert_eq!(after_missing_json, warm_json);
+}
+
+#[test]
+fn colocated_branch_list_succeeds_when_ord_git_is_read_only() {
+    let (ord, _bare) = colocated_with_untracked_bare_origin("branch-list-readonly-ord-git");
+    ok_ord_in_process(&ord, &["branch", "track", "origin/main"]);
+
+    let expected_json = stdout(&ok_ord_in_process(&ord, &["branch", "list", "--json"]));
+    assert!(
+        expected_json.contains("origin/main"),
+        "expected upstream origin/main in branch list JSON: {expected_json}"
+    );
+
+    let ord_git_dir = ord.work().join(".ord").join("git");
+    let config_cache_path = ord_git_dir.join("config-cache");
+    if config_cache_path.exists() {
+        fs::remove_file(&config_cache_path).unwrap();
+    }
+
+    #[cfg(unix)]
+    struct RestoreDirMode {
+        dir: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Drop for RestoreDirMode {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[cfg(unix)]
+    let _restore_guard = {
+        use std::os::unix::fs::PermissionsExt;
+        let guard = RestoreDirMode {
+            dir: ord_git_dir.clone(),
+        };
+        fs::set_permissions(&ord_git_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        guard
+    };
+
+    // Best-effort cache refresh must ignore write failures and still succeed.
+    let readonly_json = stdout(&ok_ord_in_process(&ord, &["branch", "list", "--json"]));
+    assert_eq!(readonly_json, expected_json);
+
+    #[cfg(unix)]
+    {
+        // When directory permissions are enforced (non-root), the cache file could not be written.
+        let probe = ord_git_dir.join(".write-probe");
+        let write_enforced = fs::write(&probe, b"").is_err();
+        let _ = fs::remove_file(&probe);
+        if write_enforced {
+            assert!(
+                !config_cache_path.exists(),
+                "config-cache should not exist when .ord/git is read-only"
+            );
+        }
+    }
+}
