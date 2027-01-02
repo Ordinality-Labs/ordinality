@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::helpers::{
-    classify_metadata, classify_metadata_at, dir_usage_no_follow, load_view,
-    remove_dir_tree_no_follow, remove_non_dir_no_follow, FsEntryKind,
+    classify_metadata, classify_metadata_at, load_view, remove_dir_tree_no_follow,
+    remove_non_dir_no_follow, FsEntryKind,
 };
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::tree_path;
@@ -191,9 +191,15 @@ pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
         include_ignored,
         include_too_large,
         candidates: Vec::new(),
-        nested_repo_cache: HashMap::new(),
+        ignored_dir_cache: HashMap::new(),
         #[cfg(test)]
-        nested_repo_read_counts: HashMap::new(),
+        ignored_dir_read_counts: HashMap::new(),
+        #[cfg(test)]
+        symlink_metadata_paths: Vec::new(),
+        #[cfg(test)]
+        inspect_file_metadata_calls: 0,
+        #[cfg(test)]
+        force_file_type_error: false,
     };
     walker.walk_dir(repo.root(), b"", false)?;
     walker
@@ -213,6 +219,21 @@ pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
     emit_clean_output(ctx, dry_run, &walker.candidates)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IgnoredDirInspection {
+    /// No nested repository markers or unreadable directories were found.
+    /// `bytes` is the summed regular-file size in dry-run mode, or `0` in `--force` mode.
+    Clean { bytes: u64 },
+    /// A nested repository marker or unreadable directory was encountered; fail closed.
+    Blocked,
+}
+
+struct WalkEntry {
+    name: Vec<u8>,
+    path: PathBuf,
+    file_type: Option<fs::FileType>,
+}
+
 struct CleanWalker {
     rules: IgnoreRules,
     protected: ProtectedPaths,
@@ -223,9 +244,15 @@ struct CleanWalker {
     include_ignored: bool,
     include_too_large: bool,
     candidates: Vec<CleanCandidate>,
-    nested_repo_cache: HashMap<PathBuf, bool>,
+    ignored_dir_cache: HashMap<PathBuf, IgnoredDirInspection>,
     #[cfg(test)]
-    nested_repo_read_counts: HashMap<PathBuf, usize>,
+    ignored_dir_read_counts: HashMap<PathBuf, usize>,
+    #[cfg(test)]
+    symlink_metadata_paths: Vec<PathBuf>,
+    #[cfg(test)]
+    inspect_file_metadata_calls: usize,
+    #[cfg(test)]
+    force_file_type_error: bool,
 }
 
 impl CleanWalker {
@@ -236,7 +263,7 @@ impl CleanWalker {
             Err(e) => return Err(CliError::io(abs, e)),
         };
 
-        let mut dir_entries: Vec<(Vec<u8>, PathBuf)> = Vec::new();
+        let mut dir_entries: Vec<WalkEntry> = Vec::new();
         let mut has_gitignore = false;
         let mut is_nested_repo = false;
         for entry_res in entries {
@@ -252,7 +279,19 @@ impl CleanWalker {
             if name.eq_ignore_ascii_case(b".gitignore") {
                 has_gitignore = true;
             }
-            dir_entries.push((name.to_vec(), entry.path()));
+            #[cfg(test)]
+            let file_type = if self.force_file_type_error {
+                None
+            } else {
+                entry.file_type().ok()
+            };
+            #[cfg(not(test))]
+            let file_type = entry.file_type().ok();
+            dir_entries.push(WalkEntry {
+                name: name.to_vec(),
+                path: entry.path(),
+                file_type,
+            });
         }
         if is_nested_repo {
             return Ok(());
@@ -278,10 +317,15 @@ impl CleanWalker {
             }
         }
 
-        dir_entries.sort_by(|a, b| a.0.cmp(&b.0));
+        dir_entries.sort_by(|a, b| a.name.cmp(&b.name));
 
         let mut result = Ok(());
-        for (name, child_abs) in dir_entries {
+        for entry in dir_entries {
+            let WalkEntry {
+                name,
+                path: child_abs,
+                file_type,
+            } = entry;
             if is_any_repository_alias(&name) || (rel.is_empty() && name.starts_with(b".ord-init-"))
             {
                 continue;
@@ -292,6 +336,15 @@ impl CleanWalker {
                 continue;
             }
 
+            let is_known_non_dir = file_type.is_some_and(|ft| ft.is_symlink() || !ft.is_dir());
+            if is_known_non_dir
+                && (filter_state != FilterState::InScope || self.protected.contains(&child_rel))
+            {
+                continue;
+            }
+
+            #[cfg(test)]
+            self.symlink_metadata_paths.push(child_abs.clone());
             let meta = match fs::symlink_metadata(&child_abs) {
                 Ok(m) => m,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
@@ -311,19 +364,9 @@ impl CleanWalker {
                         && self.include_ignored
                         && filter_state == FilterState::InScope
                         && !self.protected.any_under(&child_rel)
-                        && !self.contains_nested_repo(&child_abs)
+                        && let IgnoredDirInspection::Clean { bytes } =
+                            self.inspect_ignored_dir(&child_abs)
                     {
-                        let bytes = if self.dry_run {
-                            match dir_usage_no_follow(&child_abs) {
-                                Ok((bytes, _)) => bytes,
-                                Err(e) => {
-                                    result = Err(e);
-                                    break;
-                                }
-                            }
-                        } else {
-                            0
-                        };
                         self.candidates.push(CleanCandidate {
                             rel_path: child_rel,
                             disk_path: child_abs,
@@ -399,50 +442,99 @@ impl CleanWalker {
             FilterState::Outside
         }
     }
-    fn contains_nested_repo(&mut self, dir: &Path) -> bool {
-        if let Some(&cached) = self.nested_repo_cache.get(dir) {
+
+    fn inspect_ignored_dir(&mut self, dir: &Path) -> IgnoredDirInspection {
+        if let Some(&cached) = self.ignored_dir_cache.get(dir) {
             return cached;
         }
         #[cfg(test)]
         {
             *self
-                .nested_repo_read_counts
+                .ignored_dir_read_counts
                 .entry(dir.to_path_buf())
                 .or_insert(0) += 1;
         }
-        let Ok(rd) = fs::read_dir(dir) else {
-            self.nested_repo_cache.insert(dir.to_path_buf(), true);
-            return true; // fail closed if unreadable
-        };
-        let mut found = false;
-        for entry in rd.flatten() {
-            if is_any_repository_alias(entry.file_name().as_encoded_bytes()) {
-                found = true;
-                break;
+        let result = self.scan_ignored_dir(dir);
+        self.ignored_dir_cache.insert(dir.to_path_buf(), result);
+        result
+    }
+
+    fn scan_ignored_dir(&mut self, dir: &Path) -> IgnoredDirInspection {
+        let rd = match fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return IgnoredDirInspection::Clean { bytes: 0 };
             }
-            let is_real_dir = match entry.file_type() {
-                Ok(ft) if ft.is_symlink() || !ft.is_dir() => false,
-                Ok(_) => {
-                    #[cfg(windows)]
-                    {
-                        fs::symlink_metadata(entry.path())
-                            .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir)
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        true
-                    }
-                }
-                Err(_) => fs::symlink_metadata(entry.path())
-                    .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir),
+            Err(_) => return IgnoredDirInspection::Blocked,
+        };
+        let mut total_bytes: u64 = 0;
+        for entry_res in rd {
+            let entry = match entry_res {
+                Ok(entry) => entry,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => return IgnoredDirInspection::Blocked,
             };
-            if is_real_dir && self.contains_nested_repo(&entry.path()) {
-                found = true;
-                break;
+            if is_any_repository_alias(entry.file_name().as_encoded_bytes()) {
+                return IgnoredDirInspection::Blocked;
+            }
+            let (kind, len) = match self.inspect_entry_kind_and_size(&entry) {
+                Ok(Some(v)) => v,
+                Ok(None) => continue,
+                Err(()) => return IgnoredDirInspection::Blocked,
+            };
+            match kind {
+                FsEntryKind::RealDir => match self.inspect_ignored_dir(&entry.path()) {
+                    IgnoredDirInspection::Clean { bytes } if self.dry_run => {
+                        total_bytes = total_bytes.saturating_add(bytes);
+                    }
+                    IgnoredDirInspection::Clean { .. } => {}
+                    IgnoredDirInspection::Blocked => return IgnoredDirInspection::Blocked,
+                },
+                FsEntryKind::RealFile if self.dry_run => {
+                    total_bytes = total_bytes.saturating_add(len);
+                }
+                _ => {}
             }
         }
-        self.nested_repo_cache.insert(dir.to_path_buf(), found);
-        found
+        IgnoredDirInspection::Clean { bytes: total_bytes }
+    }
+
+    fn inspect_entry_kind_and_size(
+        &mut self,
+        entry: &fs::DirEntry,
+    ) -> Result<Option<(FsEntryKind, u64)>, ()> {
+        match entry.file_type() {
+            Ok(ft) if ft.is_symlink() => return Ok(Some((FsEntryKind::Symlink, 0))),
+            Ok(ft) if ft.is_dir() => {
+                #[cfg(not(windows))]
+                return Ok(Some((FsEntryKind::RealDir, 0)));
+            }
+            Ok(ft) if ft.is_file() => {
+                if !self.dry_run {
+                    return Ok(Some((FsEntryKind::RealFile, 0)));
+                }
+                #[cfg(test)]
+                {
+                    self.inspect_file_metadata_calls += 1;
+                }
+            }
+            Ok(_) => return Ok(Some((FsEntryKind::Other, 0))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => {}
+        }
+        match entry.metadata() {
+            Ok(meta) => {
+                let kind = classify_metadata(&meta);
+                let len = if self.dry_run && kind == FsEntryKind::RealFile {
+                    meta.len()
+                } else {
+                    0
+                };
+                Ok(Some((kind, len)))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(()),
+        }
     }
 }
 
