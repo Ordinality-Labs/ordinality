@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
-use crate::PartitionStrategy;
+use crate::{EnvEntry, PartitionStrategy};
 
 fn listed(id: &str) -> OwnedListedTest {
     OwnedListedTest {
@@ -243,7 +243,7 @@ fn weighted_cli_parsing_and_fallback_execution_work_end_to_end() {
     let tmp = crate::TempDirGuard::create("pqvcs-weighted-fallback-test").unwrap();
     let list_payload = r#"{"test-count":2,"rust-suites":{"pqvcs-kernel/pqvcs_kernel":{"package-name":"pqvcs-kernel","binary-name":"pqvcs_kernel","testcases":{"a::one":{"ignored":false,"filter-match":{"status":"matches"}},"a::two":{"ignored":false,"filter-match":{"status":"matches"}}}}}}"#;
     let mut saw_hash_fallback = false;
-    let mut runner = |args: Vec<OsString>, libtest_json: bool, _extra_env: &[(&str, &str)]| {
+    let mut runner = |args: Vec<OsString>, libtest_json: bool, _extra_env: &[EnvEntry<'_>]| {
         let cmd: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -301,7 +301,7 @@ fn weighted_cli_parsing_and_fallback_execution_work_end_to_end() {
     let mut saw_config_override = false;
     let mut runner_weighted = |args: Vec<OsString>,
                                libtest_json: bool,
-                               _extra_env: &[(&str, &str)]| {
+                               _extra_env: &[EnvEntry<'_>]| {
         let cmd: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())

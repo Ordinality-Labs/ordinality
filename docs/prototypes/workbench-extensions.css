@@ -416,4 +416,65 @@
     height: 6.5rem;
   }
 }
+
+/* ── Header Command Palette Shortcut Hint & Input Shell ────────────────── */
+
+.command-palette-input-shell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 180px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.command-palette-input-shell .command-input {
+  width: 100%;
+  min-width: 0;
+  padding-right: var(--space-10);
+}
+
+.command-palette-input-shell .command-input:focus {
+  border-color: var(--cobalt);
+}
+
+.command-palette-shortcut {
+  position: absolute;
+  right: var(--space-1-5);
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-0-5) var(--space-1-5);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1;
+  user-select: none;
+  pointer-events: none;
+}
+
+@media (min-width: 961px) {
+  .unified-header .command-palette-input-shell {
+    flex: 1 1 200px;
+    min-width: 196px;
+  }
+
+  .unified-header .command-palette-input-shell .command-input {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+@media (max-width: 960px) {
+  .mobile-nav-drawer .command-palette-input-shell {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+}
 }

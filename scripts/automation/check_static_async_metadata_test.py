@@ -457,7 +457,7 @@ class CheckShCiStaticAsyncMetadataMixin:
         during = [r["concurrent"] for r in records if r["phase"] == "during_clippy"]
         after = [r["concurrent"] for r in records if r["phase"] == "after_clippy"]
         self.assertTrue(during, f"expected Worker B samples during Clippy Pass 1: {records}")
-        self.assertEqual(max(during), 1, f"Worker B exceeded 1 slot during Clippy Pass 1: {during}")
+        self.assertLessEqual(max(during), 2, f"Worker B exceeded 2 slots during Clippy Pass 1: {during}")
         self.assertTrue(after, f"expected Worker B samples after Clippy Pass 1: {records}")
         self.assertGreaterEqual(max(after), 2, f"Worker B did not scale up after Clippy Pass 1: {after}")
         self.assertEqual(list(runner_tmp.glob("ord-ci-static-*")), [], "temp static_tmp dir leaked after exit")

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 try:
+    from scripts.audit_root import parse_root_and_changed_files_argv, resolve_audit_root
     from scripts.cli_docs_drift import check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope, resolve_and_check_ord_tui_cli_flags
     from scripts.cli_docs_guide_checks import check_release_archive_prefixes_in_readme, check_sidecar_readme_links
     from scripts.cli_docs_parity import (
@@ -32,6 +33,7 @@ try:
         load_clap_cli_schema, load_clap_cli_schema_details,
     )
 except ModuleNotFoundError:
+    from audit_root import parse_root_and_changed_files_argv, resolve_audit_root  # type: ignore[import-not-found,no-redef]
     from cli_docs_drift import check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope, resolve_and_check_ord_tui_cli_flags  # type: ignore[import-not-found,no-redef]
     from cli_docs_guide_checks import check_release_archive_prefixes_in_readme, check_sidecar_readme_links  # type: ignore[import-not-found,no-redef]
     from cli_docs_parity import (  # type: ignore[import-not-found,no-redef]
@@ -48,19 +50,12 @@ CLI_MAIN = ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs"
 CLI_COMMANDS_DIR = ROOT / "crates" / "pqvcs-cli" / "src" / "commands"
 PQVCS_SIGN_SRC_DIR = ROOT / "crates" / "pqvcs-sign-cli-schema" / "src"
 ONRAMP_README = ROOT / "docs" / "onramp" / "README.md"
-EXTRA_CLI_DOCS: tuple[Path, ...] = tuple(
-    ROOT / p for p in (
-        "AGENTS.md", "deploy/appliance/README.md", "deploy/helm/ordinality-appliance/README.md",
-        "editors/vscode/README.md", "editors/neovim/README.md"))
+_EXTRA_CLI_DOC_RELS = ("AGENTS.md", "deploy/appliance/README.md", "deploy/helm/ordinality-appliance/README.md", "editors/vscode/README.md", "editors/neovim/README.md")
+EXTRA_CLI_DOCS: tuple[Path, ...] = tuple(ROOT / p for p in _EXTRA_CLI_DOC_RELS)
 README = ROOT / "README.md"
 CLI_COMMANDS_REF = ROOT / "docs" / "reference" / "cli-commands.md"
-USER_GUIDES: tuple[Path, ...] = (
-    ROOT / "docs" / "m2" / "README.md",
-    ROOT / "docs" / "m3" / "README.md",
-    ROOT / "docs" / "guides" / "agent-workflows.md",
-    ROOT / "docs" / "guides" / "integration-and-conflicts.md",
-    ROOT / "docs" / "guides" / "proofs-and-hosted.md",
-)
+_USER_GUIDE_RELS = ("docs/m2/README.md", "docs/m3/README.md", "docs/guides/agent-workflows.md", "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md")
+USER_GUIDES: tuple[Path, ...] = tuple(ROOT / p for p in _USER_GUIDE_RELS)
 
 # Matches Markdown headings like:
 #   ### `ord status`
@@ -641,9 +636,10 @@ def check_coverage_details(
     onramp_readme: Path | None = None,
     extra_cli_docs: tuple[Path, ...] | None = None,
     include_onramp_and_actions: bool | None = None,
-    command_reference: Path | None = None, docs_readme: Path | None = None, docs_index: Path | None = None, changed_files: Sequence[str] | None = None, ord_tui_cli: Path | None = None, ord_tui_readme: Path | None = None,
+    command_reference: Path | None = None, docs_readme: Path | None = None, docs_index: Path | None = None, changed_files: Sequence[str] | None = None, ord_tui_cli: Path | None = None, ord_tui_readme: Path | None = None, full_repo: bool | None = None,
 ) -> CoverageResult:
     """Return (cli_commands, documented_map, visible_surface, hidden_commands, errors)."""
+    is_full_repo = (root.resolve() == ROOT.resolve()) if full_repo is None else full_repo
     scope = plan_cli_docs_scope(changed_files)
     errors: list[str] = []
     if (scope.load_ord_full or scope.load_ord_top_level) and not main_rs.is_file():
@@ -680,7 +676,8 @@ def check_coverage_details(
         errors.extend(check_guide_subcommands_and_flags(present_guides, root, ord_global_flags, ord_commands, visible_surface))
 
     if scope.check_extra_docs is None or scope.check_extra_docs:
-        resolved_extra_docs = extra_cli_docs if extra_cli_docs is not None else (EXTRA_CLI_DOCS if root.resolve() == ROOT.resolve() else ())
+        default_extra = tuple(root / p for p in _EXTRA_CLI_DOC_RELS) if is_full_repo else ()
+        resolved_extra_docs = extra_cli_docs if extra_cli_docs is not None else default_extra
         if scope.check_extra_docs is not None:
             want_extra = set(scope.check_extra_docs)
             resolved_extra_docs = tuple(p for p in resolved_extra_docs if p.resolve().relative_to(root.resolve()).as_posix() in want_extra)
@@ -688,8 +685,8 @@ def check_coverage_details(
 
     parsed_sign_surface: tuple[list[str], list[str], dict[str, tuple[list[str], list[str]]]] | None = None
     if scope.check_pqvcs_sign:
-        resolved_sign_src = pqvcs_sign_src if pqvcs_sign_src is not None else (PQVCS_SIGN_SRC_DIR if root.resolve() == ROOT.resolve() else None)
-        resolved_onramp = onramp_readme if onramp_readme is not None else (ONRAMP_README if root.resolve() == ROOT.resolve() else None)
+        resolved_sign_src = pqvcs_sign_src if pqvcs_sign_src is not None else ((root / "crates" / "pqvcs-sign-cli-schema" / "src") if is_full_repo else None)
+        resolved_onramp = onramp_readme if onramp_readme is not None else ((root / "docs" / "onramp" / "README.md") if is_full_repo else None)
         if resolved_sign_src is not None and resolved_onramp is not None:
             if resolved_sign_src.is_file():
                 sign_entry: Sequence[Path] = (resolved_sign_src,)
@@ -710,9 +707,7 @@ def check_coverage_details(
 
     if command_reference is not None:
         resolved_cmd_ref = command_reference
-    elif root.resolve() == ROOT.resolve():
-        resolved_cmd_ref = CLI_COMMANDS_REF
-    elif (root / "docs" / "reference" / "cli-commands.md").is_file():
+    elif is_full_repo or (root / "docs" / "reference" / "cli-commands.md").is_file():
         resolved_cmd_ref = root / "docs" / "reference" / "cli-commands.md"
     else:
         resolved_cmd_ref = readme
@@ -786,14 +781,14 @@ def check_coverage_details(
         r_docs_readme = docs_readme if docs_readme is not None else (root / "docs" / "README.md")
         r_docs_index = docs_index if docs_index is not None else (root / "docs" / "index.md")
         for override, resolved, label in ((docs_readme, r_docs_readme, "docs/README.md"), (docs_index, r_docs_index, "docs/index.md")):
-            if override is not None or root.resolve() == ROOT.resolve() or resolved.is_file():
+            if override is not None or is_full_repo or resolved.is_file():
                 errors.extend(check_docs_readme_command_count(resolved, len(visible_surface), doc_label=label))
         errors.extend(check_sidecar_readme_links(root, docs_readme=r_docs_readme, docs_index=r_docs_index))
 
     if scope.check_ord_tui:
-        errors.extend(resolve_and_check_ord_tui_cli_flags(root, ROOT, ord_tui_cli, ord_tui_readme))
+        errors.extend(resolve_and_check_ord_tui_cli_flags(root, root if is_full_repo else ROOT, ord_tui_cli, ord_tui_readme))
 
-    run_onramp_checks = root.resolve() == ROOT.resolve() if include_onramp_and_actions is None else include_onramp_and_actions
+    run_onramp_checks = is_full_repo if include_onramp_and_actions is None else include_onramp_and_actions
     if run_onramp_checks:
         if scope.check_pqvcs_sign or scope.check_actions:
             errors.extend(check_onramp_and_actions_parity(root=root, sign_surface=parsed_sign_surface, check_sign=scope.check_pqvcs_sign, check_actions=scope.check_actions))
@@ -825,35 +820,22 @@ def check_coverage(
 
 
 def _parse_changed_files_argv(argv: Sequence[str]) -> list[str] | None:
-    changed: list[str] | None = None
-    i = 0
-    while i < len(argv):
-        arg = argv[i]
-        if arg == "--changed-files":
-            changed = [] if changed is None else changed
-            i += 1
-            while i < len(argv) and not argv[i].startswith("--"):
-                changed.append(argv[i])
-                i += 1
-        elif arg.startswith("--changed-files="):
-            changed = [] if changed is None else changed
-            val = arg.split("=", 1)[1]
-            if val:
-                changed.extend(p for p in val.split(",") if p)
-            i += 1
-        else:
-            raise ValueError(f"unknown argument: {arg}")
-    return changed
+    return parse_root_and_changed_files_argv(argv)[1]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     try:
-        changed_files = _parse_changed_files_argv(raw_argv)
+        raw_root, changed_files = parse_root_and_changed_files_argv(raw_argv)
+        repo_root = resolve_audit_root(raw_root, ROOT) if raw_root is not None else ROOT
     except ValueError as exc:
         print(f"CLI documentation coverage check FAILED: {exc}", file=sys.stderr)
         return 2
-    result = check_coverage_details(changed_files=changed_files)
+    result = check_coverage_details(
+        main_rs=repo_root / "crates" / "pqvcs-cli" / "src" / "cli.rs", guides=tuple(repo_root / p for p in _USER_GUIDE_RELS),
+        readme=repo_root / "README.md", root=repo_root, commands_dir=discover_cli_command_dirs(repo_root),
+        changed_files=changed_files, full_repo=True,
+    )
     if result.errors:
         print("CLI documentation coverage check FAILED:", file=sys.stderr)
         for err in result.errors:

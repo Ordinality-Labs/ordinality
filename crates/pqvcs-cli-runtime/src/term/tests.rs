@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use super::*;
 use crate::env::EnvGuard;
 
@@ -254,20 +256,20 @@ fn pager_command_resolution_and_missing_binary_fallback() {
     #[cfg(not(windows))]
     assert_eq!(
         resolve_pager_command(None),
-        Some(("less".to_owned(), vec!["-FRX".to_owned()]))
+        Some((PathBuf::from("less"), vec!["-FRX".to_owned()]))
     );
 
     env.set("PAGER", "more -s");
     assert_eq!(
         resolve_pager_command(None),
-        Some(("more".to_owned(), vec!["-s".to_owned()]))
+        Some((PathBuf::from("more"), vec!["-s".to_owned()]))
     );
 
     env.set("ORD_PAGER", "less '-R' \"--quit-if-one-screen\"");
     assert_eq!(
         resolve_pager_command(None),
         Some((
-            "less".to_owned(),
+            PathBuf::from("less"),
             vec!["-R".to_owned(), "--quit-if-one-screen".to_owned()]
         ))
     );
@@ -483,26 +485,21 @@ fn windows_default_pager_prefers_path_then_git_usr_bin_then_git_bin_then_none() 
     std::fs::write(&bin_less, b"").unwrap();
     assert_eq!(
         resolve_windows_default_pager(None, Some(&git_exe)),
-        Some((
-            bin_less.to_string_lossy().into_owned(),
-            vec!["-FRX".to_owned()]
-        ))
+        Some((bin_less.clone(), vec!["-FRX".to_owned()]))
     );
 
     // Both usr\bin\less.exe and bin\less.exe exist => prefers usr\bin\less.exe.
     std::fs::write(&usr_bin_less, b"").unwrap();
     assert_eq!(
         resolve_windows_default_pager(None, Some(&git_exe)),
-        Some((
-            usr_bin_less.to_string_lossy().into_owned(),
-            vec!["-FRX".to_owned()]
-        ))
+        Some((usr_bin_less.clone(), vec!["-FRX".to_owned()]))
     );
 
-    // less on PATH takes precedence over Git-relative less.exe.
+    // less on PATH takes precedence over Git-relative less.exe and preserves its resolved path.
+    let path_less = dir.0.join("path-less.exe");
     assert_eq!(
-        resolve_windows_default_pager(Some(dir.0.join("path-less.exe")), Some(&git_exe)),
-        Some(("less".to_owned(), vec!["-FRX".to_owned()]))
+        resolve_windows_default_pager(Some(path_less.clone()), Some(&git_exe)),
+        Some((path_less, vec!["-FRX".to_owned()]))
     );
 }
 
@@ -590,7 +587,7 @@ fn try_run_pager_executes_ps1_script_and_falls_back_when_powershell_missing() {
     .unwrap();
 
     // With PowerShell available on PATH, the `.ps1` pager runs and captures stdin.
-    assert!(try_run_pager(&ps1.to_string_lossy(), &[], "hello-ps1\n").unwrap());
+    assert!(try_run_pager(&ps1, &[], "hello-ps1\n").unwrap());
     assert!(std::fs::read_to_string(&out_file)
         .unwrap()
         .contains("hello-ps1"));
@@ -599,7 +596,7 @@ fn try_run_pager_executes_ps1_script_and_falls_back_when_powershell_missing() {
     // falls back cleanly to `Ok(false)` for unpaged stdout.
     let mut env = EnvGuard::new();
     env.set("PATH", &empty_bin);
-    assert!(!try_run_pager(&ps1.to_string_lossy(), &[], "fallback\n").unwrap());
+    assert!(!try_run_pager(&ps1, &[], "fallback\n").unwrap());
 }
 
 #[cfg(windows)]

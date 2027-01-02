@@ -66,13 +66,25 @@ OP_TIMELINE_CONTRAST_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--control-border", "--surface", _WCAG_NON_TEXT), ("--control-border", "--bg", _WCAG_NON_TEXT),
     ("--actor-agent-border", "--bg", _WCAG_NON_TEXT), ("--undone-border", "--bg", _WCAG_NON_TEXT),
     ("--rail-spine", "--bg", _WCAG_NON_TEXT), ("--rail-link", "--bg", _WCAG_NON_TEXT),
+    ("--text", "--compare-bg", _WCAG_TEXT), ("--compare-accent", "--compare-bg", _WCAG_TEXT),
+    ("--compare-accent", "--surface", _WCAG_NON_TEXT), ("--compare-accent", "--bg", _WCAG_NON_TEXT),
 )
 _OP_TIMELINE_FOCUS_MARKERS = (
     ".op-row:focus-visible", ".filter-pill:focus-visible", ".controls button:focus-visible",
     ".copy-btn:focus-visible", ".cli-copy-btn:focus-visible", ".link-btn:focus-visible",
-    ".run-chip:focus-visible", "#detail-heading:focus-visible",
+    ".run-chip:focus-visible", ".splitter:focus-visible", ".rail-node:focus-visible",
+    ".rail-link:focus-visible", ".range-swap-btn:focus-visible", ".range-clear-btn:focus-visible",
+    ".compare-pick-btn:focus-visible", "#detail-heading:focus-visible",
 )
 _OP_TIMELINE_CLI_MARKERS = ("'ord op show '", "'ord op diff --from '", "'ord op restore '", "'ord undo --run '")
+_OP_TIMELINE_HTML_CONTROLS = (
+    'id=\\"actor-filter\\"', 'id=\\"export-svg\\"', 'id=\\"copy-link\\"',
+    'id=\\"sidebar-splitter\\"', 'role=\\"separator\\"', 'aria-valuemin=\\"320\\"', 'aria-valuemax=\\"640\\"',
+)
+_OP_TIMELINE_JS_INTERACTIVE_MARKERS = (
+    "rail-node", "rail-link", "setAttribute('role', 'button')", "setAttribute('tabindex', '0')",
+    "range-banner", "compare-pick-btn", "range-swap-btn", "range-clear-btn",
+)
 
 
 def audit_html_op_timeline_viewer(
@@ -164,9 +176,16 @@ def audit_html_op_timeline_viewer(
             focus_errors.append(f"op_export_html/styles.rs: missing :focus-visible rule '{marker}'")
     if "--target-size-min: 24px" not in css_text:
         token_errors.append("op_export_html/styles.rs: missing '--target-size-min: 24px'")
+    if "@media (min-width: 1240px)" not in css_text or "flex-wrap: nowrap" not in css_text:
+        token_errors.append("op_export_html/styles.rs: missing @media (min-width: 1240px) single-row topbar rule")
+    if "--sidebar-width" not in css_text or ".splitter" not in css_text or ".range-banner" not in css_text:
+        token_errors.append("op_export_html/styles.rs: missing splitter or range-banner styles")
     for marker in _OP_TIMELINE_CLI_MARKERS:
         if marker not in all_js_text:
             token_errors.append(f"op_export_html: missing CLI recovery command {marker}")
+    for marker in _OP_TIMELINE_JS_INTERACTIVE_MARKERS:
+        if marker not in all_js_text:
+            a11y_errors.append(f"op_export_html/script.rs: missing interactive rail/range marker '{marker}'")
 
     light_tokens = _parse_tokens(css_text, _LIGHT_ROOT_RE)
     dark_tokens = {**light_tokens, **_parse_tokens(css_text, _DARK_ROOT_RE)}
@@ -180,6 +199,9 @@ def audit_html_op_timeline_viewer(
         aria_errors.append('op_export_html.rs: #op-rail-svg must use role="group"')
     if _SVG_ROLE_IMG_RE.search(html_text):
         aria_errors.append('op_export_html.rs: #op-rail-svg must not use role="img"')
+    for marker in _OP_TIMELINE_HTML_CONTROLS:
+        if marker not in html_text:
+            a11y_errors.append(f"op_export_html.rs: missing required control/splitter markup '{marker}'")
     if '<h2 id=\\"detail-heading\\" tabindex=\\"-1\\">Operation Details</h2>' not in html_text:
         a11y_errors.append('op_export_html.rs: missing <h2 id="detail-heading" tabindex="-1">Operation Details</h2>')
     if 'id=\\"op-status\\" class=\\"sr-only\\" role=\\"status\\" aria-live=\\"polite\\" aria-atomic=\\"true\\"' not in html_text:

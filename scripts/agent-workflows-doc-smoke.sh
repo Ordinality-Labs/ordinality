@@ -4,6 +4,9 @@
 # linked workspace runs).
 set -euo pipefail
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+README_PATH="$REPO_ROOT/README.md"
+
 ORD_BIN="${ORD:-target/debug/ord}"
 
 while [[ $# -gt 0 ]]; do
@@ -93,17 +96,69 @@ if [[ "$bad_flag_out" != *"--remote-actions"* ]]; then
     exit 1
 fi
 
-echo "==> 2. Accepted path-scoped agent edit (src/** minus src/secrets/**)"
-"$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" --allow-env ORD -m "add helper" -- \
-    sh -c 'mkdir -p src && printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" > src/lib.rs && "$ORD" save -m "add helper"'
+echo "==> 1c. Verify README.md Quick terminal walkthrough parity"
+if [[ ! -f "$README_PATH" ]]; then
+    echo "error: README.md not found at expected repo root: $README_PATH" >&2
+    exit 1
+fi
+
+readme_agent_cmds=()
+while IFS= read -r cmd_line; do
+    readme_agent_cmds+=("$cmd_line")
+done < <(
+    awk '
+        /^## Quick terminal walkthrough[[:space:]]*$/ { in_section = 1; next }
+        in_section && /^```console[[:space:]]*$/ { in_console = 1; next }
+        in_console && /^```[[:space:]]*$/ { exit }
+        in_console && /^\$ ("\$\{?ORD\}?"|ord)[[:space:]]+agent([[:space:]]|$)/ && $0 !~ /^\$ ("\$\{?ORD\}?"|ord)[[:space:]]+agent[[:space:]]+(list|show|policy|diff|review|help)([[:space:]]|$)/ {
+            sub(/^\$[[:space:]]+/, "")
+            print
+        }
+    ' "$README_PATH"
+)
+
+if [[ "${#readme_agent_cmds[@]}" -lt 2 ]]; then
+    echo "error: expected at least 2 ord agent commands in README.md Quick terminal walkthrough, found ${#readme_agent_cmds[@]}" >&2
+    exit 1
+fi
+
+for cmd in "${readme_agent_cmds[@]}"; do
+    if [[ "$cmd" != *" -- "* ]]; then
+        echo "error: README.md walkthrough agent command missing ' -- ' separator: $cmd" >&2
+        exit 1
+    fi
+    cmd_opts="${cmd%% -- *}"
+    cmd_child="${cmd#* -- }"
+    if [[ "$cmd_child" == *'$ORD'* || "$cmd_child" == *'${ORD}'* ]]; then
+        if ! printf '%s\n' "$cmd_opts" | grep -Eq '(^|[[:space:]])--allow-env([[:space:]]+|=)ORD([[:space:]]|$)'; then
+            echo "error: README.md walkthrough agent command references \$ORD inside sandboxed child without --allow-env ORD: $cmd" >&2
+            exit 1
+        fi
+    fi
+done
+
+readme_accepted_cmd="${readme_agent_cmds[0]}"
+readme_refused_cmd="${readme_agent_cmds[1]}"
+readme_refused_cmd="${readme_refused_cmd%; echo \"exit=\$?\"}"
+
+if [[ "$readme_accepted_cmd" != *"src/lib.rs"* ]]; then
+    echo "error: expected first README.md walkthrough agent command to target src/lib.rs: $readme_accepted_cmd" >&2
+    exit 1
+fi
+if [[ "$readme_refused_cmd" != *"src/secrets/key.txt"* ]]; then
+    echo "error: expected second README.md walkthrough agent command to target src/secrets/key.txt: $readme_refused_cmd" >&2
+    exit 1
+fi
+
+echo "==> 2. Accepted path-scoped agent edit (src/** minus src/secrets/**, from README.md)"
+bash -euo pipefail -c "$readme_accepted_cmd"
 
 git_head_before="$(git rev-parse HEAD)"
 ord_log_before="$("$ORD" log)"
 
-echo "==> 3. Refused out-of-scope agent edit (src/secrets/key.txt)"
+echo "==> 3. Refused out-of-scope agent edit (src/secrets/key.txt, from README.md)"
 set +e
-refusal_out="$("$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" --allow-env ORD -- \
-    sh -c 'mkdir -p src/secrets && printf "top-secret\n" > src/secrets/key.txt && "$ORD" save -m "leak secret"' 2>&1)"
+refusal_out="$(bash -euo pipefail -c "$readme_refused_cmd" 2>&1)"
 refusal_rc=$?
 set -e
 
@@ -244,6 +299,102 @@ ws_list_after="$("$ORD" workspace list)"
 if [[ "$ws_list_after" == *"docs:"* ]]; then
     echo "error: expected docs workspace to be forgotten" >&2
     echo "$ws_list_after" >&2
+    exit 1
+fi
+
+echo "==> 8. Recovery confirmation guards (ord agent rollback, ord undo --op, ord op restore)"
+"$ORD" agent --name refactor-bot --scope "src/**" --allow-env ORD -m "checkpoint rollback smoke" -- \
+    sh -eu -c '
+        mkdir -p src
+        printf "pub fn v1() {}\n" > src/recover.rs
+        "$ORD" agent checkpoint before-refactor -m "tests passing before refactor"
+        cp_list="$("$ORD" agent checkpoint list)"
+        case "$cp_list" in
+            *before-refactor*) ;;
+            *) echo "error: expected before-refactor in ord agent checkpoint list: $cp_list" >&2; exit 1 ;;
+        esac
+
+        printf "pub fn broken() {}\n" > src/recover.rs
+        "$ORD" agent rollback before-refactor --dry-run >/dev/null
+
+        set +e
+        no_yes_out="$("$ORD" agent rollback before-refactor < /dev/null 2>&1)"
+        no_yes_rc=$?
+        json_no_yes_out="$("$ORD" agent rollback before-refactor --json 2>&1)"
+        json_no_yes_rc=$?
+        set -e
+        if [ "$no_yes_rc" -eq 0 ] || [ "${no_yes_out#*refusing to apply without confirmation}" = "$no_yes_out" ]; then
+            echo "error: expected ord agent rollback without --yes to fail with NeedsYes, rc=$no_yes_rc out=$no_yes_out" >&2
+            exit 1
+        fi
+        if [ "$json_no_yes_rc" -eq 0 ] || [ "${json_no_yes_out#*confirmation_required}" = "$json_no_yes_out" ]; then
+            echo "error: expected ord agent rollback --json without --yes to fail with confirmation_required, rc=$json_no_yes_rc out=$json_no_yes_out" >&2
+            exit 1
+        fi
+
+        "$ORD" agent rollback before-refactor -y
+        if ! grep -Fq "pub fn v1()" src/recover.rs; then
+            echo "error: expected ord agent rollback before-refactor -y to restore v1" >&2
+            exit 1
+        fi
+
+        "$ORD" agent rollback --to-start -y
+        if [ -e src/recover.rs ]; then
+            echo "error: expected ord agent rollback --to-start -y to remove src/recover.rs" >&2
+            exit 1
+        fi
+    '
+
+mkdir -p src
+printf "pub fn op_v1() {}\n" > src/op_target.rs
+"$ORD" save -m "op target v1"
+printf "pub fn op_v2() {}\n" > src/op_target.rs
+"$ORD" status >/dev/null
+v2_snap_op_id="$("$ORD" op log -n 1 | awk 'NR == 1 { print $1 }')"
+if [[ -z "$v2_snap_op_id" ]]; then
+    echo "error: could not locate snapshot op ID in ord op log" >&2
+    exit 1
+fi
+
+set +e
+undo_no_yes_out="$("$ORD" undo --op "$v2_snap_op_id" < /dev/null 2>&1)"
+undo_no_yes_rc=$?
+undo_json_no_yes_out="$("$ORD" undo --op "$v2_snap_op_id" --json 2>&1)"
+undo_json_no_yes_rc=$?
+set -e
+if [[ "$undo_no_yes_rc" -eq 0 || "$undo_no_yes_out" != *"refusing to apply without confirmation"* ]]; then
+    echo "error: expected ord undo --op without --yes to fail with NeedsYes, rc=$undo_no_yes_rc out=$undo_no_yes_out" >&2
+    exit 1
+fi
+if [[ "$undo_json_no_yes_rc" -eq 0 || "$undo_json_no_yes_out" != *"confirmation_required"* ]]; then
+    echo "error: expected ord undo --op --json without --yes to fail with confirmation_required, rc=$undo_json_no_yes_rc out=$undo_json_no_yes_out" >&2
+    exit 1
+fi
+
+"$ORD" undo --op "$v2_snap_op_id" --yes --json >/dev/null
+if ! grep -Fq "pub fn op_v1()" src/op_target.rs; then
+    echo "error: expected ord undo --op --yes to restore op_v1" >&2
+    exit 1
+fi
+
+set +e
+restore_no_yes_out="$("$ORD" op restore "$v2_snap_op_id" < /dev/null 2>&1)"
+restore_no_yes_rc=$?
+restore_json_no_yes_out="$("$ORD" op restore "$v2_snap_op_id" --json 2>&1)"
+restore_json_no_yes_rc=$?
+set -e
+if [[ "$restore_no_yes_rc" -eq 0 || "$restore_no_yes_out" != *"refusing to apply without confirmation"* ]]; then
+    echo "error: expected ord op restore without --yes to fail with NeedsYes, rc=$restore_no_yes_rc out=$restore_no_yes_out" >&2
+    exit 1
+fi
+if [[ "$restore_json_no_yes_rc" -eq 0 || "$restore_json_no_yes_out" != *"confirmation_required"* ]]; then
+    echo "error: expected ord op restore --json without --yes to fail with confirmation_required, rc=$restore_json_no_yes_rc out=$restore_json_no_yes_out" >&2
+    exit 1
+fi
+
+"$ORD" op restore "$v2_snap_op_id" --yes --json >/dev/null
+if ! grep -Fq "pub fn op_v2()" src/op_target.rs; then
+    echo "error: expected ord op restore --yes to restore op_v2" >&2
     exit 1
 fi
 

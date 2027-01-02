@@ -82,16 +82,15 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         )
 
     def test_workflow_splits_windows_pr_core_into_build_and_lightweight_shards(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow_text = (CHECK_WORKFLOW.parent / "windows-checks.yml").read_text(encoding="utf-8")
         self.assertIsNone(
             re.search(r"^  windows_pr_core:\n", workflow_text, flags=re.MULTILINE),
             "legacy monolithic windows_pr_core job should be replaced by build + shard jobs",
         )
 
         build_body = _job_body(workflow_text, "windows_pr_core_build")
-        self.assertIn("needs: [scope]", build_body)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            "if: inputs.skip != 'true' && inputs.windows_rust == 'true' && inputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
             build_body,
         )
         self.assertIn("uses: ./actions/setup-rust-toolchain", build_body)
@@ -101,13 +100,14 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("uses: ./actions/restore-aws-lc-prefix", build_body)
         self.assertIn("- name: Restore target cache", build_body)
         self.assertIn(
-            'WINDOWS_PR_CORE_PACKAGES: ${{ needs.scope.outputs.windows_pr_core_packages || \'all\' }}',
+            'WINDOWS_PR_CORE_PACKAGES: ${{ inputs.windows_pr_core_packages || \'all\' }}',
             build_body,
         )
         self.assertIn(
-            'WINDOWS_PR_CORE_SHARD_COUNT: ${{ needs.scope.outputs.windows_pr_core_shard_count || \'6\' }}',
+            'WINDOWS_PR_CORE_SHARD_COUNT: ${{ inputs.windows_pr_core_shard_count || \'6\' }}',
             build_body,
         )
+        self.assertIn('ORD_WINDOWS_SHARD_RUNNER_THREADS: "4"', build_body)
         self.assertIn(
             './scripts/check.ps1 -CiPrCore -CiBuild -ScopePrCorePackages $env:WINDOWS_PR_CORE_PACKAGES -CiShardCount ([int]$env:WINDOWS_PR_CORE_SHARD_COUNT) -BinariesMetadataJson "$env:RUNNER_TEMP\\windows-pr-core-binaries-metadata.json" -CargoMetadataJson "$env:RUNNER_TEMP\\windows-pr-core-cargo-metadata.json" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json" -ShardPlanJson "$env:RUNNER_TEMP\\windows-pr-core-shard-plan.json"',
             build_body,
@@ -126,29 +126,33 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
 
         shard_body = _job_body(workflow_text, "windows_pr_core_shard")
         self.assertIn("name: check (windows pr core shard ${{ matrix.shard }})", shard_body)
-        self.assertIn("needs: [scope, windows_pr_core_build]", shard_body)
+        self.assertIn("needs: [windows_pr_core_build]", shard_body)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            "if: inputs.skip != 'true' && inputs.windows_rust == 'true' && inputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
             shard_body,
         )
         self.assertIn(
-            "shard: ${{ fromJSON(needs.scope.outputs.windows_pr_core_shard_matrix || '[1,2,3,4,5,6]') }}",
+            "shard: ${{ fromJSON(inputs.windows_pr_core_shard_matrix || '[1,2,3,4,5,6]') }}",
             shard_body,
         )
         self.assertIn('RUSTC_WRAPPER: ""', shard_body)
+        self.assertIn('ORD_WINDOWS_SHARD_RUNNER_THREADS: "4"', shard_body)
+        self.assertIn("ORD_TEST_NO_FSYNC: 1", shard_body)
         self.assertIn("PROPTEST_CASES: 32", shard_body)
         self.assertIn("- name: Activate bundled cargo-nextest", shard_body)
         self.assertIn("nextest --version", shard_body)
+        self.assertIn("uses: ./actions/download-artifact-retry", shard_body)
         self.assertIn("name: windows-pr-core-helpers", shard_body)
         self.assertIn("name: windows-pr-core-archive-shard-${{ matrix.shard }}", shard_body)
         self.assertIn(
-            "- name: Run scripts/check.ps1 (-CiPrCore shard ${{ matrix.shard }}/${{ needs.scope.outputs.windows_pr_core_shard_count || '6' }})",
+            "- name: Run scripts/check.ps1 (-CiPrCore shard ${{ matrix.shard }}/${{ inputs.windows_pr_core_shard_count || '6' }})",
             shard_body,
         )
         self.assertIn(
-            './scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount ${{ needs.scope.outputs.windows_pr_core_shard_count || \'6\' }} -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive-shard-${{ matrix.shard }}.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
+            './scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount ${{ inputs.windows_pr_core_shard_count || \'6\' }} -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive-shard-${{ matrix.shard }}.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json" -JunitOutput "$env:RUNNER_TEMP\\windows-pr-core-shard-${{ matrix.shard }}-junit.xml"',
             shard_body,
         )
+        self.assertIn("name: windows-pr-core-shard-junit-${{ matrix.shard }}", shard_body)
         for forbidden_in_shard in (
             "setup-rust-toolchain",
             "setup-ci-tools",
@@ -169,7 +173,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
                 f"windows_pr_core_shard must not run or restore {forbidden_in_shard}",
             )
 
-        windows_gate = _job_body(workflow_text, "windows")
+        windows_gate = _job_body(workflow_text, "windows_verify")
         self.assertIn("windows_pr_core_build", windows_gate)
         self.assertIn("windows_pr_core_shard", windows_gate)
         self.assertIn("WINDOWS_PR_CORE_BUILD_RESULT: ${{ needs.windows_pr_core_build.result }}", windows_gate)
@@ -244,112 +248,121 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
     def test_nextest_ci_windows_shard_prioritizes_and_bounds_heavy_non_property_suites(self) -> None:
         parsed = tomllib.loads(NEXTEST_CONFIG.read_text(encoding="utf-8"))
         test_groups = parsed["test-groups"]
-        self.assertEqual(test_groups["windows-subprocess-heavy"]["max-threads"], 3)
-        self.assertEqual(test_groups["windows-ord-property"]["max-threads"], 3)
-        self.assertEqual(test_groups["windows-git-integration"]["max-threads"], 3)
+        for group in ("windows-subprocess-heavy", "windows-ord-property", "windows-git-integration"):
+            self.assertEqual(test_groups[group]["max-threads"], 3)
 
-        overrides = parsed["profile"]["ci-windows-shard"]["overrides"]
+        ci_profile = parsed["profile"]["ci"]
+        win_profile = parsed["profile"]["ci-windows-shard"]
+        self.assertEqual(win_profile.get("inherits"), "ci")
+        ci_overrides, win_overrides = ci_profile["overrides"], win_profile["overrides"]
+        # Shared priority overrides live in [profile.ci]; [profile.ci-windows-shard] isolates
+        # Windows-only test-group and threads-required rules.
+        self.assertEqual(
+            [ov for ov in win_overrides if "priority" in ov],
+            [],
+            "shared priority overrides should live in [profile.ci], not [profile.ci-windows-shard]",
+        )
+        effective_win_overrides = [*win_overrides, *ci_overrides]
         filter_re = re.compile(r"^package\(=([^)]+)\)\s*&\s*test\(/(.+)/\)$")
 
-        def matching_overrides(pkg: str, test_name: str, key: str) -> list[object]:
+        def matching_overrides(
+            pkg: str,
+            test_name: str,
+            key: str,
+            overrides: list[dict[str, object]] = effective_win_overrides,
+        ) -> list[object]:
             matched: list[object] = []
             for ov in overrides:
                 if key not in ov:
                     continue
-                m = filter_re.match(ov["filter"])
+                m = filter_re.match(str(ov["filter"]))
                 self.assertIsNotNone(m, f"override filter must match package/test parser syntax: {ov}")
                 assert m is not None
                 if m.group(1) == pkg and re.search(m.group(2), test_name):
                     matched.append(ov[key])
             return matched
 
-        # Heavy non-Git ord property suites receive priority 100 and share windows-ord-property.
-        for mod in (
-            "prop_no_escape",
-            "prop_roundtrip",
-            "prop_undo",
-            "prop_undo_run",
-            "prop_unmaterialized",
-            "prop_verify",
+        def assert_priority(pkg: str, test_name: str, expected: int) -> None:
+            for label, ovs in (("profile.ci", ci_overrides), ("profile.ci-windows-shard", effective_win_overrides)):
+                prios = matching_overrides(pkg, test_name, "priority", ovs)
+                self.assertTrue(
+                    prios and prios[0] == expected,
+                    f"expected first-match priority {expected} in [{label}] for {pkg}::{test_name}, got {prios}",
+                )
+
+        # Every priority and test-group override must match `package(=<pkg>) & test(/<regex>/)`.
+        for ov in (*ci_overrides, *win_overrides):
+            if "priority" in ov or "test-group" in ov:
+                self.assertIsNotNone(filter_re.match(str(ov["filter"])), f"bad filter: {ov}")
+
+        # Rebalanced priority tiers (100/95/90/85/80/75/70) and the 10 newly added slow tests.
+        for pkg, test_name, expected in (
+            # Priority 100: slowest 10s-17s property suites.
+            ("pqvcs-cli", "backend_prop_git_crash::case", 100),
+            ("pqvcs-cli", "prop_git_agent::case", 100),
+            ("pqvcs-cli", "prop_git_drift::case", 100),
+            ("pqvcs-cli", "prop_git_export::case", 100),
+            ("pqvcs-cli", "prop_git_import::case", 100),
+            ("pqvcs-cli", "prop_git_index::case", 100),
+            ("pqvcs-cli", "prop_git_smudge::case", 100),
+            ("pqvcs-cli", "prop_git_undo::case", 100),
+            ("pqvcs-cli", "prop_undo_run::case", 100),
+            # Priority 95: 10s-16s non-property suites and M6 offline journeys.
+            ("pqvcs-kernel", "log_file_backend_tests::case", 95),
+            ("pqvcs-hosted-service", "appliance::admin_audit_tests::regression_handle_query_audit_avoids_byte_zero_scan_and_skipped_value_parses", 95),
+            ("pqvcs-hosted-service", "unit::appliance_siem_forwarder_perf::case", 95),
+            ("pqvcs-cli", "cli_monorepo_auto_sync::case", 95),
+            ("pqvcs-server-sim", "m6_journey::m6_journey_case", 95),
+            ("pqvcs-server-sim", "m6_export::m6_export_case", 95),
+            ("pqvcs-server-sim", "m6_pilot::m6_pilot_case", 95),
+            # Priority 90 & 85: remaining heavy + demoted medium windows-ord-property suites.
+            ("pqvcs-cli", "backend_prop_no_panic::case", 90),
+            ("pqvcs-cli", "prop_checkout_safety::case", 90),
+            ("pqvcs-cli", "prop_git_objects::case", 90),
+            ("pqvcs-cli", "prop_git_verify::case", 90),
+            ("pqvcs-cli", "prop_git_wc::case", 90),
+            ("pqvcs-cli", "prop_no_escape::case", 85),
+            ("pqvcs-cli", "prop_roundtrip::case", 85),
+            ("pqvcs-cli", "prop_undo_revision::case", 85),
+            ("pqvcs-cli", "prop_verify::case", 85),
+            # Priority 80: 5.5s-8s tail suites (including 4 newly prioritized tests) & non-CLI props.
+            ("pqvcs-cli-inspect", "commands::file::search::search_parallel_tests::case", 80),
+            ("pqvcs-cli-inspect", "commands::file::scoped_tests::case", 80),
+            ("pqvcs-cli", "backend_agent_watch_and_gates::case", 80),
+            ("pqvcs-cli-wc", "wc::scan::tests::replay::case", 80),
+            ("pqvcs-cli-mutate", "commands::edit::tests::case", 80),
+            ("pqvcs-cli-inspect", "commands::log::git_tests::case", 80),
+            ("pqvcs-cli-inspect", "commands::log::template::immutable_tests::case", 80),
+            ("pqvcs-cli", "cli_promisor_sparse::case", 80),
+            ("pqvcs-kernel", "prop_history_targets::case", 80),
+            ("pqvcs-kernel-store", "prop_store::case", 80),
+            # Priority 75: 5 newly prioritized 4.10s-4.95s modules.
+            ("pqvcs-cli-engine", "commands::integrate::merge_base_tests::benchmark_merge_base_lca_10000_commits_20_branches", 75),
+            ("pqvcs-kernel", "chunk::part_2::case", 75),
+            ("pqvcs-cli-git", "git_index::dirc_v3_sparse::case", 75),
+            ("pqvcs-kernel", "log_checkpoint_backend_tests::case", 75),
+            ("pqvcs-cli-inspect", "commands::status::fast_path_tests::case", 75),
+            # Priority 70: fast windows-ord-property suites demoted below slower tests.
+            ("pqvcs-cli", "prop_undo::case", 70),
+            ("pqvcs-cli", "prop_unmaterialized::case", 70),
         ):
-            self.assertEqual(
-                matching_overrides("pqvcs-cli", f"{mod}::case", "priority"),
-                [100],
-                f"expected priority 100 override for pqvcs-cli::{mod}",
-            )
-            self.assertEqual(
-                matching_overrides("pqvcs-cli", f"{mod}::case", "test-group"),
-                ["windows-ord-property"],
-                f"expected windows-ord-property test-group for pqvcs-cli::{mod}",
-            )
-        # Shorter prop_undo_revision falls back to inherited [profile.ci] priority 85
-        # while staying bounded in windows-ord-property.
-        self.assertEqual(
-            matching_overrides("pqvcs-cli", "prop_undo_revision::case", "priority"),
-            [],
-        )
-        self.assertEqual(
-            matching_overrides("pqvcs-cli", "prop_undo_revision::case", "test-group"),
-            ["windows-ord-property"],
-        )
-        # Slow Git property suites prop_git_agent, prop_git_drift, and prop_git_smudge are promoted
-        # to priority 100 while staying bounded in windows-subprocess-heavy.
-        for mod in ("prop_git_agent", "prop_git_drift", "prop_git_smudge"):
-            self.assertEqual(
-                matching_overrides("pqvcs-cli", f"{mod}::case", "priority"),
-                [100],
-                f"expected priority 100 override for pqvcs-cli::{mod}",
-            )
-            self.assertEqual(
-                matching_overrides("pqvcs-cli", f"{mod}::case", "test-group"),
-                ["windows-subprocess-heavy"],
-                f"expected windows-subprocess-heavy test-group for pqvcs-cli::{mod}",
-            )
+            assert_priority(pkg, test_name, expected)
 
-        # prop_git_agent is promoted to priority 100 in both [profile.default] and [profile.ci].
+        # Windows property test-group isolation stays in [profile.ci-windows-shard].
+        for mod in ("backend_prop_no_panic", "prop_no_escape", "prop_roundtrip", "prop_undo", "prop_undo_revision", "prop_undo_run", "prop_unmaterialized", "prop_verify"):
+            self.assertEqual(matching_overrides("pqvcs-cli", f"{mod}::case", "test-group", win_overrides), ["windows-ord-property"])
+        for mod in ("prop_git_agent", "prop_git_drift", "prop_git_export", "prop_git_smudge", "prop_git_undo"):
+            self.assertEqual(matching_overrides("pqvcs-cli", f"{mod}::case", "test-group", win_overrides), ["windows-subprocess-heavy"])
+
+        # prop_git_agent is priority 100 in both [profile.default] and [profile.ci].
         for profile_name in ("default", "ci"):
-            profile_priorities: list[object] = []
-            for ov in parsed["profile"][profile_name]["overrides"]:
-                if "priority" not in ov:
-                    continue
-                m = filter_re.match(ov["filter"])
-                if m is not None and m.group(1) == "pqvcs-cli" and re.search(m.group(2), "prop_git_agent::case"):
-                    profile_priorities.append(ov["priority"])
             self.assertEqual(
-                profile_priorities,
+                matching_overrides("pqvcs-cli", "prop_git_agent::case", "priority", parsed["profile"][profile_name]["overrides"]),
                 [100],
-                f"expected priority 100 override for pqvcs-cli::prop_git_agent in [profile.{profile_name}]",
             )
-        self.assertEqual(
-            matching_overrides("pqvcs-cli", "backend_prop_no_panic::case", "test-group"),
-            ["windows-ord-property"],
-        )
-        self.assertEqual(
-            matching_overrides("pqvcs-cli", "prop_git_export::case", "test-group"),
-            ["windows-subprocess-heavy"],
-        )
-        self.assertEqual(matching_overrides("pqvcs-cli", "prop_git_export::case", "priority"), [])
-        self.assertEqual(
-            matching_overrides("pqvcs-cli", "backend_prop_git_crash::case", "priority"),
-            [],
-        )
 
-        # Stale pqvcs-kernel::prop_store priority is removed; pqvcs-kernel::prop_history_targets
-        # and pqvcs-kernel-store::prop_store retain priority 80.
-        self.assertEqual(
-            matching_overrides("pqvcs-kernel", "prop_store::case", "priority"),
-            [],
-        )
-        self.assertEqual(
-            matching_overrides("pqvcs-kernel", "prop_history_targets::case", "priority"),
-            [80],
-        )
-        self.assertEqual(
-            matching_overrides("pqvcs-kernel-store", "prop_store::case", "priority"),
-            [80],
-        )
-
-        # Slow non-CLI property suites receive priority >= 80 so they start early.
+        # Stale pqvcs-kernel::prop_store priority is removed; slow non-CLI property suites >= 80.
+        self.assertEqual(matching_overrides("pqvcs-kernel", "prop_store::case", "priority"), [])
         for pkg, test_name in (
             ("pqvcs-sign", "backend_prop_keystore::case"),
             ("pqvcs-keystore", "backend_prop_keystore::case"),
@@ -359,16 +372,10 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             ("pqvcs-kernel", "backend_prop_signing::case"),
         ):
             priorities = matching_overrides(pkg, test_name, "priority")
-            self.assertTrue(
-                priorities and all(isinstance(p, int) and p >= 80 for p in priorities),
-                f"expected priority >= 80 override for {pkg}::{test_name}, got {priorities}",
-            )
+            self.assertTrue(priorities and all(isinstance(p, int) and p >= 80 for p in priorities), f"{pkg}::{test_name}: {priorities}")
 
-        # The 60s slow-timeout override in [profile.ci] covers both pqvcs-cli prop_ tests
-        # and pqvcs-kernel-store::prop_store tests.
-        ci_slow_timeouts = [
-            ov for ov in parsed["profile"]["ci"]["overrides"] if "slow-timeout" in ov
-        ]
+        # 60s slow-timeout in [profile.ci] covers pqvcs-cli prop_ and pqvcs-kernel-store::prop_store.
+        ci_slow_timeouts = [ov for ov in ci_overrides if "slow-timeout" in ov]
         self.assertTrue(
             any(
                 "package(=pqvcs-cli)" in ov["filter"]
@@ -377,111 +384,54 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
                 and ov["slow-timeout"]["period"] == "60s"
                 for ov in ci_slow_timeouts
             ),
-            f"expected 60s slow-timeout override covering pqvcs-cli and pqvcs-kernel-store::prop_store, got {ci_slow_timeouts}",
+            f"missing 60s slow-timeout override: {ci_slow_timeouts}",
         )
 
         # Timing-sensitive cold-start entropy test runs exclusively on CI and Windows shards.
+        cold_start_test = "cold_start_entropy::cold_start_sign_and_keygen_avoid_jitter_entropy_stall"
+        self.assertEqual(matching_overrides("pqvcs-sign", cold_start_test, "threads-required", win_overrides), ["num-test-threads"])
         self.assertEqual(
-            matching_overrides(
-                "pqvcs-sign",
-                "cold_start_entropy::cold_start_sign_and_keygen_avoid_jitter_entropy_stall",
-                "threads-required",
-            ),
+            [ov["threads-required"] for ov in ci_overrides if "threads-required" in ov and ov.get("filter") == "package(=pqvcs-sign) & test(/^cold_start_entropy::/)"],
             ["num-test-threads"],
         )
-        ci_cold_start_threads = [
-            ov["threads-required"]
-            for ov in parsed["profile"]["ci"]["overrides"]
-            if "threads-required" in ov
-            and ov.get("filter") == "package(=pqvcs-sign) & test(/^cold_start_entropy::/)"
-        ]
-        self.assertEqual(ci_cold_start_threads, ["num-test-threads"])
 
-        # Heavy non-property PR-core suites receive positive priority so they start first.
+        # Heavy non-property PR-core suites receive positive priority (>= 75) in [profile.ci].
         for pkg, test_name in (
-            ("pqvcs-cli-git", "git_sync::part_2::case"),
-            ("pqvcs-cli-git", "git_import::part_1::case"),
-            ("pqvcs-cli-git", "git_export::part_2::case"),
-            ("pqvcs-cli", "git_commands::case"),
-            ("pqvcs-cli", "cli_git_export::case"),
-            ("pqvcs-cli", "cli_submodule::case"),
-            ("pqvcs-cli", "git_windows::case"),
-            ("pqvcs-cli", "cli_git_colocate::case"),
-            ("pqvcs-cli", "cli_git_import::case"),
-            ("pqvcs-cli", "unit_git_import::case"),
-            ("pqvcs-cli", "cli_daily_vcs::case"),
-            ("pqvcs-cli", "cli_gc::case"),
-            ("pqvcs-cli", "cli_workspace::case"),
-            ("pqvcs-cli", "cli_tag::case"),
-            ("pqvcs-cli", "cli_git_stale_gating::case"),
-            ("pqvcs-cli", "cli_rehearse_workspace_merge::case"),
-            ("pqvcs-cli", "m8_protected::case"),
-            ("pqvcs-cli-wc", "wc::scan::tests::replay::case"),
-            ("pqvcs-cli-wc", "wc::scan::tests::parallel::case"),
-            ("pqvcs-cli-mutate", "commands::edit::tests::case"),
+            ("pqvcs-cli-git", "git_sync::part_2::case"), ("pqvcs-cli-git", "git_import::part_1::case"),
+            ("pqvcs-cli-git", "git_export::part_2::case"), ("pqvcs-cli", "git_commands::case"),
+            ("pqvcs-cli", "cli_git_export::case"), ("pqvcs-cli", "cli_submodule::case"),
+            ("pqvcs-cli", "git_windows::case"), ("pqvcs-cli", "cli_git_colocate::case"),
+            ("pqvcs-cli", "cli_git_import::case"), ("pqvcs-cli", "unit_git_import::case"),
+            ("pqvcs-cli", "cli_daily_vcs::case"), ("pqvcs-cli", "cli_gc::case"),
+            ("pqvcs-cli", "cli_workspace::case"), ("pqvcs-cli", "cli_tag::case"),
+            ("pqvcs-cli", "cli_git_stale_gating::case"), ("pqvcs-cli", "cli_rehearse_workspace_merge::case"),
+            ("pqvcs-cli", "m8_protected::case"), ("pqvcs-cli-wc", "wc::scan::tests::parallel::case"),
             ("pqvcs-cli-mutate", "commands::sparse::tests::case"),
-            ("pqvcs-cli-inspect", "commands::log::git_tests::case"),
             ("pqvcs-cli-inspect", "commands::log::git_tests::v3_cache_tests::case"),
-            ("pqvcs-cli-inspect", "commands::log::template::immutable_tests::case"),
             ("pqvcs-cli-core", "wc::tree::diff_budget_tests::case"),
-            ("pqvcs-cli", "cli_monorepo_auto_sync::case"),
-            ("pqvcs-cli", "cli_promisor_sparse::case"),
-            ("pqvcs-cli", "cli_bundle_v2::case"),
-            ("pqvcs-cli", "cli_checkout_tx_migration::case"),
-            ("pqvcs-cli", "cli_revert::case"),
-            ("pqvcs-cli", "cli_shelve::case"),
-            ("pqvcs-cli", "cli::complete_resolve_fix_pr_tests::case"),
-            ("pqvcs-cli-git", "git_objects_pack::case"),
-            ("pqvcs-hosted-service", "m7_protected_journey::case"),
-            ("pqvcs-hosted-service", "daemon_concurrency::case"),
-            ("pqvcs-kernel", "log_file_backend_tests::case"),
-            ("pqvcs-cli-proof", "commands::proof_protect::case"),
-            ("pqvcs-cli-proof", "commands::proof_verify::case"),
+            ("pqvcs-cli", "cli_bundle_v2::case"), ("pqvcs-cli", "cli_checkout_tx_migration::case"),
+            ("pqvcs-cli", "cli_revert::case"), ("pqvcs-cli", "cli_shelve::case"),
+            ("pqvcs-cli", "cli::complete_resolve_fix_pr_tests::case"), ("pqvcs-cli-git", "git_objects_pack::case"),
+            ("pqvcs-hosted-service", "m7_protected_journey::case"), ("pqvcs-hosted-service", "daemon_concurrency::case"),
+            ("pqvcs-cli-proof", "commands::proof_protect::case"), ("pqvcs-cli-proof", "commands::proof_verify::case"),
         ):
             priorities = matching_overrides(pkg, test_name, "priority")
-            self.assertTrue(
-                priorities and all(isinstance(p, int) and p >= 75 for p in priorities),
-                f"expected priority >= 75 override for {pkg}::{test_name}, got {priorities}",
-            )
+            self.assertTrue(priorities and all(isinstance(p, int) and p >= 75 for p in priorities), f"{pkg}::{test_name}: {priorities}")
 
-        # Priority-80 overrides for the slowest non-property tail tests win first-match evaluation.
+        # Subprocess-heavy non-property Git integration suites share windows-git-integration.
         for pkg, test_name in (
-            ("pqvcs-cli-wc", "wc::scan::tests::replay::case"),
-            ("pqvcs-cli-mutate", "commands::edit::tests::case"),
-            ("pqvcs-cli-inspect", "commands::log::git_tests::case"),
-            ("pqvcs-cli-inspect", "commands::log::template::immutable_tests::case"),
-            ("pqvcs-cli", "cli_monorepo_auto_sync::case"),
-            ("pqvcs-cli", "cli_promisor_sparse::case"),
-        ):
-            priorities = matching_overrides(pkg, test_name, "priority")
-            self.assertTrue(
-                priorities and priorities[0] == 80,
-                f"expected first-match priority 80 override for {pkg}::{test_name}, got {priorities}",
-            )
-
-        # Subprocess-heavy non-property Git integration suites share the bounded test group.
-        for pkg, test_name in (
-            ("pqvcs-cli-git", "git_sync::part_2::case"),
-            ("pqvcs-cli-git", "git_import::part_1::case"),
-            ("pqvcs-cli-git", "git_export::part_2::case"),
-            ("pqvcs-cli", "git_commands::case"),
-            ("pqvcs-cli", "cli_git_export::case"),
-            ("pqvcs-cli", "cli_monorepo_auto_sync::case"),
-            ("pqvcs-cli", "cli_promisor_sparse::case"),
-            ("pqvcs-cli", "cli_submodule::case"),
-            ("pqvcs-cli", "cli_git_colocate::case"),
-            ("pqvcs-cli", "cli_git_import::case"),
+            ("pqvcs-cli-git", "git_sync::part_2::case"), ("pqvcs-cli-git", "git_import::part_1::case"),
+            ("pqvcs-cli-git", "git_export::part_2::case"), ("pqvcs-cli", "git_commands::case"),
+            ("pqvcs-cli", "cli_git_export::case"), ("pqvcs-cli", "cli_monorepo_auto_sync::case"),
+            ("pqvcs-cli", "cli_promisor_sparse::case"), ("pqvcs-cli", "cli_submodule::case"),
+            ("pqvcs-cli", "cli_git_colocate::case"), ("pqvcs-cli", "cli_git_import::case"),
             ("pqvcs-cli", "unit_git_import::case"),
         ):
-            self.assertEqual(
-                matching_overrides(pkg, test_name, "test-group"),
-                ["windows-git-integration"],
-                f"expected windows-git-integration test-group for {pkg}::{test_name}",
-            )
+            self.assertEqual(matching_overrides(pkg, test_name, "test-group", win_overrides), ["windows-git-integration"])
 
         # Fast non-Git unit tests stay ungrouped so they can backfill the 4th runner slot.
-        self.assertEqual(matching_overrides("pqvcs-cli", "unit::fast_1", "test-group"), [])
-        self.assertEqual(matching_overrides("pqvcs-cli-git", "git_refs::fast_1", "test-group"), [])
+        self.assertEqual(matching_overrides("pqvcs-cli", "unit::fast_1", "test-group", win_overrides), [])
+        self.assertEqual(matching_overrides("pqvcs-cli-git", "git_refs::fast_1", "test-group", win_overrides), [])
 
     @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
     def test_ci_build_pr_core_creates_archive_and_test_list_without_preflight(self) -> None:

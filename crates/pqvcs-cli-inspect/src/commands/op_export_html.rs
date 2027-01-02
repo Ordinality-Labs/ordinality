@@ -93,12 +93,12 @@ pub(crate) fn render_html(ops: &[ExportOp]) -> String {
     }
 
     out.push_str("  <div class=\"controls\">\n");
-    out.push_str("    <div class=\"actor-group\" role=\"group\" aria-label=\"Filter by actor\">\n");
-    out.push_str("      <button type=\"button\" class=\"filter-pill actor-pill\" data-actor=\"all\" aria-pressed=\"true\">All</button>\n");
-    out.push_str("      <button type=\"button\" class=\"filter-pill actor-pill\" data-actor=\"human\" aria-pressed=\"false\">Human</button>\n");
-    out.push_str("      <button type=\"button\" class=\"filter-pill actor-pill\" data-actor=\"agent\" aria-pressed=\"false\">Agent</button>\n");
-    out.push_str("      <button type=\"button\" class=\"filter-pill actor-pill\" data-actor=\"bridge\" aria-pressed=\"false\">Bridge</button>\n");
-    out.push_str("    </div>\n");
+    out.push_str("    <select id=\"actor-filter\" aria-label=\"Filter by actor\">\n");
+    out.push_str("      <option value=\"all\">All actors</option>\n");
+    out.push_str("      <option value=\"human\">Human</option>\n");
+    out.push_str("      <option value=\"agent\">Agent</option>\n");
+    out.push_str("      <option value=\"bridge\">Bridge</option>\n");
+    out.push_str("    </select>\n");
 
     out.push_str("    <select id=\"type-filter\" aria-label=\"Filter by operation type\">\n");
     out.push_str("      <option value=\"all\">All types</option>\n");
@@ -132,6 +132,7 @@ pub(crate) fn render_html(ops: &[ExportOp]) -> String {
         ops.len()
     );
     out.push_str("    <button id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\" aria-label=\"Keys: single-key shortcuts on\">Keys</button>\n");
+    out.push_str("    <button id=\"export-svg\" type=\"button\" title=\"Download standalone SVG\" aria-label=\"Download standalone SVG\">SVG</button>\n");
     out.push_str("    <button id=\"copy-link\" type=\"button\" title=\"Copy shareable link to current view\" aria-label=\"Copy link to current view\">Link</button>\n");
     out.push_str("    <button id=\"theme-toggle\" type=\"button\" title=\"Cycle theme (auto, light, dark)\" aria-label=\"Theme: Auto\">Theme</button>\n");
     out.push_str("    <button id=\"help-toggle\" type=\"button\" title=\"Keyboard shortcuts (?)\" aria-label=\"Keyboard shortcuts\" aria-expanded=\"false\" aria-controls=\"shortcut-guide\">?</button>\n");
@@ -176,9 +177,11 @@ pub(crate) fn render_html(ops: &[ExportOp]) -> String {
     out.push_str("      </dl>\n");
     out.push_str("    </div>\n");
     out.push_str("  </section>\n");
+    out.push_str("  <div id=\"sidebar-splitter\" class=\"splitter\" role=\"separator\" aria-orientation=\"vertical\" aria-label=\"Resize operation details sidebar\" aria-controls=\"detail-panel\" aria-valuemin=\"320\" aria-valuemax=\"640\" aria-valuenow=\"380\" tabindex=\"0\"></div>\n");
     out.push_str(
         "  <aside id=\"detail-panel\" class=\"sidebar\" aria-label=\"Operation details\">\n",
     );
+    out.push_str("    <div id=\"range-panel\" class=\"range-panel\" hidden></div>\n");
     out.push_str("    <h2 id=\"detail-heading\" tabindex=\"-1\">Operation Details</h2>\n");
     out.push_str("    <div id=\"detail-body\" class=\"detail-empty\">Select an operation from the timeline to inspect metadata, causal links, created revisions, branch deltas, and copyable recovery commands.</div>\n");
     out.push_str("  </aside>\n");
