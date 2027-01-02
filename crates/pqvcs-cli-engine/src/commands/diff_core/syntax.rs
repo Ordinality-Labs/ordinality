@@ -40,22 +40,30 @@ pub enum Language {
     Markdown,
 }
 
-/// Semantic token category mapped to [`crate::term::Style`] helpers.
+/// Semantic token category mapped to [`crate::term::Style`] helpers and HTML syntax classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TokenKind {
+pub enum TokenKind {
+    /// Unstyled plain source text or punctuation.
     Plain,
+    /// Language keyword or preprocessor directive.
     Keyword,
+    /// String or character literal.
     String,
+    /// Line or inline block comment.
     Comment,
+    /// Numeric literal.
     Number,
+    /// Built-in type, PascalCase type identifier, or section header.
     Type,
 }
 
 /// A contiguous slice of a line paired with its semantic [`TokenKind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TokenSpan<'a> {
-    pub(crate) kind: TokenKind,
-    pub(crate) text: &'a str,
+pub struct TokenSpan<'a> {
+    /// Semantic token category for `text`.
+    pub kind: TokenKind,
+    /// Contiguous slice of the tokenized input line.
+    pub text: &'a str,
 }
 
 /// Detects a built-in [`Language`] from a repository-relative path's basename or
@@ -106,11 +114,7 @@ pub fn detect_language(path: &[u8]) -> Option<Language> {
 ///
 /// Lines longer than `max_bytes` skip tokenization and return a single
 /// [`TokenKind::Plain`] span so minified files stay fast.
-pub(crate) fn tokenize_line<'a>(
-    line: &'a str,
-    lang: Language,
-    max_bytes: usize,
-) -> Vec<TokenSpan<'a>> {
+pub fn tokenize_line<'a>(line: &'a str, lang: Language, max_bytes: usize) -> Vec<TokenSpan<'a>> {
     if line.is_empty() {
         return Vec::new();
     }
