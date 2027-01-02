@@ -227,3 +227,50 @@ class PruneGhaUnclassifiedFamiliesMixin:
         self.assertEqual(hw_proc.returncode, 0, hw_proc.stdout + hw_proc.stderr)
         self.assertIn("high-water threshold exceeded", hw_proc.stdout)
         self.assertEqual(hw_deleted.read_text(encoding="utf-8").splitlines(), ["21001"])
+
+    def test_classify_and_prune_scip_artifact_and_ts_node_modules_caches(self) -> None:
+        mod = _prune_gha_target_caches
+        for family in ("scip-artifact", "scip-ts-node-modules"):
+            self.assertIn(family, mod.FAMILY_ORDER)
+            self.assertNotIn(family, mod.AGE_ONLY_FAMILIES)
+            self.assertNotIn(family, mod.SUPERSEDED_ONLY_FAMILIES)
+
+        h1, h2 = "a" * 64, "b" * 64
+        for key, expected in (
+            (f"scip-artifact-rust-root-Linux-X64-{h1}", ("scip-artifact", "scip-artifact-rust-root-Linux-X64")),
+            (f"scip-artifact-rust-ord-mcp-Linux-X64-{h1}", ("scip-artifact", "scip-artifact-rust-ord-mcp-Linux-X64")),
+            (f"scip-artifact-python-Linux-X64-{h1}", ("scip-artifact", "scip-artifact-python-Linux-X64")),
+            (f"scip-artifact-ts-pulumi-policy-Linux-X64-{h1}", ("scip-artifact", "scip-artifact-ts-pulumi-policy-Linux-X64")),
+            (f"scip-artifact-js-repo-Linux-X64-{h1}", ("scip-artifact", "scip-artifact-js-repo-Linux-X64")),
+            (f"scip-ts-node-modules-ts-vscode-Linux-X64-node22-{h1}", ("scip-ts-node-modules", "scip-ts-node-modules-ts-vscode-Linux-X64")),
+            (f"scip-ts-node-modules-ts-pulumi-Linux-X64-node22-{h1}", ("scip-ts-node-modules", "scip-ts-node-modules-ts-pulumi-Linux-X64")),
+            (f"scip-ts-node-modules-ts-pulumi-policy-Linux-X64-node22-{h1}", ("scip-ts-node-modules", "scip-ts-node-modules-ts-pulumi-policy-Linux-X64")),
+        ):
+            self.assertEqual(mod.classify_cache_key(key), expected, key)
+
+        for unmanaged in (
+            "scip-artifact-rust-root-Linux-X64",
+            "scip-artifact-rust-root-Linux-X64-",
+            f"scip-artifact-Linux-X64-{h1}",
+            f"scip-artifact--Linux-X64-{h1}",
+            "scip-ts-node-modules-ts-vscode-Linux-X64",
+            "scip-ts-node-modules-ts-vscode-Linux-X64-",
+            f"scip-ts-node-modules-Linux-X64-node22-{h1}",
+        ):
+            self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
+
+        caches = [
+            self._cache_entry(22001, "refs/heads/main", f"scip-artifact-rust-root-Linux-X64-{h1}", "2027-01-01T01:00:00Z", "2027-01-01T01:00:00Z", 40_000_000),
+            self._cache_entry(22002, "refs/heads/main", f"scip-artifact-rust-root-Linux-X64-{h2}", "2027-01-01T02:00:00Z", "2027-01-01T02:00:00Z", 41_000_000),
+            self._cache_entry(22003, "refs/heads/main", f"scip-artifact-python-Linux-X64-{h1}", "2027-01-01T01:00:00Z", "2027-01-01T01:00:00Z", 5_000_000),
+            self._cache_entry(22004, "refs/heads/main", f"scip-artifact-python-Linux-X64-{h2}", "2027-01-01T02:00:00Z", "2027-01-01T02:00:00Z", 5_100_000),
+            self._cache_entry(22011, "refs/heads/main", f"scip-ts-node-modules-ts-vscode-Linux-X64-node22-{h1}", "2027-01-01T01:00:00Z", "2027-01-01T01:00:00Z", 60_000_000),
+            self._cache_entry(22012, "refs/heads/main", f"scip-ts-node-modules-ts-vscode-Linux-X64-node22-{h2}", "2027-01-01T02:00:00Z", "2027-01-01T02:00:00Z", 61_000_000),
+            self._cache_entry(22013, "refs/heads/main", f"scip-ts-node-modules-ts-pulumi-Linux-X64-node22-{h1}", "2027-01-01T01:00:00Z", "2027-01-01T01:00:00Z", 70_000_000),
+        ]
+        now_iso = "2027-01-01T12:00:00Z"
+        plan = mod.plan_cache_pruning(caches, target_ref="refs/heads/main", keep=1, now=mod.parse_iso_timestamp(now_iso))
+        self.assertEqual({e["id"] for e in plan.kept}, {22002, 22004, 22012, 22013})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete}, {22001, 22003, 22011})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete if a.family == "scip-artifact"}, {22001, 22003})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete if a.family == "scip-ts-node-modules"}, {22011})

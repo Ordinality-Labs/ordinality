@@ -4,7 +4,7 @@
 Queries the GitHub Actions Caches API via `gh api`, groups managed entries on
 the target git ref (default: `refs/heads/main`) across managed cache families
 (`rust-target-*`, `v0-rust-*`, `cargo-registry-packed-*`, `codeql-rust-target-*`,
-`scip-cargo-target-*`, `scip-python-cli-*`, `scip-typescript-cli-*`,
+`scip-cargo-target-*`, `scip-artifact-*`, `scip-ts-node-modules-*`, `scip-python-cli-*`, `scip-typescript-cli-*`,
 `spannercg-cli-*`, `action-build`, `cargo-deny-advisory-db-*`, `sentry-sidecar`,
 `ord-tui-target-*`, `ord-mcp-target-*`, `aws-lc-prefix-*`,
 `aws-lc-primitive-boundary-*`, `appliance-builder-base-*`, `node-cache-*`,
@@ -54,17 +54,14 @@ DEFAULT_STALE_HEAD_GRACE_MINUTES = 10
 DEFAULT_STALE_HEAD_HIGH_WATER_MIB = 8704
 
 LANE_KEY_RE = re.compile(r"^(rust-target-[^-]+-[^-]+-[^-]+)-")
-V0_RUST_KEY_RE = re.compile(
-    r"^(v0-rust-.+?-(?:Linux|Windows|macOS)(?:-(?:X64|X86|ARM64|ARM))?)-",
-    re.IGNORECASE,
-)
+V0_RUST_KEY_RE = re.compile(r"^(v0-rust-.+?-(?:Linux|Windows|macOS)(?:-(?:X64|X86|ARM64|ARM))?)-", re.IGNORECASE)
 CARGO_REGISTRY_PACKED_KEY_RE = re.compile(r"^(cargo-registry-packed-[^-]+-[^-]+)-")
 CODEQL_TARGET_KEY_RE = re.compile(r"^(codeql-rust-target-[^-]+-[^-]+)-")
 SCIP_CARGO_TARGET_KEY_RE = re.compile(r"^(scip-cargo-target-[^-]+(?:-[^-]+)*-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
+SCIP_ARTIFACT_KEY_RE = re.compile(r"^(scip-artifact-[^-]+(?:-[^-]+)*-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
+SCIP_TS_NODE_MODULES_KEY_RE = re.compile(r"^(scip-ts-node-modules-[^-]+(?:-[^-]+)*-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
 SCIP_CLI_KEY_RE = re.compile(r"^((?:scip-python-cli|scip-typescript-cli|spannercg-cli)-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
-ACTION_BUILD_KEY_RE = re.compile(
-    r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|ord-verify-provenance-build|ord-verify-provenance-deps|ord-verify-provenance-target|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-sign-target|pqvcs-build-firewall)-[^-]+-[^-]+)-"
-)
+ACTION_BUILD_KEY_RE = re.compile(r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|ord-verify-provenance-build|ord-verify-provenance-deps|ord-verify-provenance-target|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-sign-target|pqvcs-build-firewall)-[^-]+-[^-]+)-")
 ADVISORY_DB_KEY_RE = re.compile(r"^(cargo-deny-advisory-db-[^-]+-[^-]+)-")
 SENTRY_SIDECAR_KEY_RE = re.compile(r"^(sentry-sidecar-(?:target|cargo-registry-packed|cargo-registry)-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
 ORD_TUI_TARGET_KEY_RE = re.compile(r"^(ord-tui-target-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
@@ -107,7 +104,7 @@ def _is_immediate_pr_purge_key(key: Any) -> bool:
 
 FAMILY_ORDER = (
     "rust-target", "v0-rust", "cargo-registry-packed", "codeql-rust-target",
-    "scip-cargo-target", "scip-cli", "action-build", "cargo-deny-advisory-db",
+    "scip-cargo-target", "scip-artifact", "scip-ts-node-modules", "scip-cli", "action-build", "cargo-deny-advisory-db",
     "sentry-sidecar", "ord-tui-target", "ord-mcp-target", "ord-replay",
     "aws-lc-prefix", "zstd-prefix", "aws-lc-primitive-boundary", "appliance-builder-base",
     "node-cache", "rust-toolchain", "playwright-chromium", "playwright-venv",
@@ -146,6 +143,8 @@ _PREFIX_KEY_MATCHERS: tuple[tuple[str | tuple[str, ...], str, re.Pattern[str]], 
     ("cargo-registry-packed-", "cargo-registry-packed", CARGO_REGISTRY_PACKED_KEY_RE),
     ("codeql-rust-target-", "codeql-rust-target", CODEQL_TARGET_KEY_RE),
     ("scip-cargo-target-", "scip-cargo-target", SCIP_CARGO_TARGET_KEY_RE),
+    ("scip-artifact-", "scip-artifact", SCIP_ARTIFACT_KEY_RE),
+    ("scip-ts-node-modules-", "scip-ts-node-modules", SCIP_TS_NODE_MODULES_KEY_RE),
     (("scip-python-cli-", "scip-typescript-cli-", "spannercg-cli-"), "scip-cli", SCIP_CLI_KEY_RE),
     ((*PR_ACTION_BUILD_PURGE_PREFIXES, "ord-verify-proof-target-", "ord-verify-provenance-target-", "pqvcs-sign-target-", "pqvcs-build-firewall-"), "action-build", ACTION_BUILD_KEY_RE),
     ("cargo-deny-advisory-db-", "cargo-deny-advisory-db", ADVISORY_DB_KEY_RE),
@@ -603,7 +602,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Delete superseded or stale rust-target-*, v0-rust-*, cargo-registry-packed-*, codeql-rust-target-*, "
-            "scip-cargo-target-*, scip-python-cli-*, scip-typescript-cli-*, spannercg-cli-*, ord-verify-proof-build-*, "
+            "scip-cargo-target-*, scip-artifact-*, scip-ts-node-modules-*, scip-python-cli-*, scip-typescript-cli-*, spannercg-cli-*, ord-verify-proof-build-*, "
             "ord-verify-provenance-build-*, pqvcs-sign-build-*, pqvcs-build-firewall-*, cargo-deny-advisory-db-*, "
             "sentry-sidecar-target-*, sentry-sidecar-cargo-registry-*, ord-tui-target-*, aws-lc-prefix-*, "
             "aws-lc-primitive-boundary-*, appliance-builder-base-*, node-cache-*, rust-toolchain-*, "
