@@ -35,18 +35,175 @@ const sha256CspHash = content => `'sha256-${createHash('sha256').update(content)
 
 export const SITE_LAYER_ORDER = '@layer control-primitives, site-base, control-states, site-overrides;';
 
+export const MARKETING_HTML_FILES = [
+  'layout.html', 'home.html', 'workflow.html', 'try.html',
+  'pricing.html', 'portal.html', 'docs.html', 'status.html', '404.html'
+];
+
+export const MARKETING_JS_FILES = [
+  'site.js', 'site-widgets.js', 'site-try-engine.js', 'site-try.js',
+  'site-pages.js', 'site-billing.js'
+];
+
+const ALWAYS_RETAINED_CLASSES = new Set([
+  'btn', 'tab', 'pill-control', 'icon-btn', 'input-control', 'is-active', 'is-selected'
+]);
+
+export function collectMarketingClasses(htmlSources, jsSources) {
+  const classes = new Set(ALWAYS_RETAINED_CLASSES);
+  for (const html of htmlSources) {
+    for (const m of html.matchAll(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+      for (const cls of (m[1] ?? m[2] ?? '').split(/\s+/)) if (cls) classes.add(cls);
+    }
+  }
+  for (const js of jsSources) {
+    for (const m of js.matchAll(/["'`]([^"'`\n]{1,240})["'`]/g)) {
+      for (const tok of m[1].matchAll(/[a-zA-Z_-][a-zA-Z0-9_-]*/g)) classes.add(tok[0]);
+    }
+  }
+  return classes;
+}
+
+function findMatchingClose(str, openIdx, openCh, closeCh) {
+  let depth = 0, quote = null;
+  for (let i = openIdx; i < str.length; i += 1) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < str.length) { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === openCh) depth += 1;
+    else if (ch === closeCh && --depth === 0) return i;
+  }
+  return -1;
+}
+
+function splitTopLevelCommas(str) {
+  const parts = [];
+  let start = 0, paren = 0, bracket = 0, quote = null;
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < str.length) { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '(') paren += 1;
+    else if (ch === ')') paren = Math.max(0, paren - 1);
+    else if (ch === '[') bracket += 1;
+    else if (ch === ']') bracket = Math.max(0, bracket - 1);
+    else if (ch === ',' && paren === 0 && bracket === 0) {
+      const part = str.slice(start, i).trim();
+      if (part) parts.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = str.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function hasExcludedTokenOutsideWhere(fragment, usedClasses) {
+  let stripped = '', bracket = 0, quote = null;
+  for (let i = 0; i < fragment.length; i += 1) {
+    const ch = fragment[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < fragment.length) { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '[') { bracket += 1; continue; }
+    if (ch === ']') { bracket = Math.max(0, bracket - 1); continue; }
+    if (bracket === 0) stripped += ch;
+  }
+  if (/#view-action-log(?![a-zA-Z0-9_-])/.test(stripped)) return true;
+  for (const m of stripped.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
+    if (!usedClasses.has(m[1])) return true;
+  }
+  return false;
+}
+
+function pruneSelectorItem(sel, usedClasses) {
+  const trimmed = sel.trim();
+  if (!trimmed) return null;
+  let out = '', plain = '', i = 0;
+  while (i < trimmed.length) {
+    if (trimmed.startsWith(':where(', i)) {
+      const close = findMatchingClose(trimmed, i + 6, '(', ')');
+      if (close === -1) return trimmed;
+      const innerPruned = pruneSelectorList(trimmed.slice(i + 7, close), usedClasses);
+      if (!innerPruned) return null;
+      out += `:where(${innerPruned})`;
+      i = close + 1;
+    } else {
+      out += trimmed[i];
+      plain += trimmed[i];
+      i += 1;
+    }
+  }
+  return hasExcludedTokenOutsideWhere(plain, usedClasses) ? null : out;
+}
+
+function pruneSelectorList(listText, usedClasses) {
+  const kept = [];
+  for (const item of splitTopLevelCommas(listText)) {
+    const pruned = pruneSelectorItem(item, usedClasses);
+    if (pruned) kept.push(pruned);
+  }
+  return kept.join(', ');
+}
+
+export function pruneControlStatesCss(cssText, usedClasses) {
+  const cleaned = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const out = [];
+  let i = 0;
+  while (i < cleaned.length) {
+    while (i < cleaned.length && /\s/.test(cleaned[i])) i += 1;
+    if (i >= cleaned.length) break;
+    const brace = cleaned.indexOf('{', i);
+    const semi = cleaned.indexOf(';', i);
+    if (semi !== -1 && (brace === -1 || semi < brace)) {
+      out.push(cleaned.slice(i, semi + 1).trim());
+      i = semi + 1;
+      continue;
+    }
+    if (brace === -1) break;
+    const header = cleaned.slice(i, brace).trim();
+    const close = findMatchingClose(cleaned, brace, '{', '}');
+    if (close === -1) break;
+    const body = cleaned.slice(brace + 1, close);
+    i = close + 1;
+    if (/^@layer\b/i.test(header)) {
+      const inner = pruneControlStatesCss(body, usedClasses);
+      if (inner) out.push(`${header} {\n${inner}\n}`);
+    } else {
+      const prunedHeader = pruneSelectorList(header, usedClasses);
+      if (prunedHeader) out.push(`${prunedHeader} {${body}}`);
+    }
+  }
+  return out.join('\n');
+}
+
 export function buildRouteStyles({
   tokensCss, controlStatesCss, siteCssRaw, siteSandboxCss,
-  sitePagesCss, siteTryCss, siteChartCss, sitePortalCss, layout, wrapInlineStyle
+  sitePagesCss, siteTryCss, siteChartCss, sitePortalCss, layout,
+  marketingHtml = [], marketingJs = [], wrapInlineStyle
 }) {
   const fullSiteCss = [siteCssRaw, siteSandboxCss, sitePagesCss, siteTryCss, siteChartCss].join('\n');
   const siteCssInlined = stripControlStatesImport(fullSiteCss);
   const siteBaseCss = stripControlStatesImport(siteCssRaw);
+  const prunedControlStatesCss = (marketingHtml.length || marketingJs.length)
+    ? pruneControlStatesCss(controlStatesCss, collectMarketingClasses(marketingHtml, marketingJs))
+    : controlStatesCss;
   const wrap = wrapInlineStyle ??
-    (css => `<style>${minifyCss(`${SITE_LAYER_ORDER}\n${tokensCss}\n${controlStatesCss}\n${css}`)}</style>`);
+    ((siteCss, prunedCss) => `<style>${minifyCss(`${SITE_LAYER_ORDER}\n${tokensCss}\n${prunedCss}\n${siteCss}`)}</style>`);
 
   const compileStyle = extra => {
-    const tag = wrap(`${siteBaseCss}\n${stripControlStatesImport(extra)}`);
+    const tag = wrap(`${siteBaseCss}\n${stripControlStatesImport(extra)}`, prunedControlStatesCss);
     return { tag, hash: sha256CspHash(tag.slice(7, -8)) };
   };
 
@@ -99,10 +256,8 @@ function extractRouteCliFixtures(html, attr, tryFixtures, label) {
 }
 
 export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtures }) {
-  const [siteJsRaw, siteWidgetsRaw, siteTryEngineRaw, siteTryRaw, sitePagesRaw, siteBillingRaw] = [
-    'site.js', 'site-widgets.js', 'site-try-engine.js', 'site-try.js',
-    'site-pages.js', 'site-billing.js'
-  ].map(read);
+  const [siteJsRaw, siteWidgetsRaw, siteTryEngineRaw, siteTryRaw, sitePagesRaw, siteBillingRaw] =
+    MARKETING_JS_FILES.map(read);
 
   const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
   const wfFixturesMarker = '/*__WORKFLOW_PROOF_FIXTURES__*/ {}';
