@@ -825,12 +825,12 @@ fn loose_framing_spec_coverage_rejects_drift() {
     );
 }
 
-fn collect_vector_txt_files_rec(root: &Path, dir: &Path, out: &mut BTreeSet<String>) {
+fn collect_vector_files_rec(root: &Path, dir: &Path, out: &mut BTreeSet<String>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            collect_vector_txt_files_rec(root, &path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("txt") {
+            collect_vector_files_rec(root, &path, out);
+        } else if path.extension().is_some_and(|e| e == "txt" || e == "json") {
             let rel = path
                 .strip_prefix(root)
                 .expect("vector file under vectors root")
@@ -841,12 +841,12 @@ fn collect_vector_txt_files_rec(root: &Path, dir: &Path, out: &mut BTreeSet<Stri
     }
 }
 
-fn collect_vector_txt_files(vectors_root: &Path) -> BTreeSet<String> {
+fn collect_vector_files(vectors_root: &Path) -> BTreeSet<String> {
     let mut files = BTreeSet::new();
-    collect_vector_txt_files_rec(vectors_root, vectors_root, &mut files);
+    collect_vector_files_rec(vectors_root, vectors_root, &mut files);
     assert!(
         !files.is_empty(),
-        "expected .txt vector files under {}",
+        "expected .txt or .json vector files under {}",
         vectors_root.display()
     );
     files
@@ -893,7 +893,7 @@ fn vector_pattern_matches(pattern: &str, rel_path: &str) -> bool {
     }
 }
 
-/// Verifies that every `.txt` file under `crates/pqvcs-kernel/vectors/` is
+/// Verifies that every `.txt` and `.json` file under `crates/pqvcs-kernel/vectors/` is
 /// covered by Section 1.5 of `docs/format-spec/01-encoding.md` and that every
 /// listed path or `<dir>/*.txt` glob matches at least one vector file.
 fn verify_encoding_vector_table_coverage(
@@ -944,7 +944,7 @@ fn verify_encoding_vector_table_coverage(
 #[test]
 fn all_golden_vector_files_are_documented_in_encoding_spec() {
     let root = repo_root();
-    let vector_files = collect_vector_txt_files(&root.join("crates/pqvcs-kernel/vectors"));
+    let vector_files = collect_vector_files(&root.join("crates/pqvcs-kernel/vectors"));
     let encoding_md = fs::read_to_string(root.join("docs/format-spec/01-encoding.md")).unwrap();
 
     if let Err(errors) = verify_encoding_vector_table_coverage(&vector_files, &encoding_md) {
@@ -958,7 +958,7 @@ fn all_golden_vector_files_are_documented_in_encoding_spec() {
 #[test]
 fn encoding_vector_table_coverage_rejects_drift() {
     let root = repo_root();
-    let vector_files = collect_vector_txt_files(&root.join("crates/pqvcs-kernel/vectors"));
+    let vector_files = collect_vector_files(&root.join("crates/pqvcs-kernel/vectors"));
     let encoding_md = fs::read_to_string(root.join("docs/format-spec/01-encoding.md")).unwrap();
 
     let encoding_without_pack_v3 = encoding_md.replace(", `pack/pack-v3.txt`", "");
