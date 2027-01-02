@@ -28,6 +28,7 @@ impl Default for GitConfig {
             object_format: ObjectFormat::Sha1,
             ref_storage: RefStorage::Files,
             sparse_checkout: false,
+            sparse_checkout_cone: None,
             partial_clone_remote: None,
             partial_clone_filter: None,
             worktree: None,

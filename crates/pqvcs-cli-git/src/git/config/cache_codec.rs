@@ -38,7 +38,7 @@ pub fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 #[doc(hidden)]
 pub fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "13");
+    line(&mut out, "format", "14");
     line(
         &mut out,
         "version",
@@ -130,6 +130,11 @@ pub fn render_cache(cache: &Cache) -> String {
         &mut out,
         "sparse_checkout",
         bool_text(cache.config.sparse_checkout),
+    );
+    line(
+        &mut out,
+        "sparse_checkout_cone",
+        render_option_bool(cache.config.sparse_checkout_cone),
     );
     line(
         &mut out,
@@ -318,6 +323,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut object_format = None;
     let mut ref_storage = None;
     let mut sparse_checkout = None;
+    let mut sparse_checkout_cone = None;
     let mut partial_clone_remote = None;
     let mut partial_clone_filter = None;
     let mut worktree = None;
@@ -352,7 +358,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
         }
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "13")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "14")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "git_dir" => {
@@ -379,6 +385,9 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             "object_format" => set_once(&mut object_format, parse_cache_object_format(value)?)?,
             "ref_storage" => set_once(&mut ref_storage, parse_cache_ref_storage(value)?)?,
             "sparse_checkout" => set_once(&mut sparse_checkout, parse_cache_bool(value)?)?,
+            "sparse_checkout_cone" => {
+                set_once(&mut sparse_checkout_cone, parse_option_bool(value)?)?
+            }
             "partial_clone_remote" => {
                 set_once(&mut partial_clone_remote, parse_option_bytes(value)?)?
             }
@@ -492,6 +501,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             object_format: object_format?,
             ref_storage: ref_storage?,
             sparse_checkout: sparse_checkout?,
+            sparse_checkout_cone: sparse_checkout_cone?,
             partial_clone_remote: partial_clone_remote.flatten(),
             partial_clone_filter: partial_clone_filter.flatten(),
             worktree: worktree?,
@@ -553,6 +563,25 @@ fn parse_cache_bool(value: &str) -> Option<bool> {
     match value {
         "true" => Some(true),
         "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Renders an optional cache Boolean.
+fn render_option_bool(value: Option<bool>) -> &'static str {
+    match value {
+        None => "none",
+        Some(true) => "true",
+        Some(false) => "false",
+    }
+}
+
+/// Parses a strict optional cache Boolean.
+fn parse_option_bool(value: &str) -> Option<Option<bool>> {
+    match value {
+        "none" => Some(None),
+        "true" => Some(Some(true)),
+        "false" => Some(Some(false)),
         _ => None,
     }
 }
