@@ -23,6 +23,7 @@ from typing import Any, TextIO
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 try:
+    from scripts import ci_scope_automation_head as _auto_head_mod
     from scripts import ci_scope_graph as _graph_mod
     from scripts import ci_scope_graph_cache as _graph_cache_mod
     from scripts import ci_scope_lock_diff as _lock_diff_mod
@@ -30,6 +31,7 @@ try:
     from scripts.automation import run_tests as _run_tests_mod
 except ModuleNotFoundError:
     site.addsitedir(str(_REPO_ROOT))
+    from scripts import ci_scope_automation_head as _auto_head_mod
     from scripts import ci_scope_graph as _graph_mod
     from scripts import ci_scope_graph_cache as _graph_cache_mod
     from scripts import ci_scope_lock_diff as _lock_diff_mod
@@ -275,7 +277,27 @@ class HelperDispatcher:
         if paths is None:
             return {"ok": False, "error": "invalid automation_modules paths"}
         discovered = self._get_discovered_modules()
-        selected = _run_tests_mod.select_modules_for_paths(paths, discovered)
+        repo_root = req.get("repo_root")
+        head_sha = req.get("head_sha")
+        base_sha = req.get("base_sha", "")
+        new_tests: frozenset[str] = frozenset()
+        new_exact: dict[str, tuple[str, ...]] = {}
+        if (
+            isinstance(repo_root, str)
+            and repo_root
+            and isinstance(head_sha, str)
+            and head_sha
+            and isinstance(base_sha, str)
+        ):
+            new_tests, new_exact = _auto_head_mod.inspect_head_automation_additions(
+                Path(repo_root), head_sha, paths, discovered, base_sha=base_sha
+            )
+        selected = _run_tests_mod.select_modules_for_paths(
+            paths,
+            discovered,
+            new_test_modules=new_tests,
+            new_exact_path_modules=new_exact,
+        )
         formatted = _run_tests_mod.format_selected_modules(selected, discovered)
         return {"ok": True, "automation_modules": formatted}
 
