@@ -32,8 +32,9 @@ pulumi config set manageBillingService false
 # Required: set the GCP Workload Identity Pool resource path (preview/up fails if missing or placeholder):
 pulumi config set wifPoolName projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL_ID>
 
-# Recommended: set the verified HTTPS Stitch snapshot endpoint so Pulumi manages `STITCH_API_URL`
-# and Stitch Loop Sync transitions from --dry-run fallback to live --update publishing:
+# Required: set the verified HTTPS Stitch snapshot endpoint (preview/up fails if missing,
+# non-HTTPS, containing credentials, or using a placeholder/localhost host) so Pulumi always
+# manages `STITCH_API_URL` and Stitch Loop Sync runs live `--update` publishing:
 pulumi config set stitchApiUrl https://<YOUR_STITCH_INGESTION_HOST>/v1/snapshots
 
 # Authenticate `@pulumi/github` with a GitHub token that can write repository Actions variables
@@ -54,7 +55,7 @@ Two isolated Google Cloud service accounts and the Stitch endpoint are configure
 - `GCP_WIF_PROVIDER`: full Workload Identity Provider resource name (`projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL_ID>/providers/<PROVIDER_ID>`).
 - `GCP_WIF_INDEX_SERVICE_ACCOUNT` (managed by Pulumi): dedicated write service account (account ID `spannercg-index-writer` in project `ordinality-spannercg`, exported as `outSpannercgIndexServiceAccountEmail`), granted `roles/spanner.databaseUser` on `ordinality-spannercg` / `spannercg-free` (use `spannercgIndexSpannerRole=roles/spanner.databaseAdmin` only if initial graph database creation is required) and bound via `roles/iam.workloadIdentityUser` to `principal://iam.googleapis.com/<WIF_POOL>/subject/repo:Ordinality-Labs/ordinality:ref:refs/heads/main`. Used exclusively by `.github/workflows/spannercg-scip-index.yml` and incremental indexing in `.github/workflows/stitch-loop-sync.yml`.
 - `GCP_WIF_SERVICE_ACCOUNT`: dedicated read-only service account restricted to SpannerCG status queries (`roles/spanner.databaseReader` on `spannercg-free`). Never granted Spanner database write permissions; used only by status queries in `.github/workflows/stitch-loop-sync.yml`.
-- `STITCH_API_URL` (managed by Pulumi when `stitchApiUrl` is configured): verified non-placeholder `https://` Stitch snapshot ingestion endpoint.
+- `STITCH_API_URL` (managed by Pulumi; required via `stitchApiUrl`): verified non-placeholder `https://` Stitch snapshot ingestion endpoint.
 
 Before merging fail-closed workflow changes (and immediately after running `pulumi up`), run the read-only verification command to confirm all four GitHub Actions repository variables are present, well-formed, and keep read/write service accounts distinct:
 

@@ -1,15 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const stackEntryPath = path.resolve(__dirname, "..", "bin", "index.js");
+const devStackConfigPath = path.resolve(__dirname, "..", "Pulumi.dev.yaml");
 
 const SAMPLE_WIF_POOL =
     "projects/123456789012/locations/global/workloadIdentityPools/github-actions";
+const SAMPLE_STITCH_API_URL = "https://stitch.ordinality.dev/v1/snapshots";
 
 function resolveOutput(output) {
     return new Promise((resolve) => {
@@ -93,12 +96,33 @@ test("fails with clear error when wifPoolName is malformed or uses placeholders"
     }
 });
 
-test("fails with clear error when stitchApiUrl uses a placeholder or non-https host", async () => {
+test("fails with clear error when stitchApiUrl is missing or blank", async () => {
+    for (const configMap of [
+        {
+            "gcp:project": "ordinality-spannercg",
+            "ordinality-infra:wifPoolName": SAMPLE_WIF_POOL,
+        },
+        {
+            "gcp:project": "ordinality-spannercg",
+            "ordinality-infra:wifPoolName": SAMPLE_WIF_POOL,
+            "ordinality-infra:stitchApiUrl": "   ",
+        },
+    ]) {
+        await assert.rejects(
+            () => loadStackWithConfig(configMap),
+            /Missing required Pulumi config `stitchApiUrl`/,
+        );
+    }
+});
+
+test("fails with clear error when stitchApiUrl uses a placeholder, credentials, or non-https host", async () => {
     for (const badUrl of [
         "http://stitch.ordinality.dev/v1/snapshots",
         "https://stitch.example/v1/snapshots",
         "https://example.com/v1/snapshots",
         "https://localhost/v1/snapshots",
+        "https://<YOUR_STITCH_INGESTION_HOST>/v1/snapshots",
+        "https://user:pass@stitch.ordinality.dev/v1/snapshots",
         "not-a-url",
     ]) {
         await assert.rejects(
@@ -193,6 +217,7 @@ test("registers zero pqvcs-billing-service resources when manageBillingService i
     const { exportsObj, createdResources } = await loadStackWithConfig({
         "gcp:project": "ordinality-spannercg",
         "ordinality-infra:wifPoolName": SAMPLE_WIF_POOL,
+        "ordinality-infra:stitchApiUrl": SAMPLE_STITCH_API_URL,
         "ordinality-infra:manageBillingService": "false",
         "ordinality-infra:billingDnsZoneName": "ordinality-dev-zone",
         "ordinality-infra:stripeTeamPriceId": "price_team_live_123",
@@ -213,24 +238,20 @@ test("registers zero pqvcs-billing-service resources when manageBillingService i
     assert.ok(spannerInstance, "expected protected spannercg-free Spanner instance");
 });
 
-test("manages GCP_WIF_INDEX_SERVICE_ACCOUNT even when optional stitchApiUrl is omitted", async () => {
-    const { exportsObj, createdResources } = await loadStackWithConfig({
-        "gcp:project": "ordinality-spannercg",
-        "ordinality-infra:wifPoolName": SAMPLE_WIF_POOL,
-    });
-
-    assert.equal(exportsObj.outStitchApiUrlConfigured, false);
-    const githubVars = createdResources.filter(
-        (r) => r.type === "github:index/actionsVariable:ActionsVariable",
-    );
-    assert.equal(githubVars.length, 1);
-    assert.equal(githubVars[0].inputs.variableName, "GCP_WIF_INDEX_SERVICE_ACCOUNT");
+test("Pulumi.dev.yaml keeps manageBillingService false and documents required non-secret WIF and Stitch keys", () => {
+    const devYaml = fs.readFileSync(devStackConfigPath, "utf8");
+    assert.match(devYaml, /^\s*ordinality-infra:manageBillingService:\s*"false"\s*$/m);
+    assert.match(devYaml, /pulumi config set wifPoolName /);
+    assert.match(devYaml, /pulumi config set stitchApiUrl /);
+    assert.doesNotMatch(devYaml, /^\s*github:token:/m);
+    assert.doesNotMatch(devYaml, /^\s*ordinality-infra:stitchApiKey:/m);
 });
 
 test("provisions pqvcs-billing-service on Cloud Run with Secret Manager mounts, GCS state bucket, and domain mapping when manageBillingService is true", async () => {
     const { exportsObj, createdResources } = await loadStackWithConfig({
         "gcp:project": "ordinality-spannercg",
         "ordinality-infra:wifPoolName": SAMPLE_WIF_POOL,
+        "ordinality-infra:stitchApiUrl": SAMPLE_STITCH_API_URL,
         "ordinality-infra:manageBillingService": "true",
         "ordinality-infra:billingDnsZoneName": "ordinality-dev-zone",
         "ordinality-infra:stripeTeamPriceId": "price_team_live_123",
