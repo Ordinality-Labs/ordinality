@@ -17,7 +17,7 @@ use super::super::log::print_paged;
 use super::super::wc_overlay::resolve_read_only_revision;
 use super::super::{open_index_read_only, RunContext};
 use super::{
-    bytes_to_json_str, flatten_revision_tree, matches_any_filter, normalize_path_filters,
+    bytes_to_json_str, flatten_revision_tree_scoped, matches_any_filter, normalize_path_filters,
     resolve_path_filters, FileSearchArgs,
 };
 use crate::display::{escape, shell_quote};
@@ -25,6 +25,7 @@ use crate::error::CliError;
 use crate::json;
 use crate::repo::LockMode;
 use crate::term::Style;
+use crate::wc::portable::NameFolding;
 
 /// Searches tracked text files in a revision tree for a pattern.
 pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -49,10 +50,32 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let bridge = super::super::warn_if_git_stale(ctx, &repo, &idx);
     let resolved =
         resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &filters, bridge)?;
-    let rev_id = resolved.rev_id;
-    let change = load_change(&resolved.overlay, &rev_id)?;
-    let entries = flatten_revision_tree(&resolved.overlay, &change.tree)?;
-    let resolved_filters = resolve_path_filters(&entries, &filters, folding)?;
+    search_from_store(
+        &resolved.overlay,
+        &resolved.rev_id,
+        args,
+        &matcher,
+        &mut scratch,
+        &filters,
+        folding,
+        ctx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn search_from_store(
+    store: &dyn ObjectStore,
+    rev_id: &ObjectId,
+    args: &FileSearchArgs,
+    matcher: &PatternMatcher,
+    scratch: &mut PatternScratch,
+    filters: &[Vec<u8>],
+    folding: NameFolding,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
+    let change = load_change(store, rev_id)?;
+    let entries = flatten_revision_tree_scoped(store, &change.tree, filters, folding)?;
+    let resolved_filters = resolve_path_filters(&entries, filters, folding)?;
 
     if ctx.is_json() {
         let rev_hex = hex::encode(rev_id.digest());
@@ -63,12 +86,12 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
                 data.field_str("revision", &rev_hex);
                 data.field_str("pattern", &args.pattern);
                 data.field_array("matches", |arr| -> Result<(), CliError> {
-                    for (path, entry) in &entries {
+                    for (path, entry) in entries.iter() {
                         if !matches_any_filter(path, &resolved_filters) {
                             continue;
                         }
                         if entry.kind == EntryKind::Conflict {
-                            skipped_conflicted.push(path.as_slice());
+                            skipped_conflicted.push(path);
                             continue;
                         }
                         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
@@ -76,10 +99,10 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
                         }
                         let path_str = bytes_to_json_str(path);
                         search_file_streaming_with_scratch(
-                            &resolved.overlay,
+                            store,
                             &entry.target,
-                            &matcher,
-                            &mut scratch,
+                            matcher,
+                            scratch,
                             |line_no, line| {
                                 let line_no = u64::try_from(line_no).unwrap_or(0);
                                 let line_str = bytes_to_json_str(line);
@@ -122,12 +145,12 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut emitted_any_group = false;
     let mut spans: Vec<Range<usize>> = Vec::new();
 
-    for (path, entry) in &entries {
+    for (path, entry) in entries.iter() {
         if !matches_any_filter(path, &resolved_filters) {
             continue;
         }
         if entry.kind == EntryKind::Conflict {
-            skipped_conflicted.push(path.as_slice());
+            skipped_conflicted.push(path);
             continue;
         }
         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
@@ -136,8 +159,8 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         let styled_path = style.path(&escape(path));
         if args.files_with_matches {
             let mut matched = false;
-            stream_text_lines(&resolved.overlay, &entry.target, |_line_no, line| {
-                if matcher.is_match_with_scratch(line, &mut scratch) {
+            stream_text_lines(store, &entry.target, |_line_no, line| {
+                if matcher.is_match_with_scratch(line, scratch) {
                     matched = true;
                     ControlFlow::Break(())
                 } else {
@@ -149,8 +172,8 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         } else if args.count {
             let mut match_count = 0usize;
-            stream_text_lines(&resolved.overlay, &entry.target, |_line_no, line| {
-                if matcher.is_match_with_scratch(line, &mut scratch) {
+            stream_text_lines(store, &entry.target, |_line_no, line| {
+                if matcher.is_match_with_scratch(line, scratch) {
                     match_count = match_count.saturating_add(1);
                 }
                 ControlFlow::Continue(())
@@ -169,11 +192,11 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
             let mut after_remaining = 0usize;
             let mut last_emitted_line: Option<usize> = None;
 
-            stream_text_lines(&resolved.overlay, &entry.target, |line_no, line| {
+            stream_text_lines(store, &entry.target, |line_no, line| {
                 let matched = if style.is_enabled() {
-                    matcher.match_and_find_spans(line, &mut scratch, &mut spans)
+                    matcher.match_and_find_spans(line, scratch, &mut spans)
                 } else {
-                    matcher.is_match_with_scratch(line, &mut scratch)
+                    matcher.is_match_with_scratch(line, scratch)
                 };
                 if matched {
                     let first_block_line = before_buf.front().map_or(line_no, |(n, _)| *n);
