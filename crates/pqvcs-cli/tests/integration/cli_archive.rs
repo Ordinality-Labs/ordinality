@@ -2,10 +2,14 @@
 
 use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
+use std::io;
 
 use aws_lc_rs::digest::{digest, SHA256};
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::CliError;
+use pqvcs_cli_inspect::commands::archive::{run_with_terminal_and_input_for_test, ArchiveArgs};
+use pqvcs_cli_runtime::run_context::OutputBuffer;
 use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind};
 use pqvcs_kernel::record::op_type;
 
@@ -474,4 +478,238 @@ fn archive_refuses_json_on_stdout_unsafe_prefix_and_conflicts_without_partial_ou
         "{sub_json}"
     );
     assert!(sub_json.contains("\"entry_count\":2"), "{sub_json}");
+    assert!(
+        stderr(&sub_res).is_empty(),
+        "unexpected stderr in --json mode: {}",
+        stderr(&sub_res)
+    );
+}
+
+#[test]
+fn archive_tty_refusal_overwrite_confirmation_dry_run_and_submodule_warnings() {
+    let mut b = Built::new_default("archive-safety-ux");
+    let clean_blob = b.blob(b"hello archive\n");
+    let sub_target = b.blob(b"gitlink");
+    let vendor_tree = b.tree(&[(b"sub", EntryKind::Submodule, &sub_target)]);
+    let root_tree = b.tree(&[
+        (b"README.md", EntryKind::File, &clean_blob),
+        (b"vendor", EntryKind::Directory, &vendor_tree),
+    ]);
+    let rev = b.change_with_parents(
+        ChangeId([5; 16]),
+        &[],
+        &root_tree,
+        b"with submodule",
+        1_700_000_000_000,
+    );
+    b.record_wc(By::You, op_type::INIT, &rev);
+    let rev_hex = hex::encode(rev.digest());
+    let ord = b.finish();
+
+    // 1. Bare `ord archive` on an interactive TTY refuses to write raw bytes.
+    let tty_out = OutputBuffer::default();
+    let tty_err = OutputBuffer::default();
+    let tty_ctx = ord
+        .run_context()
+        .with_output_buffers(tty_out.clone(), tty_err.clone());
+    let mut empty_in = io::Cursor::new(Vec::<u8>::new());
+    let bare_args = ArchiveArgs {
+        rev: Some(rev_hex[..12].to_owned()),
+        ..ArchiveArgs::default()
+    };
+    let tty_res =
+        run_with_terminal_and_input_for_test(&bare_args, &tty_ctx, true, true, &mut empty_in)
+            .unwrap_err();
+    assert!(matches!(tty_res, CliError::InvalidUsage(_)), "{tty_res:?}");
+    assert!(
+        tty_out.take_bytes().is_empty(),
+        "TTY refusal must write zero bytes to stdout"
+    );
+    let tty_msg = tty_res.to_string();
+    assert!(tty_msg.contains("-o <PATH>"), "{tty_msg}");
+    assert!(tty_msg.contains("redirect stdout"), "{tty_msg}");
+
+    // 2. Existing `-o` target: interactive `[y/N]` decline leaves file intact, `y` overwrites.
+    let existing = ord.work().join("release.tar");
+    fs::write(&existing, b"sentinel-old-release").unwrap();
+    let overwrite_args = ArchiveArgs {
+        rev: Some(rev_hex[..12].to_owned()),
+        output: Some(existing.clone()),
+        ..ArchiveArgs::default()
+    };
+
+    let decline_out = OutputBuffer::default();
+    let decline_err = OutputBuffer::default();
+    let decline_ctx = ord
+        .run_context()
+        .with_output_buffers(decline_out.clone(), decline_err.clone());
+    let mut no_in = io::Cursor::new(b"n\n".to_vec());
+    run_with_terminal_and_input_for_test(&overwrite_args, &decline_ctx, true, true, &mut no_in)
+        .unwrap();
+    assert_eq!(
+        fs::read(&existing).unwrap(),
+        b"sentinel-old-release",
+        "declining overwrite must leave existing file intact"
+    );
+    let decline_text = String::from_utf8(decline_out.take_bytes()).unwrap();
+    assert!(decline_text.contains("[y/N]"), "{decline_text}");
+    assert!(decline_text.contains("Cancelled"), "{decline_text}");
+
+    // Non-interactive and `--json` fail closed without `--force` or `--yes`.
+    let non_int = ord.run_in_process([
+        "archive",
+        "--rev",
+        &rev_hex[..12],
+        "-o",
+        existing.to_str().unwrap(),
+    ]);
+    assert_ne!(non_int.status.code(), Some(0));
+    assert_eq!(fs::read(&existing).unwrap(), b"sentinel-old-release");
+    assert!(
+        stderr(&non_int).contains("confirmation") || stderr(&non_int).contains("--yes"),
+        "{}",
+        stderr(&non_int)
+    );
+
+    let json_fail = ord.run_in_process([
+        "archive",
+        "--rev",
+        &rev_hex[..12],
+        "-o",
+        existing.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(json_fail.status.code(), Some(0));
+    assert_eq!(fs::read(&existing).unwrap(), b"sentinel-old-release");
+    assert!(
+        json_fail.stdout.is_empty(),
+        "stdout must be empty on --json overwrite refusal"
+    );
+    assert!(
+        stderr(&json_fail).contains("confirmation_required"),
+        "{}",
+        stderr(&json_fail)
+    );
+
+    // Interactive `y` overwrites the file and emits human submodule warning on stderr.
+    let accept_out = OutputBuffer::default();
+    let accept_err = OutputBuffer::default();
+    let accept_ctx = ord
+        .run_context()
+        .with_output_buffers(accept_out.clone(), accept_err.clone());
+    let mut yes_in = io::Cursor::new(b"y\n".to_vec());
+    run_with_terminal_and_input_for_test(&overwrite_args, &accept_ctx, true, true, &mut yes_in)
+        .unwrap();
+    let overwritten_bytes = fs::read(&existing).unwrap();
+    assert_ne!(overwritten_bytes, b"sentinel-old-release");
+    let accept_warn = String::from_utf8(accept_err.take_bytes()).unwrap();
+    assert!(accept_warn.contains("vendor/sub"), "{accept_warn}");
+    assert!(accept_warn.contains("empty directory"), "{accept_warn}");
+
+    // `--force` and `--yes` overwrite non-interactively (including `--json`).
+    fs::write(&existing, b"sentinel-before-force").unwrap();
+    let forced = ord.run_in_process([
+        "archive",
+        "--rev",
+        &rev_hex[..12],
+        "-o",
+        existing.to_str().unwrap(),
+        "--force",
+    ]);
+    assert_eq!(forced.status.code(), Some(0), "{}", stderr(&forced));
+    assert_eq!(fs::read(&existing).unwrap(), overwritten_bytes);
+    assert!(
+        stderr(&forced).contains("vendor/sub") && stderr(&forced).contains("empty directory"),
+        "{}",
+        stderr(&forced)
+    );
+
+    fs::write(&existing, b"sentinel-before-yes").unwrap();
+    let with_yes = ord.run_in_process([
+        "archive",
+        "--rev",
+        &rev_hex[..12],
+        "-o",
+        existing.to_str().unwrap(),
+        "--yes",
+        "--json",
+    ]);
+    assert_eq!(with_yes.status.code(), Some(0), "{}", stderr(&with_yes));
+    assert_eq!(fs::read(&existing).unwrap(), overwritten_bytes);
+    assert!(
+        stdout(&with_yes).contains("\"submodules\":[\"vendor/sub\"]"),
+        "{}",
+        stdout(&with_yes)
+    );
+    assert!(stderr(&with_yes).is_empty(), "{}", stderr(&with_yes));
+
+    // `--quiet` suppresses human summary and submodule warning.
+    let quiet_out = ord.work().join("quiet.tar");
+    let quiet_res = ord.run_in_process([
+        "--quiet",
+        "archive",
+        "--rev",
+        &rev_hex[..12],
+        "-o",
+        quiet_out.to_str().unwrap(),
+    ]);
+    assert_eq!(quiet_res.status.code(), Some(0), "{}", stderr(&quiet_res));
+    assert!(stdout(&quiet_res).is_empty(), "{}", stdout(&quiet_res));
+    assert!(stderr(&quiet_res).is_empty(), "{}", stderr(&quiet_res));
+
+    // 3. `--dry-run` / `-n` writes no files and reports format, entry count, overwrite status, and submodules.
+    let planned_new = ord.work().join("never-created.tar.gz");
+    let dry_new = ord.run_in_process([
+        "archive",
+        "--rev",
+        &rev_hex[..12],
+        "-o",
+        planned_new.to_str().unwrap(),
+        "-n",
+    ]);
+    assert_eq!(dry_new.status.code(), Some(0), "{}", stderr(&dry_new));
+    assert!(
+        !planned_new.exists(),
+        "--dry-run must not create destination file"
+    );
+    assert!(
+        stdout(&dry_new).contains("Dry-run: would write")
+            && stdout(&dry_new).contains("tar.gz")
+            && stdout(&dry_new).contains("2 entries"),
+        "{}",
+        stdout(&dry_new)
+    );
+    assert!(
+        stderr(&dry_new).contains("vendor/sub") && stderr(&dry_new).contains("empty directory"),
+        "{}",
+        stderr(&dry_new)
+    );
+
+    // Dry-run against an existing target reports overwrite status without failing closed or modifying the file.
+    fs::write(&existing, b"sentinel-dry-run").unwrap();
+    let dry_existing = ord.run_in_process([
+        "archive",
+        "--rev",
+        &rev_hex[..12],
+        "-o",
+        existing.to_str().unwrap(),
+        "--dry-run",
+        "--json",
+    ]);
+    assert_eq!(
+        dry_existing.status.code(),
+        Some(0),
+        "{}",
+        stderr(&dry_existing)
+    );
+    assert_eq!(fs::read(&existing).unwrap(), b"sentinel-dry-run");
+    let dry_json = stdout(&dry_existing);
+    assert!(dry_json.contains("\"dry_run\":true"), "{dry_json}");
+    assert!(dry_json.contains("\"would_overwrite\":true"), "{dry_json}");
+    assert!(dry_json.contains("\"format\":\"tar\""), "{dry_json}");
+    assert!(dry_json.contains("\"entry_count\":2"), "{dry_json}");
+    assert!(
+        dry_json.contains("\"submodules\":[\"vendor/sub\"]"),
+        "{dry_json}"
+    );
 }

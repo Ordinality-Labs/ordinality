@@ -2,6 +2,7 @@
 
 mod support;
 
+mod daemon_backup_restore_verify;
 mod daemon_concurrency;
 mod exit_drill;
 mod lifecycle;

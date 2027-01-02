@@ -87,13 +87,24 @@ fn html_contains_filters_causal_rail_branch_deltas_and_cli_recovery_commands() {
     assert!(
         html.contains("role=\"group\" aria-label=\"Ordinality operation timeline causal rail\"")
     );
-    assert!(html.contains("data-actor=\"human\""));
-    assert!(html.contains("data-actor=\"agent\""));
-    assert!(html.contains("data-actor=\"bridge\""));
+    assert!(html.contains("id=\"actor-filter\""));
+    assert!(html.contains("<option value=\"human\">Human</option>"));
+    assert!(html.contains("<option value=\"agent\">Agent</option>"));
+    assert!(html.contains("<option value=\"bridge\">Bridge</option>"));
     assert!(html.contains("id=\"type-filter\""));
     assert!(html.contains("id=\"run-filter\""));
     assert!(html.contains("id=\"hide-undone-toggle\""));
     assert!(html.contains("id=\"undone-chip\""));
+    assert!(html.contains("id=\"export-svg\""));
+    assert!(html.contains("id=\"copy-link\""));
+    assert!(html.contains("id=\"sidebar-splitter\""));
+    assert!(html.contains("role=\"separator\""));
+    assert!(html.contains("aria-valuemin=\"320\" aria-valuemax=\"640\""));
+    assert!(html.contains("@media (min-width: 1240px)"));
+    assert!(html.contains("range-compare-banner"));
+    assert!(html.contains("compare-pick-btn"));
+    assert!(html.contains("exportStandaloneSvg"));
+    assert!(html.contains("readHashState"));
     assert!(html.contains("ord op show "));
     assert!(html.contains("ord op diff --from "));
     assert!(html.contains("ord op restore "));
