@@ -18,8 +18,11 @@ use pqvcs_kernel::KernelError;
 use crate::commands::diff_core::PatchRenderMode;
 use crate::commands::dry_run::render_tree_diff_preview;
 use crate::commands::log_helpers::{prefix, type_name, warn_unreadable_key, HEX_PREFIX};
-use crate::commands::undo_helpers::{refuse_git_in_progress, working_copy_tree};
+use crate::commands::undo_helpers::{
+    diff_branches, refuse_git_in_progress, working_copy_tree, write_branch_deltas,
+};
 use crate::commands::{open_index_read_only, RunContext};
+use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_change_from_store, load_view};
 use crate::ops::{IndexedOp, OpIndex};
@@ -118,6 +121,7 @@ struct CandidateRow {
     op_hex: String,
     target_view_id: ObjectId,
     rendered: String,
+    search_text: String,
 }
 
 /// Runs the shared lock-free interactive operation picker using standard input
@@ -290,8 +294,9 @@ fn collect_candidates(
     let mut candidates = Vec::with_capacity(raw_rows.len());
     for (op_id, op_hex, target_view_id, time, op_type_label, signer, detail, is_undone) in raw_rows
     {
+        let undone_plain = if is_undone { "  (undone)" } else { "" };
         let undone = if is_undone {
-            style.dim("  (undone)")
+            style.dim(undone_plain)
         } else {
             String::new()
         };
@@ -308,11 +313,14 @@ fn collect_candidates(
         let rendered = format!(
             "{op_id_styled}  {time_styled}  {kind_styled}  {signer_styled}{detail}{undone}"
         );
+        let search_text =
+            format!("{op_hex}  {op_type_label}  {signer}{detail}{undone_plain}").to_lowercase();
         candidates.push(CandidateRow {
             op_id,
             op_hex,
             target_view_id,
             rendered,
+            search_text,
         });
     }
     Ok(candidates)
@@ -329,27 +337,30 @@ fn run_picker_loop(
 ) -> Result<Option<ObjectId>, CliError> {
     let style = ctx.presentation().style();
     let total = candidates.len();
-    let num_width = total.to_string().len();
-    let mut shown = page_size.min(total);
+    let mut active_filter: Option<String> = None;
+    let mut visible: Vec<usize> = (0..total).collect();
+    let mut shown = page_size.min(visible.len());
+    let mut num_width = visible.len().max(1).to_string().len();
     let mut preview_cache: HashMap<(usize, bool), String> = HashMap::new();
 
-    let header = format!(
-        "Select operation to {} (showing 1..{shown} of {total}):\n",
-        mode.header_verb()
-    );
-    write_bytes(output, style.header(&header).as_bytes())?;
-    print_candidate_range(output, candidates, 0, shown, num_width)?;
+    print_listing(
+        output,
+        mode,
+        active_filter.as_deref(),
+        candidates,
+        &visible,
+        shown,
+        total,
+        num_width,
+        style,
+    )?;
 
     let mut line = String::new();
     let cancel_line = format!("{}\n", mode.cancel_message());
     let empty_diff_line = format!("{}\n", style.dim("no working-copy path changes"));
 
     loop {
-        let prompt = if shown < total {
-            format!("Pick operation [1-{shown}, <prefix>, s <n>, d <n>, m (more), q]: ")
-        } else {
-            format!("Pick operation [1-{shown}, <prefix>, s <n>, d <n>, q]: ")
-        };
+        let prompt = format_picker_prompt(shown, visible.len(), active_filter.is_some());
         write_bytes(output, prompt.as_bytes())?;
         line.clear();
         let bytes_read = input.read_line(&mut line).map_err(|source| CliError::Io {
@@ -368,10 +379,31 @@ fn run_picker_loop(
             write_bytes(output, cancel_line.as_bytes())?;
             return Ok(None);
         }
+        if let Some(filter_cmd) = parse_filter_command(trimmed) {
+            active_filter = match filter_cmd {
+                FilterCommand::Clear => None,
+                FilterCommand::Set(query) => Some(query.to_owned()),
+            };
+            visible = filter_candidate_indices(candidates, active_filter.as_deref());
+            shown = page_size.min(visible.len());
+            num_width = visible.len().max(1).to_string().len();
+            print_listing(
+                output,
+                mode,
+                active_filter.as_deref(),
+                candidates,
+                &visible,
+                shown,
+                total,
+                num_width,
+                style,
+            )?;
+            continue;
+        }
         if trimmed.eq_ignore_ascii_case("m") || trimmed.eq_ignore_ascii_case("more") {
-            if shown < total {
-                let next_shown = shown.saturating_add(page_size).min(total);
-                print_candidate_range(output, candidates, shown, next_shown, num_width)?;
+            if shown < visible.len() {
+                let next_shown = shown.saturating_add(page_size).min(visible.len());
+                print_candidate_range(output, candidates, &visible, shown, next_shown, num_width)?;
                 shown = next_shown;
             } else {
                 write_bytes(output, b"no more operations to show\n")?;
@@ -386,6 +418,8 @@ fn run_picker_loop(
                         \x20 <prefix>  select operation by unique Op_ID prefix\n\
                         \x20 s <n>     show diffstat preview for operation <n>\n\
                         \x20 d <n>     show unified diff preview for operation <n>\n\
+                        \x20 /<query>  filter operations by type, signer, summary, or ID\n\
+                        \x20 /         clear active filter\n\
                         \x20 m         show more older operations\n\
                         \x20 q         cancel without making changes\n";
             write_bytes(output, help.as_bytes())?;
@@ -393,10 +427,11 @@ fn run_picker_loop(
         }
         if let Some((is_diff, idx_str)) = parse_preview_command(trimmed) {
             match parse_candidate_index(idx_str, shown)
-                .and_then(|idx| candidates.get(idx).map(|cand| (idx, cand)))
+                .and_then(|display_idx| visible.get(display_idx).copied())
+                .and_then(|cand_idx| candidates.get(cand_idx).map(|cand| (cand_idx, cand)))
             {
-                Some((idx, candidate)) => {
-                    let key = (idx, is_diff);
+                Some((cand_idx, candidate)) => {
+                    let key = (cand_idx, is_diff);
                     let rendered = if let Some(cached) = preview_cache.get(&key) {
                         cached.as_str()
                     } else {
@@ -411,15 +446,21 @@ fn run_picker_loop(
                     write_bytes(output, rendered.as_bytes())?;
                 }
                 None => {
-                    let msg = format!("invalid operation number '{idx_str}' (enter 1-{shown})\n");
+                    let msg = if shown == 0 {
+                        "no matching operations to preview; enter / to clear filter\n".to_owned()
+                    } else {
+                        let escaped = escape(idx_str.as_bytes());
+                        format!("invalid operation number '{escaped}' (enter 1-{shown})\n")
+                    };
                     write_bytes(output, msg.as_bytes())?;
                 }
             }
             continue;
         }
 
-        if let Some(candidate) =
-            parse_candidate_index(trimmed, shown).and_then(|idx| candidates.get(idx))
+        if let Some(candidate) = parse_candidate_index(trimmed, shown)
+            .and_then(|display_idx| visible.get(display_idx).copied())
+            .and_then(|cand_idx| candidates.get(cand_idx))
         {
             return Ok(Some(candidate.op_id.clone()));
         }
@@ -427,32 +468,150 @@ fn run_picker_loop(
         match resolve_candidate_prefix(candidates, trimmed) {
             PrefixMatch::Unique(op_id) => return Ok(Some(op_id)),
             PrefixMatch::Ambiguous => {
-                let msg = format!(
-                    "ambiguous prefix '{trimmed}'; enter more characters or a list number (1-{shown})\n"
-                );
+                let escaped = escape(trimmed.as_bytes());
+                let msg = if shown == 0 {
+                    format!(
+                        "ambiguous prefix '{escaped}'; enter more characters or / to clear filter\n"
+                    )
+                } else {
+                    format!(
+                        "ambiguous prefix '{escaped}'; enter more characters or a list number (1-{shown})\n"
+                    )
+                };
                 write_bytes(output, msg.as_bytes())?;
             }
             PrefixMatch::None => {
-                let msg = format!(
-                    "unknown selection '{trimmed}'; enter 1-{shown}, a unique Op_ID prefix, s <n>, d <n>, m, or q\n"
-                );
+                let escaped = escape(trimmed.as_bytes());
+                let msg = if shown == 0 {
+                    format!(
+                        "unknown selection '{escaped}'; enter a unique Op_ID prefix, /<filter>, /, or q\n"
+                    )
+                } else {
+                    format!(
+                        "unknown selection '{escaped}'; enter 1-{shown}, a unique Op_ID prefix, s <n>, d <n>, /<filter>, m, or q\n"
+                    )
+                };
                 write_bytes(output, msg.as_bytes())?;
             }
         }
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterCommand<'a> {
+    Clear,
+    Set(&'a str),
+}
+
+fn parse_filter_command(trimmed: &str) -> Option<FilterCommand<'_>> {
+    let rest = trimmed.strip_prefix('/')?;
+    let query = rest.trim();
+    if query.is_empty() {
+        Some(FilterCommand::Clear)
+    } else {
+        Some(FilterCommand::Set(query))
+    }
+}
+
+fn filter_candidate_indices(candidates: &[CandidateRow], query: Option<&str>) -> Vec<usize> {
+    match query {
+        None => (0..candidates.len()).collect(),
+        Some(q) => {
+            let needle = q.to_lowercase();
+            candidates
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.search_text.contains(&needle))
+                .map(|(idx, _)| idx)
+                .collect()
+        }
+    }
+}
+
+fn format_picker_prompt(shown: usize, visible_len: usize, has_filter: bool) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(8);
+    if shown > 0 {
+        parts.push(format!("1-{shown}"));
+    }
+    parts.push("<prefix>".to_owned());
+    if shown > 0 {
+        parts.push("s <n>".to_owned());
+        parts.push("d <n>".to_owned());
+    }
+    parts.push("/<filter>".to_owned());
+    if has_filter {
+        parts.push("/ (clear)".to_owned());
+    }
+    if shown < visible_len {
+        parts.push("m (more)".to_owned());
+    }
+    parts.push("q".to_owned());
+    format!("Pick operation [{}]: ", parts.join(", "))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn print_listing(
+    output: &mut dyn Write,
+    mode: OpPickerMode,
+    active_filter: Option<&str>,
+    candidates: &[CandidateRow],
+    visible: &[usize],
+    shown: usize,
+    total: usize,
+    num_width: usize,
+    style: Style,
+) -> Result<(), CliError> {
+    let matching = visible.len();
+    let header = match active_filter {
+        None if shown == 0 => format!(
+            "Select operation to {} (0 of {total}):\n",
+            mode.header_verb()
+        ),
+        None => format!(
+            "Select operation to {} (showing 1..{shown} of {total}):\n",
+            mode.header_verb()
+        ),
+        Some(query) => {
+            let escaped = escape(query.as_bytes());
+            if shown == 0 {
+                format!(
+                    "Select operation to {} (filter '{escaped}': 0 of {total} matching):\n",
+                    mode.header_verb()
+                )
+            } else {
+                format!(
+                    "Select operation to {} (filter '{escaped}': showing 1..{shown} of {matching} matching, {total} total):\n",
+                    mode.header_verb()
+                )
+            }
+        }
+    };
+    write_bytes(output, style.header(&header).as_bytes())?;
+    if shown == 0 && active_filter.is_some() {
+        let msg = format!(
+            "{}\n",
+            style.dim("no matching operations; enter / to clear filter")
+        );
+        write_bytes(output, msg.as_bytes())?;
+        return Ok(());
+    }
+    print_candidate_range(output, candidates, visible, 0, shown, num_width)
+}
+
 fn print_candidate_range(
     output: &mut dyn Write,
     candidates: &[CandidateRow],
+    visible: &[usize],
     start: usize,
     end: usize,
     num_width: usize,
 ) -> Result<(), CliError> {
     let mut buf = String::new();
-    for (idx, row) in candidates.iter().enumerate().take(end).skip(start) {
-        let num = idx.saturating_add(1);
-        let _ = writeln!(buf, "  {num:>num_width$}. {}", row.rendered);
+    for (display_idx, &cand_idx) in visible.iter().enumerate().take(end).skip(start) {
+        if let Some(row) = candidates.get(cand_idx) {
+            let num = display_idx.saturating_add(1);
+            let _ = writeln!(buf, "  {num:>num_width$}. {}", row.rendered);
+        }
     }
     write_bytes(output, buf.as_bytes())
 }
@@ -536,24 +695,23 @@ fn render_candidate_preview(
     refuse_git_in_progress(&repo, force)?;
     let idx = open_index_read_only(&repo)?;
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let missing_msg = match mode {
+        OpPickerMode::Undo => "undo requires the init operation first",
+        OpPickerMode::Restore => "op restore needs the init operation first",
+    };
+    let current = idx
+        .current_view()
+        .ok_or(KernelError::InvalidParams(missing_msg))?;
+    let current_view = load_view(&overlay, current)?;
     let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
     let from_tree = match scan.changed {
         Some((_, snap_rev)) => load_change_from_store(&overlay, &snap_rev)?.tree,
-        None => {
-            let missing_msg = match mode {
-                OpPickerMode::Undo => "undo requires the init operation first",
-                OpPickerMode::Restore => "op restore needs the init operation first",
-            };
-            let current = idx
-                .current_view()
-                .ok_or(KernelError::InvalidParams(missing_msg))?;
-            let current_view = load_view(&overlay, current)?;
-            working_copy_tree(&repo, &overlay, &current_view)?
-        }
+        None => working_copy_tree(&repo, &overlay, &current_view)?,
     };
     let target_view = load_view(&overlay, &candidate.target_view_id)?;
+    let branch_deltas = diff_branches(Some(&current_view), &target_view);
     let to_tree = working_copy_tree(&repo, &overlay, &target_view)?;
-    render_tree_diff_preview(
+    let tree_preview = render_tree_diff_preview(
         &overlay,
         &from_tree,
         &to_tree,
@@ -561,7 +719,13 @@ fn render_candidate_preview(
         is_diff,
         style,
         PatchRenderMode::TerminalSanitized,
-    )
+    )?;
+    let mut out = String::new();
+    if !branch_deltas.is_empty() {
+        write_branch_deltas(&mut out, &branch_deltas, style);
+    }
+    out.push_str(&tree_preview);
+    Ok(out)
 }
 
 fn write_bytes(output: &mut dyn Write, bytes: &[u8]) -> Result<(), CliError> {
