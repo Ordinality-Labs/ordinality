@@ -35,6 +35,7 @@ jobs:
       actions: read
       contents: write
       pull-requests: write
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -179,7 +180,6 @@ jobs:
 
       - name: Check GitHub App credentials for Windows PR publication
         id: app_credentials
-        if: steps.download.outputs.has_junits == 'true' && steps.refresh.outputs.drift_exceeded == 'true' && inputs.dry_run != true
         shell: bash
         env:
           HAS_APP_ID: ${{ secrets.SHARD_WEIGHTS_APP_ID != '' }}
@@ -188,8 +188,23 @@ jobs:
           set -euo pipefail
           if [[ "$HAS_APP_ID" == "true" && "$HAS_APP_PRIVATE_KEY" == "true" ]]; then
             echo "has_app_credentials=true" >> "$GITHUB_OUTPUT"
+            cred_status="healthy (GitHub App token minting enabled)"
           else
             echo "has_app_credentials=false" >> "$GITHUB_OUTPUT"
+            cred_status="missing (configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY for automated PRs)"
+            if [[ "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" ]]; then
+              echo "::warning title=Windows shard weights GitHub App credentials missing::SHARD_WEIGHTS_APP_ID (present=${HAS_APP_ID}) or SHARD_WEIGHTS_APP_PRIVATE_KEY (present=${HAS_APP_PRIVATE_KEY}) is unset; drift runs will fall back to branch preservation and tracking issues."
+            fi
+          fi
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "### GitHub App Credential Health (Windows)"
+              echo ""
+              echo "- \`SHARD_WEIGHTS_APP_ID\`: **$([[ "$HAS_APP_ID" == "true" ]] && echo configured || echo missing)**"
+              echo "- \`SHARD_WEIGHTS_APP_PRIVATE_KEY\`: **$([[ "$HAS_APP_PRIVATE_KEY" == "true" ]] && echo configured || echo missing)**"
+              echo "- Status: ${cred_status}"
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Mint GitHub App token for Windows PR publication
@@ -238,7 +253,8 @@ jobs:
             --pr-title "chore(ci): refresh Windows shard weights (max drift ${MAX_DELTA}s)" \
             --pr-body-file "$pr_body_file" \
             --drift-report "$DRIFT_REPORT" \
-            --artifact-name windows-shard-weights-refresh
+            --artifact-name windows-shard-weights-refresh \
+            --preserve-branch-on-pr-403
 
       - name: Upload refreshed Windows weights and drift report on PR preflight fallback
         if: steps.publish.outputs.fallback_artifacts == 'true'
@@ -250,6 +266,30 @@ jobs:
             ${{ steps.refresh.outputs.drift_report }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Open or update deduplicated Windows fallback tracking issue
+        id: fallback_issue
+        if: steps.publish.outputs.issue_alert == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+          CHANGED_KEYS: ${{ steps.refresh.outputs.changed_keys }}
+          DRIFT_THRESHOLD_SECS: ${{ inputs.drift_threshold_secs || '5.0' }}
+          COMPARE_URL: ${{ steps.publish.outputs.compare_url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/automation/shard_weights_fallback_issue.py \
+            --platform windows \
+            --repo "$GITHUB_REPOSITORY" \
+            --max-drift "$MAX_DELTA" \
+            --changed-keys "$CHANGED_KEYS" \
+            --drift-threshold-secs "$DRIFT_THRESHOLD_SECS" \
+            --artifact-name windows-shard-weights-refresh \
+            --branch chore/refresh-windows-shard-weights \
+            --compare-url "$COMPARE_URL" \
+            --run-url "$RUN_URL"
 
       - name: Alert and fail on Windows PR publication fallback
         if: steps.publish.outputs.fallback_artifacts == 'true'
@@ -269,6 +309,7 @@ jobs:
       actions: read
       contents: write
       pull-requests: write
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -411,7 +452,6 @@ jobs:
 
       - name: Check GitHub App credentials for Linux PR publication
         id: app_credentials
-        if: steps.download.outputs.has_junits == 'true' && steps.refresh.outputs.drift_exceeded == 'true' && inputs.dry_run != true
         shell: bash
         env:
           HAS_APP_ID: ${{ secrets.SHARD_WEIGHTS_APP_ID != '' }}
@@ -420,8 +460,23 @@ jobs:
           set -euo pipefail
           if [[ "$HAS_APP_ID" == "true" && "$HAS_APP_PRIVATE_KEY" == "true" ]]; then
             echo "has_app_credentials=true" >> "$GITHUB_OUTPUT"
+            cred_status="healthy (GitHub App token minting enabled)"
           else
             echo "has_app_credentials=false" >> "$GITHUB_OUTPUT"
+            cred_status="missing (configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY for automated PRs)"
+            if [[ "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" ]]; then
+              echo "::warning title=Linux shard weights GitHub App credentials missing::SHARD_WEIGHTS_APP_ID (present=${HAS_APP_ID}) or SHARD_WEIGHTS_APP_PRIVATE_KEY (present=${HAS_APP_PRIVATE_KEY}) is unset; drift runs will fall back to branch preservation and tracking issues."
+            fi
+          fi
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "### GitHub App Credential Health (Linux)"
+              echo ""
+              echo "- \`SHARD_WEIGHTS_APP_ID\`: **$([[ "$HAS_APP_ID" == "true" ]] && echo configured || echo missing)**"
+              echo "- \`SHARD_WEIGHTS_APP_PRIVATE_KEY\`: **$([[ "$HAS_APP_PRIVATE_KEY" == "true" ]] && echo configured || echo missing)**"
+              echo "- Status: ${cred_status}"
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Mint GitHub App token for Linux PR publication
@@ -470,7 +525,8 @@ jobs:
             --pr-title "chore(ci): refresh Linux shard weights (max drift ${MAX_DELTA}s)" \
             --pr-body-file "$pr_body_file" \
             --drift-report "$DRIFT_REPORT" \
-            --artifact-name linux-shard-weights-refresh
+            --artifact-name linux-shard-weights-refresh \
+            --preserve-branch-on-pr-403
 
       - name: Upload refreshed Linux weights and drift report on PR preflight fallback
         if: steps.publish.outputs.fallback_artifacts == 'true'
@@ -482,6 +538,30 @@ jobs:
             ${{ steps.refresh.outputs.drift_report }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Open or update deduplicated Linux fallback tracking issue
+        id: fallback_issue
+        if: steps.publish.outputs.issue_alert == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+          CHANGED_KEYS: ${{ steps.refresh.outputs.changed_keys }}
+          DRIFT_THRESHOLD_SECS: ${{ inputs.drift_threshold_secs || '5.0' }}
+          COMPARE_URL: ${{ steps.publish.outputs.compare_url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/automation/shard_weights_fallback_issue.py \
+            --platform linux \
+            --repo "$GITHUB_REPOSITORY" \
+            --max-drift "$MAX_DELTA" \
+            --changed-keys "$CHANGED_KEYS" \
+            --drift-threshold-secs "$DRIFT_THRESHOLD_SECS" \
+            --artifact-name linux-shard-weights-refresh \
+            --branch chore/refresh-linux-shard-weights \
+            --compare-url "$COMPARE_URL" \
+            --run-url "$RUN_URL"
 
       - name: Alert and fail on Linux PR publication fallback
         if: steps.publish.outputs.fallback_artifacts == 'true'
@@ -501,6 +581,7 @@ jobs:
       actions: read
       contents: write
       pull-requests: write
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -643,7 +724,6 @@ jobs:
 
       - name: Check GitHub App credentials for macOS PR publication
         id: app_credentials
-        if: steps.download.outputs.has_junits == 'true' && steps.refresh.outputs.drift_exceeded == 'true' && inputs.dry_run != true
         shell: bash
         env:
           HAS_APP_ID: ${{ secrets.SHARD_WEIGHTS_APP_ID != '' }}
@@ -652,8 +732,23 @@ jobs:
           set -euo pipefail
           if [[ "$HAS_APP_ID" == "true" && "$HAS_APP_PRIVATE_KEY" == "true" ]]; then
             echo "has_app_credentials=true" >> "$GITHUB_OUTPUT"
+            cred_status="healthy (GitHub App token minting enabled)"
           else
             echo "has_app_credentials=false" >> "$GITHUB_OUTPUT"
+            cred_status="missing (configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY for automated PRs)"
+            if [[ "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" ]]; then
+              echo "::warning title=macOS shard weights GitHub App credentials missing::SHARD_WEIGHTS_APP_ID (present=${HAS_APP_ID}) or SHARD_WEIGHTS_APP_PRIVATE_KEY (present=${HAS_APP_PRIVATE_KEY}) is unset; drift runs will fall back to branch preservation and tracking issues."
+            fi
+          fi
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "### GitHub App Credential Health (macOS)"
+              echo ""
+              echo "- \`SHARD_WEIGHTS_APP_ID\`: **$([[ "$HAS_APP_ID" == "true" ]] && echo configured || echo missing)**"
+              echo "- \`SHARD_WEIGHTS_APP_PRIVATE_KEY\`: **$([[ "$HAS_APP_PRIVATE_KEY" == "true" ]] && echo configured || echo missing)**"
+              echo "- Status: ${cred_status}"
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Mint GitHub App token for macOS PR publication
@@ -702,7 +797,8 @@ jobs:
             --pr-title "chore(ci): refresh macOS shard weights (max drift ${MAX_DELTA}s)" \
             --pr-body-file "$pr_body_file" \
             --drift-report "$DRIFT_REPORT" \
-            --artifact-name macos-shard-weights-refresh
+            --artifact-name macos-shard-weights-refresh \
+            --preserve-branch-on-pr-403
 
       - name: Upload refreshed macOS weights and drift report on PR preflight fallback
         if: steps.publish.outputs.fallback_artifacts == 'true'
@@ -714,6 +810,30 @@ jobs:
             ${{ steps.refresh.outputs.drift_report }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Open or update deduplicated macOS fallback tracking issue
+        id: fallback_issue
+        if: steps.publish.outputs.issue_alert == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+          CHANGED_KEYS: ${{ steps.refresh.outputs.changed_keys }}
+          DRIFT_THRESHOLD_SECS: ${{ inputs.drift_threshold_secs || '5.0' }}
+          COMPARE_URL: ${{ steps.publish.outputs.compare_url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/automation/shard_weights_fallback_issue.py \
+            --platform macos \
+            --repo "$GITHUB_REPOSITORY" \
+            --max-drift "$MAX_DELTA" \
+            --changed-keys "$CHANGED_KEYS" \
+            --drift-threshold-secs "$DRIFT_THRESHOLD_SECS" \
+            --artifact-name macos-shard-weights-refresh \
+            --branch chore/refresh-macos-shard-weights \
+            --compare-url "$COMPARE_URL" \
+            --run-url "$RUN_URL"
 
       - name: Alert and fail on macOS PR publication fallback
         if: steps.publish.outputs.fallback_artifacts == 'true'

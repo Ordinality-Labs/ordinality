@@ -21,6 +21,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+try:
+    from scripts.automation.shard_weights_fallback_issue import build_compare_url
+except ModuleNotFoundError:
+    from shard_weights_fallback_issue import build_compare_url  # type: ignore[no-redef]
+
 BOT_GIT_NAME = "github-actions[bot]"
 BOT_GIT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 DEFAULT_GITHUB_SERVER_URL = "https://github.com"
@@ -190,6 +195,8 @@ def _append_remediation_summary(
     drift_report: str | None,
     artifact_name: str | None,
     branch_status: str | None = None,
+    compare_url: str = "",
+    base_branch: str = "main",
 ) -> None:
     if summary_path is None:
         return
@@ -206,8 +213,12 @@ def _append_remediation_summary(
         "",
         f"- **Reason:** {reason}",
         f"- **Branch protection:** {branch_note}",
-        f"- **Updated manifest:** {manifest_display}",
     ]
+    if compare_url:
+        lines.append(
+            f"- **Open PR manually:** [Compare `{base_branch}...{branch}`]({compare_url}) ({compare_url})"
+        )
+    lines.append(f"- **Updated manifest:** {manifest_display}")
     if drift_report:
         lines.append(f"- **Drift report:** `{drift_report}`")
     if artifact_name:
@@ -305,18 +316,26 @@ def _record_artifact_fallback(
     github_output: Path | None,
     github_step_summary: Path | None,
     branch_status: str | None = None,
+    preserve_branch_on_pr_403: bool = False,
+    branch_preserved: bool = False,
+    compare_url: str = "",
+    base_branch: str = "main",
 ) -> str:
     msg = f"PR publication fell back to artifacts for {manifest_label}: {reason}"
     print(msg)
     print(f"::warning title=Shard weights PR publication fallback::{msg}")
-    _append_github_output(
-        github_output,
-        {
-            "published": "false",
-            "fallback_artifacts": "true",
-            "pr_action": "artifact_fallback",
-        },
-    )
+    outputs: dict[str, str] = {
+        "published": "false",
+        "fallback_artifacts": "true",
+        "pr_action": "artifact_fallback",
+    }
+    if preserve_branch_on_pr_403 or branch_preserved or compare_url:
+        outputs["branch_preserved"] = "true" if branch_preserved else "false"
+        outputs["issue_alert"] = "true"
+        outputs["branch"] = branch
+        if compare_url:
+            outputs["compare_url"] = compare_url
+    _append_github_output(github_output, outputs)
     _append_remediation_summary(
         github_step_summary,
         manifest=manifests,
@@ -325,6 +344,8 @@ def _record_artifact_fallback(
         drift_report=drift_report,
         artifact_name=artifact_name,
         branch_status=branch_status,
+        compare_url=compare_url,
+        base_branch=base_branch,
     )
     return "artifact_fallback"
 
@@ -384,6 +405,7 @@ def publish_shard_weights_pr(
     github_output: Path | None = None,
     github_step_summary: Path | None = None,
     server_url: str = DEFAULT_GITHUB_SERVER_URL,
+    preserve_branch_on_pr_403: bool = False,
     runner: CommandRunner = _default_runner,
     base_env: Mapping[str, str] | None = None,
 ) -> str:
@@ -415,14 +437,10 @@ def publish_shard_weights_pr(
     )
     if not preflight.can_publish:
         return _record_artifact_fallback(
-            manifest_label=manifest_label,
-            manifests=manifests,
-            branch=branch,
-            reason=preflight.reason,
-            drift_report=drift_report,
-            artifact_name=artifact_name,
-            github_output=github_output,
-            github_step_summary=github_step_summary,
+            manifest_label=manifest_label, manifests=manifests, branch=branch,
+            reason=preflight.reason, drift_report=drift_report, artifact_name=artifact_name,
+            github_output=github_output, github_step_summary=github_step_summary,
+            preserve_branch_on_pr_403=preserve_branch_on_pr_403, base_branch=base_branch,
         )
 
     _run_checked(["git", "config", "user.name", BOT_GIT_NAME], runner=runner, env=base_env)
@@ -459,17 +477,14 @@ def publish_shard_weights_pr(
         detail = (push_proc.stderr or push_proc.stdout or "").strip()
         if _is_http_403_error(push_proc):
             return _record_artifact_fallback(
-                manifest_label=manifest_label,
-                manifests=manifests,
-                branch=branch,
+                manifest_label=manifest_label, manifests=manifests, branch=branch,
                 reason=(
                     f"Remote push to `{branch}` was denied ({detail or 'HTTP 403'}). "
                     "Ensure the job grants `contents: write` or configure GitHub App secrets."
                 ),
-                drift_report=drift_report,
-                artifact_name=artifact_name,
-                github_output=github_output,
-                github_step_summary=github_step_summary,
+                drift_report=drift_report, artifact_name=artifact_name,
+                github_output=github_output, github_step_summary=github_step_summary,
+                preserve_branch_on_pr_403=preserve_branch_on_pr_403, base_branch=base_branch,
             )
         raise RuntimeError(f"Command failed ({push_proc.returncode}): {' '.join(push_cmd)}\n{detail}")
 
@@ -493,24 +508,19 @@ def publish_shard_weights_pr(
     if existing_proc.returncode != 0:
         detail = (existing_proc.stderr or existing_proc.stdout or "").strip()
         if _is_http_403_error(existing_proc):
-            branch_status = _cleanup_newly_pushed_branch(
-                branch=branch,
-                created_remote_branch=created_remote_branch,
-                runner=runner,
-                push_env=push_env,
+            compare_url = build_compare_url(server_url=server_url, repo=repo, base_branch=base_branch, branch=branch) if preserve_branch_on_pr_403 else ""
+            branch_status = (
+                f"Preserved pushed remote branch `{branch}` for manual PR creation."
+                if preserve_branch_on_pr_403
+                else _cleanup_newly_pushed_branch(branch=branch, created_remote_branch=created_remote_branch, runner=runner, push_env=push_env)
             )
             return _record_artifact_fallback(
-                manifest_label=manifest_label,
-                manifests=manifests,
-                branch=branch,
-                reason=(
-                    f"Listing pull requests for `{branch}` was denied ({detail or 'HTTP 403'})."
-                ),
-                drift_report=drift_report,
-                artifact_name=artifact_name,
-                github_output=github_output,
-                github_step_summary=github_step_summary,
-                branch_status=branch_status,
+                manifest_label=manifest_label, manifests=manifests, branch=branch,
+                reason=f"Listing pull requests for `{branch}` was denied ({detail or 'HTTP 403'}).",
+                drift_report=drift_report, artifact_name=artifact_name,
+                github_output=github_output, github_step_summary=github_step_summary,
+                branch_status=branch_status, preserve_branch_on_pr_403=preserve_branch_on_pr_403,
+                branch_preserved=preserve_branch_on_pr_403, compare_url=compare_url, base_branch=base_branch,
             )
         raise RuntimeError(
             f"Command failed ({existing_proc.returncode}): {' '.join(list_cmd)}\n{detail}"
@@ -535,20 +545,15 @@ def publish_shard_weights_pr(
         if edit_proc.returncode != 0:
             detail = (edit_proc.stderr or edit_proc.stdout or "").strip()
             if _is_http_403_error(edit_proc):
+                compare_url = build_compare_url(server_url=server_url, repo=repo, base_branch=base_branch, branch=branch) if preserve_branch_on_pr_403 else ""
                 return _record_artifact_fallback(
-                    manifest_label=manifest_label,
-                    manifests=manifests,
-                    branch=branch,
-                    reason=(
-                        f"Updating pull request #{existing_pr} was denied ({detail or 'HTTP 403'})."
-                    ),
-                    drift_report=drift_report,
-                    artifact_name=artifact_name,
-                    github_output=github_output,
-                    github_step_summary=github_step_summary,
-                    branch_status=(
-                        f"Kept remote branch `{branch}` because pull request #{existing_pr} is open."
-                    ),
+                    manifest_label=manifest_label, manifests=manifests, branch=branch,
+                    reason=f"Updating pull request #{existing_pr} was denied ({detail or 'HTTP 403'}).",
+                    drift_report=drift_report, artifact_name=artifact_name,
+                    github_output=github_output, github_step_summary=github_step_summary,
+                    branch_status=f"Kept remote branch `{branch}` because pull request #{existing_pr} is open.",
+                    preserve_branch_on_pr_403=preserve_branch_on_pr_403,
+                    branch_preserved=preserve_branch_on_pr_403, compare_url=compare_url, base_branch=base_branch,
                 )
             raise RuntimeError(
                 f"Command failed ({edit_proc.returncode}): {' '.join(edit_cmd)}\n{detail}"
@@ -581,25 +586,19 @@ def publish_shard_weights_pr(
         if create_proc.returncode != 0:
             detail = (create_proc.stderr or create_proc.stdout or "").strip()
             if _is_http_403_error(create_proc):
-                branch_status = _cleanup_newly_pushed_branch(
-                    branch=branch,
-                    created_remote_branch=created_remote_branch,
-                    runner=runner,
-                    push_env=push_env,
+                compare_url = build_compare_url(server_url=server_url, repo=repo, base_branch=base_branch, branch=branch) if preserve_branch_on_pr_403 else ""
+                branch_status = (
+                    f"Preserved pushed remote branch `{branch}` for manual PR creation."
+                    if preserve_branch_on_pr_403
+                    else _cleanup_newly_pushed_branch(branch=branch, created_remote_branch=created_remote_branch, runner=runner, push_env=push_env)
                 )
                 return _record_artifact_fallback(
-                    manifest_label=manifest_label,
-                    manifests=manifests,
-                    branch=branch,
-                    reason=(
-                        f"Pull request creation was denied by repository policy "
-                        f"({detail or 'HTTP 403'})."
-                    ),
-                    drift_report=drift_report,
-                    artifact_name=artifact_name,
-                    github_output=github_output,
-                    github_step_summary=github_step_summary,
-                    branch_status=branch_status,
+                    manifest_label=manifest_label, manifests=manifests, branch=branch,
+                    reason=f"Pull request creation was denied by repository policy ({detail or 'HTTP 403'}).",
+                    drift_report=drift_report, artifact_name=artifact_name,
+                    github_output=github_output, github_step_summary=github_step_summary,
+                    branch_status=branch_status, preserve_branch_on_pr_403=preserve_branch_on_pr_403,
+                    branch_preserved=preserve_branch_on_pr_403, compare_url=compare_url, base_branch=base_branch,
                 )
             raise RuntimeError(
                 f"Command failed ({create_proc.returncode}): {' '.join(create_cmd)}\n{detail}"
@@ -710,6 +709,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Exit non-zero if PR publication falls back to artifact upload.",
     )
+    parser.add_argument(
+        "--preserve-branch-on-pr-403",
+        action="store_true",
+        help="Keep pushed chore branch and emit compare URL + issue-alert outputs on PR HTTP 403.",
+    )
     return parser
 
 
@@ -742,6 +746,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             github_output=github_output,
             github_step_summary=github_step_summary,
             server_url=os.environ.get("GITHUB_SERVER_URL", DEFAULT_GITHUB_SERVER_URL),
+            preserve_branch_on_pr_403=args.preserve_branch_on_pr_403,
         )
     except RuntimeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

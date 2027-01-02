@@ -222,22 +222,15 @@ class PublishShardWeightsPrTest(unittest.TestCase):
         github_token: str = "ghs_job_scoped_token",
         drift_report: str | None = None,
         artifact_name: str | None = None,
+        preserve_branch_on_pr_403: bool = False,
     ) -> str:
         return mod.publish_shard_weights_pr(
-            manifest=manifest,
-            branch=branch,
-            commit_message="chore(ci): refresh shard weights",
-            pr_title="chore(ci): refresh shard weights",
-            pr_body=pr_body,
-            repo="Ordinality-Labs/ordinality",
-            app_token=app_token,
-            github_token=github_token,
-            drift_report=drift_report,
-            artifact_name=artifact_name,
-            github_output=self.gh_output,
-            github_step_summary=self.gh_summary,
-            runner=runner,
-            base_env={},
+            manifest=manifest, branch=branch, commit_message="chore(ci): refresh shard weights",
+            pr_title="chore(ci): refresh shard weights", pr_body=pr_body,
+            repo="Ordinality-Labs/ordinality", app_token=app_token, github_token=github_token,
+            drift_report=drift_report, artifact_name=artifact_name,
+            github_output=self.gh_output, github_step_summary=self.gh_summary,
+            preserve_branch_on_pr_403=preserve_branch_on_pr_403, runner=runner, base_env={},
         )
 
     def test_github_token_pushes_branch_creates_pr_and_appends_retrigger_note(self) -> None:
@@ -442,55 +435,11 @@ class PublishShardWeightsPrTest(unittest.TestCase):
                 ["git", "config", "user.email", mod.BOT_GIT_EMAIL],
                 ["git", "checkout", "-B", "chore/refresh-windows-shard-weights"],
                 ["git", "add", ".config/windows-shard-weights.json"],
-                [
-                    "git",
-                    "commit",
-                    "-m",
-                    "chore(ci): refresh windows shard weights from recent main JUnit runs",
-                ],
-                [
-                    "git",
-                    "ls-remote",
-                    "--heads",
-                    "origin",
-                    "chore/refresh-windows-shard-weights",
-                ],
-                [
-                    "git",
-                    "push",
-                    "origin",
-                    "HEAD:refs/heads/chore/refresh-windows-shard-weights",
-                ],
-                [
-                    "gh",
-                    "pr",
-                    "list",
-                    "--repo",
-                    "Ordinality-Labs/ordinality",
-                    "--head",
-                    "chore/refresh-windows-shard-weights",
-                    "--state",
-                    "open",
-                    "--json",
-                    "number",
-                    "--jq",
-                    '.[0].number // ""',
-                ],
-                [
-                    "gh",
-                    "pr",
-                    "create",
-                    "--repo",
-                    "Ordinality-Labs/ordinality",
-                    "--base",
-                    "main",
-                    "--head",
-                    "chore/refresh-windows-shard-weights",
-                    "--title",
-                    "chore(ci): refresh Windows shard weights (max drift 12.5s)",
-                    "--body",
-                    "Automated refresh body",
-                ],
+                ["git", "commit", "-m", "chore(ci): refresh windows shard weights from recent main JUnit runs"],
+                ["git", "ls-remote", "--heads", "origin", "chore/refresh-windows-shard-weights"],
+                ["git", "push", "origin", "HEAD:refs/heads/chore/refresh-windows-shard-weights"],
+                ["gh", "pr", "list", "--repo", "Ordinality-Labs/ordinality", "--head", "chore/refresh-windows-shard-weights", "--state", "open", "--json", "number", "--jq", '.[0].number // ""'],
+                ["gh", "pr", "create", "--repo", "Ordinality-Labs/ordinality", "--base", "main", "--head", "chore/refresh-windows-shard-weights", "--title", "chore(ci): refresh Windows shard weights (max drift 12.5s)", "--body", "Automated refresh body"],
             ],
         )
 
@@ -549,29 +498,12 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             {"published": "true", "fallback_artifacts": "false", "pr_action": "updated", "token_source": "github_app", "checks_auto_triggered": "true", "pr_url": "https://github.com/Ordinality-Labs/ordinality/pull/412", "pr_number": "412"},
         )
         self.assertIn(
-            [
-                "git",
-                "push",
-                "--force-with-lease=refs/heads/chore/refresh-linux-shard-weights:deadbeef1234567890abcdef1234567890abcdef",
-                "origin",
-                "HEAD:refs/heads/chore/refresh-linux-shard-weights",
-            ],
+            ["git", "push", "--force-with-lease=refs/heads/chore/refresh-linux-shard-weights:deadbeef1234567890abcdef1234567890abcdef", "origin", "HEAD:refs/heads/chore/refresh-linux-shard-weights"],
             [cmd for cmd, _ in calls],
         )
         self.assertEqual(
             calls[-1][0],
-            [
-                "gh",
-                "pr",
-                "edit",
-                "412",
-                "--repo",
-                "Ordinality-Labs/ordinality",
-                "--title",
-                "chore(ci): refresh Linux shard weights (max drift 8.2s)",
-                "--body",
-                "Automated Linux refresh body",
-            ],
+            ["gh", "pr", "edit", "412", "--repo", "Ordinality-Labs/ordinality", "--title", "chore(ci): refresh Linux shard weights (max drift 8.2s)", "--body", "Automated Linux refresh body"],
         )
         self.assertEqual((calls[-1][1] or {}).get("GH_TOKEN"), "ghs_app_linux")
 
@@ -591,24 +523,15 @@ class PublishShardWeightsPrTest(unittest.TestCase):
         try:
             rc = mod.main(
                 [
-                    "--manifest",
-                    ".config/windows-shard-weights.json",
-                    "--branch",
-                    "chore/refresh-windows-shard-weights",
-                    "--commit-message",
-                    "chore(ci): refresh windows shard weights",
-                    "--pr-title",
-                    "chore(ci): refresh Windows shard weights",
-                    "--pr-body-file",
-                    str(body_file),
-                    "--repo",
-                    "Ordinality-Labs/ordinality",
-                    "--artifact-name",
-                    "windows-shard-weights-refresh",
-                    "--github-output",
-                    str(self.gh_output),
-                    "--github-step-summary",
-                    str(self.gh_summary),
+                    "--manifest", ".config/windows-shard-weights.json",
+                    "--branch", "chore/refresh-windows-shard-weights",
+                    "--commit-message", "chore(ci): refresh windows shard weights",
+                    "--pr-title", "chore(ci): refresh Windows shard weights",
+                    "--pr-body-file", str(body_file),
+                    "--repo", "Ordinality-Labs/ordinality",
+                    "--artifact-name", "windows-shard-weights-refresh",
+                    "--github-output", str(self.gh_output),
+                    "--github-step-summary", str(self.gh_summary),
                 ]
             )
         finally:
@@ -627,18 +550,12 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             with contextlib.redirect_stderr(stderr_buf):
                 rc = mod.main(
                     [
-                        "--manifest",
-                        ".config/windows-shard-weights.json",
-                        "--branch",
-                        "chore/refresh-windows-shard-weights",
-                        "--commit-message",
-                        "chore(ci): refresh windows shard weights",
-                        "--pr-title",
-                        "chore(ci): refresh Windows shard weights",
-                        "--pr-body",
-                        "body",
-                        "--repo",
-                        "Ordinality-Labs/ordinality",
+                        "--manifest", ".config/windows-shard-weights.json",
+                        "--branch", "chore/refresh-windows-shard-weights",
+                        "--commit-message", "chore(ci): refresh windows shard weights",
+                        "--pr-title", "chore(ci): refresh Windows shard weights",
+                        "--pr-body", "body",
+                        "--repo", "Ordinality-Labs/ordinality",
                         "--fail-on-fallback",
                     ]
                 )
@@ -777,6 +694,93 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             "steps.app_credentials.outputs.has_app_credentials == 'true'",
         ):
             self.assertIn(expected, text)
+
+    def test_pr_create_403_preserves_branch_records_compare_url_and_emits_issue_alert(self) -> None:
+        calls: list[list[str]] = []
+
+        def runner(cmd: Sequence[str], env: Mapping[str, str] | None) -> subprocess.CompletedProcess[str]:
+            _ = env
+            calls.append(list(cmd))
+            if cmd[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            if cmd[:2] == ["git", "ls-remote"] or cmd[:3] == ["gh", "pr", "list"]:
+                return _completed(cmd, stdout="")
+            if cmd[:3] == ["gh", "pr", "create"]:
+                return _completed(
+                    cmd, returncode=1,
+                    stderr="GraphQL: GitHub Actions is not permitted to create or approve pull requests (createPullRequest)",
+                )
+            return _completed(cmd, returncode=0)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            action = self._call_publish(
+                runner, drift_report="/tmp/windows-shard-weights-drift.json",
+                artifact_name="windows-shard-weights-refresh", preserve_branch_on_pr_403=True,
+            )
+        expected_compare = "https://github.com/Ordinality-Labs/ordinality/compare/main...chore/refresh-windows-shard-weights?expand=1"
+        self.assertEqual(action, "artifact_fallback")
+        self.assertFalse(any("--delete" in cmd for cmd in calls))
+        self.assertEqual(
+            self._parse_outputs(),
+            {
+                "published": "false", "fallback_artifacts": "true", "pr_action": "artifact_fallback",
+                "branch_preserved": "true", "issue_alert": "true",
+                "branch": "chore/refresh-windows-shard-weights", "compare_url": expected_compare,
+            },
+        )
+        summary = self.gh_summary.read_text(encoding="utf-8")
+        self.assertIn("Preserved pushed remote branch", summary)
+        self.assertIn(expected_compare, summary)
+
+    def test_git_push_403_with_preserve_mode_emits_issue_alert_without_compare_url(self) -> None:
+        def runner(cmd: Sequence[str], env: Mapping[str, str] | None) -> subprocess.CompletedProcess[str]:
+            _ = env
+            if cmd[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            if cmd[:2] == ["git", "ls-remote"]:
+                return _completed(cmd, stdout="")
+            if cmd[:2] == ["git", "push"]:
+                return _completed(cmd, returncode=1, stderr="The requested URL returned error: 403")
+            return _completed(cmd, returncode=0)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            action = self._call_publish(
+                runner, manifest=".config/linux-shard-weights.json",
+                branch="chore/refresh-linux-shard-weights", github_token="ghs_read_only",
+                preserve_branch_on_pr_403=True,
+            )
+        self.assertEqual(action, "artifact_fallback")
+        outputs = self._parse_outputs()
+        self.assertEqual(outputs["branch_preserved"], "false")
+        self.assertEqual(outputs["issue_alert"], "true")
+        self.assertNotIn("compare_url", outputs)
+
+    def test_cli_main_forwards_preserve_branch_on_pr_403_and_workflow_wires_alert_steps(self) -> None:
+        captured: dict[str, object] = {}
+
+        def fake_publish(**kwargs: object) -> str:
+            captured.update(kwargs)
+            return "artifact_fallback"
+
+        original = mod.publish_shard_weights_pr
+        mod.publish_shard_weights_pr = fake_publish  # type: ignore[assignment]
+        try:
+            rc = mod.main([
+                "--manifest", ".config/macos-shard-weights.json", "--branch", "chore/refresh-macos-shard-weights",
+                "--commit-message", "chore(ci): refresh macos shard weights", "--pr-title", "chore(ci): refresh macOS shard weights",
+                "--pr-body", "body", "--repo", "Ordinality-Labs/ordinality", "--preserve-branch-on-pr-403",
+            ])
+        finally:
+            mod.publish_shard_weights_pr = original
+        self.assertEqual(rc, 0)
+        self.assertTrue(captured.get("preserve_branch_on_pr_403"))
+
+        workflow_path = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "refresh-windows-shard-weights.yml"
+        text = workflow_path.read_text(encoding="utf-8")
+        self.assertEqual(text.count("--preserve-branch-on-pr-403"), 3)
+        self.assertEqual(text.count("id: fallback_issue"), 3)
+        self.assertEqual(text.count("steps.publish.outputs.issue_alert == 'true'"), 3)
+        self.assertEqual(text.count("scripts/automation/shard_weights_fallback_issue.py"), 3)
 
 
 if __name__ == "__main__":
