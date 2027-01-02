@@ -21,7 +21,7 @@ use super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::editor::resolve_interactive_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
-    HunkSelection,
+    resolve_hunk_syntax_for_repo, HunkSelection,
 };
 use super::integrate::load_change;
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
@@ -213,7 +213,7 @@ fn push_with_terminal_and_input(
     }
 
     let interactive: Option<(HunkSelection, ObjectId)> = if args.patch {
-        let (candidates, expected_wc_tree, editor) = {
+        let (candidates, expected_wc_tree, editor, syntax_mode) = {
             let repo = ctx.open_repo(LockMode::Read)?;
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
@@ -238,10 +238,9 @@ fn push_with_terminal_and_input(
                 load_view(&overlay, view_id)?
             };
             let current = load_change(&overlay, repo.workspace_working_copy(&view)?)?;
-            let empty_tree = ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?);
             let parent_tree = match current.parents.first() {
                 Some(parent) => load_change(&overlay, parent)?.tree,
-                None => empty_tree,
+                None => ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?),
             };
             let candidates = build_candidates(
                 &overlay,
@@ -260,16 +259,17 @@ fn push_with_terminal_and_input(
                 "ord stash push -p/--patch",
                 "omit '-p'/'--patch' or pass explicit file paths to stash non-interactively",
             );
-            (candidates, current.tree, editor)
+            let syntax_mode = resolve_hunk_syntax_for_repo(&repo, ctx)?;
+            (candidates, current.tree, editor, syntax_mode)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
-        let mut out_writer = ctx.stdout_writer();
         let selection = prompt_select_hunks(
             &candidates,
             "Stash",
             input,
-            &mut out_writer,
+            &mut ctx.stdout_writer(),
             ctx.presentation().style(),
+            syntax_mode,
             &editor,
         )?;
         if !selection.has_accepted() {

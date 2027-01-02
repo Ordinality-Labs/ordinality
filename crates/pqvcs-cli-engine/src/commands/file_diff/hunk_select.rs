@@ -15,15 +15,20 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::hunk_edit::{edit_hunk_in_editor, format_hunk_options, format_selection_summary};
+pub use super::hunk_edit::resolve_hunk_syntax_for_repo;
+use super::hunk_edit::{
+    edit_hunk_in_editor, format_hunk_options, format_selection_summary, is_regular, kind_label,
+    write_text,
+};
 use crate::commands::apply_core::hunk::apply_hunks_exact;
 use crate::commands::apply_core::parser::{Hunk, HunkLineKind};
-use crate::commands::diff_core::plan_tree_diffs;
 use crate::commands::diff_core::render::render_hunk_styled;
+use crate::commands::diff_core::{detect_language, plan_tree_diffs, Language};
 use crate::commands::editor::InteractiveEditor;
 use crate::commands::file_diff::{diff_text_hunks, DEFAULT_CONTEXT_LINES};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::prefs::DiffSyntaxMode;
 use crate::term::Style;
 use crate::wc::merge::{is_utf8_text, looks_binary};
 use crate::wc::state::Entry;
@@ -114,21 +119,6 @@ impl HunkSelection {
             SelectedFile::TextHunks { accepted, .. } => !accepted.is_empty(),
             SelectedFile::WholeFile { accepted, .. } => *accepted,
         })
-    }
-}
-
-fn is_regular(kind: EntryKind) -> bool {
-    matches!(kind, EntryKind::File | EntryKind::Executable)
-}
-
-fn kind_label(kind: EntryKind) -> &'static str {
-    match kind {
-        EntryKind::File => "file (100644)",
-        EntryKind::Executable => "executable (100755)",
-        EntryKind::Symlink => "symlink (120000)",
-        EntryKind::Directory => "directory",
-        EntryKind::Submodule => "submodule (160000)",
-        EntryKind::Conflict => "conflict",
     }
 }
 
@@ -444,17 +434,15 @@ pub fn split_hunk(hunk: &Hunk) -> Option<Vec<Hunk>> {
     }
 }
 
-fn write_hunk_display<W: Write>(writer: &mut W, hunk: &Hunk, style: Style) -> Result<(), CliError> {
+fn write_hunk_display<W: Write>(
+    writer: &mut W,
+    hunk: &Hunk,
+    language: Option<Language>,
+    style: Style,
+) -> Result<(), CliError> {
     let mut rendered = String::new();
-    render_hunk_styled(&mut rendered, hunk, style);
+    render_hunk_styled(&mut rendered, hunk, language, style);
     write_text(writer, &rendered)
-}
-
-fn write_text<W: Write>(writer: &mut W, text: &str) -> Result<(), CliError> {
-    writer
-        .write_all(text.as_bytes())
-        .and_then(|()| writer.flush())
-        .map_err(|source| CliError::io(std::path::Path::new("<stdout>"), source))
 }
 
 #[derive(Debug, Clone)]
@@ -484,6 +472,7 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
     reader: &mut R,
     writer: &mut W,
     style: Style,
+    syntax_mode: DiffSyntaxMode,
     editor: &Result<InteractiveEditor, CliError>,
 ) -> Result<HunkSelection, CliError> {
     let mut selected_files = Vec::with_capacity(candidates.len());
@@ -491,6 +480,7 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
     let mut eof = false;
     let mut line_buf = String::new();
     let total_files = candidates.len();
+    let syntax_enabled = syntax_mode.is_enabled(style.is_enabled());
 
     for (file_index, candidate) in candidates.iter().enumerate() {
         let path_display = escape(&candidate.path);
@@ -512,6 +502,9 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
                     });
                     continue;
                 }
+                let language = syntax_enabled
+                    .then(|| detect_language(&candidate.path))
+                    .flatten();
                 write_text(
                     writer,
                     &format!(
@@ -528,7 +521,7 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
                     let Some(hunk) = items.get(idx).cloned() else {
                         break;
                     };
-                    write_hunk_display(writer, &hunk, style)?;
+                    write_hunk_display(writer, &hunk, language, style)?;
                     let can_split = split_hunk(&hunk).is_some();
                     let progress = format!("[{}/{}]", idx.saturating_add(1), items.len());
                     let options = format_hunk_options(

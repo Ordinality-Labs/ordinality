@@ -9,20 +9,34 @@ use tables::{is_builtin_type, is_keyword, is_sql_keyword, is_sql_type};
 
 /// Supported built-in languages for terminal diff syntax highlighting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Language {
+pub enum Language {
+    /// Rust (`.rs`).
     Rust,
+    /// Python (`.py`, `.pyi`, `.pyw`).
     Python,
+    /// JavaScript (`.js`, `.mjs`, `.cjs`, `.jsx`).
     JavaScript,
+    /// TypeScript (`.ts`, `.mts`, `.cts`, `.tsx`).
     TypeScript,
+    /// Go (`.go`).
     Go,
+    /// C (`.c`, `.h`).
     C,
+    /// C++ (`.cc`, `.cpp`, `.cxx`, `.hpp`, `.hh`, `.hxx`).
     Cpp,
+    /// Java (`.java`).
     Java,
+    /// JSON / JSONC (`.json`, `.jsonc`).
     Json,
+    /// TOML (`.toml`, `Cargo.lock`).
     Toml,
+    /// YAML (`.yml`, `.yaml`).
     Yaml,
+    /// Shell scripts and Makefiles (`.sh`, `.bash`, `Makefile`, `Dockerfile`, ...).
     Shell,
+    /// SQL (`.sql`).
     Sql,
+    /// Markdown (`.md`, `.markdown`, `.mdx`).
     Markdown,
 }
 
@@ -46,7 +60,7 @@ pub(crate) struct TokenSpan<'a> {
 
 /// Detects a built-in [`Language`] from a repository-relative path's basename or
 /// file extension. Returns `None` for unknown or plain-text files.
-pub(crate) fn detect_language(path: &[u8]) -> Option<Language> {
+pub fn detect_language(path: &[u8]) -> Option<Language> {
     let basename_bytes = match path.iter().rposition(|&b| b == b'/' || b == b'\\') {
         Some(idx) => path.get(idx.saturating_add(1)..).unwrap_or(b""),
         None => path,

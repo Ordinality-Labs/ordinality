@@ -19,7 +19,7 @@ pub(crate) use pqvcs_cli_engine::commands::restore_paths::{
 use super::editor::resolve_interactive_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
-    HunkSelection, SelectedFile,
+    resolve_hunk_syntax_for_repo, HunkSelection, SelectedFile,
 };
 use super::file_diff::hunk_spec::{render_selection_diff_preview, select_tree_hunks};
 
@@ -108,7 +108,7 @@ fn restore_with_terminal_and_input(
         )?;
     }
     let interactive: Option<(HunkSelection, ObjectId, String)> = if args.patch {
-        let (candidates, expected_wc_tree, source_label, editor) = {
+        let (candidates, expected_wc_tree, source_label, editor, syntax_mode) = {
             let repo = ctx.open_repo(LockMode::Read)?;
             super::bisect::refuse_bisect_in_progress(&repo)?;
             super::undo::refuse_git_in_progress(&repo, args.force)?;
@@ -160,7 +160,8 @@ fn restore_with_terminal_and_input(
                 "ord restore -p/--patch",
                 "omit '-p'/'--patch' or pass explicit file paths to restore non-interactively",
             );
-            (candidates, current.tree, source_label, editor)
+            let syntax_mode = resolve_hunk_syntax_for_repo(&repo, ctx)?;
+            (candidates, current.tree, source_label, editor, syntax_mode)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
         let mut out_writer = ctx.stdout_writer();
@@ -170,6 +171,7 @@ fn restore_with_terminal_and_input(
             input,
             &mut out_writer,
             ctx.presentation().style(),
+            syntax_mode,
             &editor,
         )?;
         if !selection.has_accepted() {

@@ -376,7 +376,13 @@ fn annotate_json_and_human_emit_structured_provenance_for_human_agent_revoked_an
             pqvcs_cli_runtime::run_context::OutputBuffer::new(),
         );
     let mut writer = ctx.paged_writer();
-    stream_annotate_human(&prepared, Presentation::plain(), &mut writer).unwrap();
+    stream_annotate_human(
+        &prepared,
+        Presentation::plain(),
+        pqvcs_cli_core::prefs::DiffSyntaxMode::Auto,
+        &mut writer,
+    )
+    .unwrap();
     writer.finish().unwrap();
     let wc_human = String::from_utf8_lossy(&buf.take_bytes()).into_owned();
     let wc_human_lines: Vec<&str> = wc_human.lines().collect();

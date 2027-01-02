@@ -313,8 +313,8 @@ fn render_hunk_styled_strips_single_trailing_cr_on_crlf_lines_only() {
 
     let mut plain = String::new();
     let mut colored = String::new();
-    render_hunk_styled(&mut plain, &hunks[0], Style::plain());
-    render_hunk_styled(&mut colored, &hunks[0], Style::colored());
+    render_hunk_styled(&mut plain, &hunks[0], None, Style::plain());
+    render_hunk_styled(&mut colored, &hunks[0], None, Style::colored());
 
     assert_eq!(strip_ansi(&colored), plain);
     assert!(plain.contains(" ctx\n"), "{plain}");

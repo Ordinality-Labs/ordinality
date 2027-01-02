@@ -7,7 +7,8 @@ use std::io::BufRead;
 
 use pqvcs_cli_engine::commands::editor::resolve_interactive_editor_for_repo;
 use pqvcs_cli_engine::commands::file_diff::hunk_select::{
-    build_candidates, materialize_remaining_tree, prompt_select_hunks, HunkSelection,
+    build_candidates, materialize_remaining_tree, prompt_select_hunks,
+    resolve_hunk_syntax_for_repo, HunkSelection,
 };
 use pqvcs_cli_engine::commands::file_diff::hunk_spec::select_tree_hunks;
 use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
@@ -156,7 +157,7 @@ where
             )
         })?;
 
-    let (candidates, baseline, editor) = {
+    let (candidates, baseline, editor, syntax_mode) = {
         let repo = ctx.open_repo(LockMode::Read)?;
         refuse_git_in_progress(&repo, args.force)?;
         let idx = super::open_index_read_only(&repo)?;
@@ -196,14 +197,23 @@ where
             "ord undo -i",
             "pass '--hunks <path>:<indices>' to undo hunks non-interactively",
         );
-        (candidates, baseline, editor)
+        let syntax_mode = resolve_hunk_syntax_for_repo(&repo, ctx)?;
+        (candidates, baseline, editor, syntax_mode)
     };
     // `repo` and its `LockMode::Read` lock are dropped before interactive prompting.
 
     let style = ctx.presentation().style();
     let selection = {
         let mut out_writer = ctx.stdout_writer();
-        prompt_select_hunks(&candidates, "Undo", input, &mut out_writer, style, &editor)?
+        prompt_select_hunks(
+            &candidates,
+            "Undo",
+            input,
+            &mut out_writer,
+            style,
+            syntax_mode,
+            &editor,
+        )?
     };
     if selection.aborted {
         return Ok(InteractiveOutcome::Aborted);
