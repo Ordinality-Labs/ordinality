@@ -59,6 +59,19 @@ Call `require("ordinality").setup(opts)` in your Neovim configuration: >lua
       topdelete = "‾",
       changedelete = "~",
     },
+    conflicts = {
+      enabled = true,
+      highlights = true,
+      virtual_text = true,
+      debounce_ms = 80,
+      priority = 200,
+      keymaps = {
+        enabled = true,
+        next = "]x",
+        prev = "[x",
+        pick = nil, -- defaults to <keymaps.prefix>x when keymaps.enabled = true
+      },
+    },
     keymaps = {
       enabled = false,
       prefix = "<leader>o",
@@ -118,6 +131,18 @@ Conflicts ~
 :OrdResolveMark [paths...]
                         Mark conflict path(s) resolved via
                         `ord resolve --mark-resolved`.
+                                                            *:OrdConflictNext*
+:OrdConflictNext        Jump to the next conflict hunk in the current buffer.
+                                                            *:OrdConflictPrev*
+:OrdConflictPrev        Jump to the previous conflict hunk in the current
+                        buffer.
+                                                            *:OrdConflictTake*
+:OrdConflictTake [side] Resolve the conflict hunk at cursor via
+                        `ord resolve --take <side> --hunk <N>`. Prompts for a
+                        valid side if omitted.
+                                                            *:OrdConflictPick*
+:OrdConflictPick        Interactively pick a valid side for the conflict hunk
+                        at cursor and resolve it.
 
 Daily Mutations & History Rewriting ~
 Destructive and history-rewriting commands run `--dry-run` first and present a
@@ -184,11 +209,14 @@ Default keymaps are disabled unless `keymaps.enabled = true`. When enabled
   `<leader>op` Preview hunk at cursor (`:OrdPreviewHunk`)
   `<leader>or` Reset hunk at cursor (`:OrdResetHunk`)
   `<leader>oc` Conflicts browser (`:OrdConflicts`)
+  `<leader>ox` Pick conflict hunk side at cursor (`:OrdConflictPick`)
   `<leader>oe` Evolution log (`:OrdEvolog`)
   `<leader>oz` Stash browser (`:OrdStash`)
   `<leader>oa` Agent runs browser (`:OrdAgents`)
   `]c`         Next diff hunk (`:OrdNextHunk`)
   `[c`         Previous diff hunk (`:OrdPrevHunk`)
+  `]x`         Next conflict hunk (`:OrdConflictNext`)
+  `[x`         Previous conflict hunk (`:OrdConflictPrev`)
 
 ==============================================================================
 6. GUTTER DIFF SIGNS & HUNKS                                *ordinality-signs*
@@ -228,7 +256,13 @@ override them cleanly:
   `OrdinalityAdded`     `DiffAdd`
   `OrdinalityModified`  `DiffChange`
   `OrdinalityDeleted`   `DiffDelete`
-  `OrdinalityConflict`  `DiagnosticError`
+  `OrdinalityConflict`        `DiagnosticError`
+  `OrdinalityConflictHeader`  `DiagnosticWarn`
+  `OrdinalityConflictOurs`    `DiffAdd`
+  `OrdinalityConflictBase`    `DiffChange`
+  `OrdinalityConflictTheirs`  `DiffText`
+  `OrdinalityConflictMulti`   `DiffChange`
+  `OrdinalityConflictHint`    `Comment`
   `OrdinalityBranch`    `Function`
   `OrdinalityRevision`  `Identifier`
   `OrdinalityCurrent`   `Special`

@@ -66,6 +66,9 @@ ln -s /path/to/ordinality/editors/neovim ~/.local/share/nvim/site/pack/ordinalit
 | `:OrdSwitch [target]` | Switch to a branch or revision; opens the branch picker when called without arguments |
 | `:OrdUndo [op_id]` | Preview via `--dry-run` and confirm undo when called without an operation ID, or undo a specific operation ID |
 | `:OrdPick` | Fuzzy-pick a revision via Telescope, fzf-lua, or `vim.ui.select` |
+| `:OrdConflictNext` / `:OrdConflictPrev` | Jump to the next or previous inline conflict hunk in the active buffer |
+| `:OrdConflictTake [side]` | Resolve the conflict hunk at cursor via `ord resolve --take <side> --hunk <N>` (prompts if omitted) |
+| `:OrdConflictPick` | Interactively pick a valid side for the conflict hunk at cursor (`merge`, `rebase`, `undo-run`, or stacked multi-sided) |
 | `:checkhealth ordinality` | Verify Neovim 0.10+, `ord` binary version, enclosing `.ord` repository, and optional picker availability |
 
 ## Statusline Integration
