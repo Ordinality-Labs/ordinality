@@ -155,6 +155,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "docs/SUMMARY.md": ("test_postprocess_book_seo",),
     "scripts/automation/check_book_links.py": ("test_check_book_links",),
     "scripts/automation/mdbook_link_rewriter.py": ("test_mdbook_link_rewriter",),
+    "scripts/automation/book_seo_support.py": ("test_check_book_links", "test_postprocess_book_seo"),
     "scripts/automation/postprocess_book_seo.py": ("test_check_book_links", "test_postprocess_book_seo"),
     "scripts/automation/check_pages_enabled.py": ("test_check_pages_enabled", "test_storefront_sync"),
     "scripts/automation/storefront_drift_issue.py": ("test_storefront_drift_issue",),
