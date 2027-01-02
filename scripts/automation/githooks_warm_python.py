@@ -262,12 +262,11 @@ def _patch_module_paths(module_key: str, mod: Any, target_path: Path) -> None:
             *sorted(p.relative_to(repo_root) for p in (repo_root / mod.SITE_HTML_DIR).glob("*.html") if p.is_file()),
         )
         mod.RUST_CLI_DOC_DIRS = (
-            Path("crates/pqvcs-sign/src"),
-            Path("crates/pqvcs-sign-cli-schema/src"),
+            Path("crates/pqvcs-sign/src"), Path("crates/pqvcs-sign-cli-schema/src"),
             Path("crates/pqvcs-cli/src"),
             *sorted(p.relative_to(repo_root) for p in (repo_root / "crates").glob("pqvcs-cli-*/src") if p.is_dir()),
-            Path("sidecars/ord-tui/src"),
-            Path("sidecars/ord-mcp/src"),
+            Path("crates/pqvcs-hosted-service/src"),
+            Path("sidecars/ord-tui/src"), Path("sidecars/ord-mcp/src"), Path("sidecars/sentry-telemetry/src"),
         )
         for submod in (mod._appliance, mod._appliance._appliance_cli, mod._appliance._appliance_flags, mod._onboarding):
             submod.REPO_ROOT = repo_root
