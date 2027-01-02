@@ -2,6 +2,7 @@
 //! builders for dynamic shell completion (`COMPLETE=<shell>`).
 
 use std::ffi::{OsStr, OsString};
+#[cfg(test)]
 use std::path::Path;
 
 use clap::{Args, Command as ClapCommand};
@@ -138,6 +139,7 @@ fn classify_subcommand_named_flag_value(prefix: &[OsString], val_idx: usize) -> 
 
 /// Extracts the command-line words following the `--` separator, matching
 /// `clap_complete::CompleteEnv::try_complete`.
+#[cfg(test)]
 fn extract_completion_words(raw_args: &[OsString]) -> Option<&[OsString]> {
     let rest = raw_args.get(1..)?;
     let dash_pos = rest.iter().position(|arg| arg == OsStr::new("--"))?;
@@ -153,6 +155,7 @@ fn extract_completion_words(raw_args: &[OsString]) -> Option<&[OsString]> {
 ///
 /// Fish and PowerShell always complete the final word (`words.len() - 1`),
 /// while Bash, Zsh, and Elvish pass `_CLAP_COMPLETE_INDEX`.
+#[cfg(test)]
 fn resolve_cursor_index(
     shell_env: &OsStr,
     words_len: usize,
@@ -200,6 +203,7 @@ fn is_trailing_global_flag_value(prefix: &[OsString], start: usize) -> bool {
 
 /// Classifies a `COMPLETE=<shell>` invocation into a [`CompletionScope`] using
 /// only the words strictly before the cursor index.
+#[cfg(test)]
 pub(in crate::cli) fn classify_completion_scope(
     raw_args: &[OsString],
     shell_env: &OsStr,
@@ -209,6 +213,19 @@ pub(in crate::cli) fn classify_completion_scope(
         return CompletionScope::Registration;
     };
     let cursor_index = resolve_cursor_index(shell_env, words.len(), complete_index_env);
+    classify_completion_scope_words(words, cursor_index)
+}
+
+/// Classifies already-extracted completion words (starting with the binary
+/// name at index 0) and an explicit 0-based `cursor_index` into a
+/// [`CompletionScope`].
+pub(in crate::cli) fn classify_completion_scope_words(
+    words: &[OsString],
+    cursor_index: usize,
+) -> CompletionScope {
+    if words.is_empty() {
+        return CompletionScope::Registration;
+    }
     let prefix_end = cursor_index.min(words.len());
     let Some(prefix) = words.get(..prefix_end) else {
         return CompletionScope::ShallowRoot;
