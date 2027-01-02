@@ -66,9 +66,9 @@ initialized ord repository at /tmp/ord-demo.TVKCTB/repo
   signing profile: default
   device key: 7f05f2e8812c
   tracked files: 0
-$ "$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" -- sh -c 'mkdir -p src && printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" > src/lib.rs && "$ORD" save -m "add helper"'
+$ "$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" --allow-env ORD -- sh -c 'mkdir -p src && printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" > src/lib.rs && "$ORD" save -m "add helper"'
 saved xqxyoqxz (1 added, 0 modified, 0 deleted): add helper
-$ "$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" -- sh -c 'mkdir -p src/secrets && printf "top-secret\n" > src/secrets/key.txt && "$ORD" save -m "leak secret"'; echo "exit=$?"
+$ "$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" --allow-env ORD -- sh -c 'mkdir -p src/secrets && printf "top-secret\n" > src/secrets/key.txt && "$ORD" save -m "leak secret"'; echo "exit=$?"
 ord: path(s) out of delegation scope: src/secrets/key.txt (allowed: src/**; denied: src/secrets/**)
 hint: ord agent will automatically revert rejected path(s) on disk when this run closes; pass '--on-scope-violation keep' to preserve them for inspection
 ord: automatically reverted out-of-scope path(s): src/secrets/key.txt
