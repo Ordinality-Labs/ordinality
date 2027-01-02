@@ -70,6 +70,7 @@ FAILURE_CONCLUSIONS: frozenset[str] = frozenset(
     {"failure", "timed_out", "action_required", "startup_failure", "stale"}
 )
 MERGIFY_LOGINS: frozenset[str] = frozenset({"mergify[bot]", "app/mergify", "mergify"})
+MARKER_AUTHOR_LOGINS: frozenset[str] = frozenset({"github-actions[bot]"})
 MERGIFY_BRANCH_PREFIX = "mergify/merge-queue/"
 FULL_CI_CHECK_NAMES: frozenset[str] = frozenset({
     "full-ci / check (linux)", "full-ci / check (windows)", "full-ci / check (macos apple silicon)",
@@ -248,15 +249,23 @@ def parse_iso_timestamp(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def is_mergify_pr(pr: dict[str, Any]) -> bool:
-    """Return True if a PR is authored by Mergify or uses a Mergify merge-queue branch."""
+def is_same_repo_pr(pr: dict[str, Any], *, repo: str | None = None) -> bool:
+    """Return True iff the PR head repository matches the target repository."""
+    base_repo = (pr.get("base") or {}).get("repo") if isinstance(pr.get("base"), dict) else None
+    expected = (repo or (base_repo.get("full_name") if isinstance(base_repo, dict) else "") or "").strip().lower()
+    head_repo = (pr.get("head") or {}).get("repo") if isinstance(pr.get("head"), dict) else None
+    head_full = str(head_repo.get("full_name") or "").strip().lower() if isinstance(head_repo, dict) else ""
+    return bool(expected and head_full) and head_full == expected
+
+
+def is_mergify_pr(pr: dict[str, Any], *, repo: str | None = None) -> bool:
+    """Return True if a PR is authored by Mergify or uses a same-repo Mergify merge-queue branch."""
     user = pr.get("user")
-    login = str(user.get("login") or "").strip().lower() if isinstance(user, dict) else ""
-    if login in MERGIFY_LOGINS:
+    if isinstance(user, dict) and str(user.get("login") or "").strip().lower() in MERGIFY_LOGINS:
         return True
     head = pr.get("head")
     head_ref = str(head.get("ref") or "").strip() if isinstance(head, dict) else ""
-    return head_ref.startswith(MERGIFY_BRANCH_PREFIX)
+    return head_ref.startswith(MERGIFY_BRANCH_PREFIX) and is_same_repo_pr(pr, repo=repo)
 
 
 def pr_label_names(pr: dict[str, Any]) -> set[str]:
@@ -412,8 +421,19 @@ def find_latest_mergify_status(comments: Sequence[dict[str, Any]]) -> MergifySta
     return candidates[0][1]
 
 
-def find_marker_comment(comments: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
-    matched = [c for c in comments if isinstance(c.get("body"), str) and COMMENT_MARKER in c["body"]]
+def find_marker_comment(
+    comments: Sequence[dict[str, Any]], *, trusted_logins: frozenset[str] = MARKER_AUTHOR_LOGINS
+) -> dict[str, Any] | None:
+    allowed = {login.strip().lower() for login in trusted_logins if login.strip()}
+    matched: list[dict[str, Any]] = []
+    for comment in comments:
+        if not isinstance(comment.get("body"), str) or COMMENT_MARKER not in comment["body"]:
+            continue
+        user = comment.get("user")
+        login = str(user.get("login") or "").strip().lower() if isinstance(user, dict) else ""
+        if not login or login not in allowed:
+            continue
+        matched.append(comment)
     if not matched:
         return None
     matched.sort(key=lambda c: int(c.get("id") or 0), reverse=True)
@@ -519,46 +539,39 @@ def reconcile_mergify_requeues(
     for pr in client.list_open_prs(base=branch):
         pr_number = int(pr["number"])
         if pr.get("draft"):
-            _record(pr, "skipped", "draft PR")
-            continue
-        if is_mergify_pr(pr):
-            _record(pr, "skipped", "Mergify batch PR")
-            continue
+            _record(pr, "skipped", "draft PR"); continue
+        if not is_same_repo_pr(pr, repo=client.repo):
+            _record(pr, "skipped", "cross-repository fork PR"); continue
+        if is_mergify_pr(pr, repo=client.repo):
+            _record(pr, "skipped", "Mergify batch PR"); continue
         if has_label(pr, HOLD_LABEL):
-            _record(pr, "skipped", f"carries {HOLD_LABEL} label")
-            continue
+            _record(pr, "skipped", f"carries {HOLD_LABEL} label"); continue
         if not has_label(pr, DEQUEUED_LABEL):
             continue
 
         head = pr.get("head")
         head_sha = str(head.get("sha") or "") if isinstance(head, dict) else ""
         if not head_sha:
-            _record(pr, "skipped", "missing head commit SHA")
-            continue
+            _record(pr, "skipped", "missing head commit SHA"); continue
 
         merge_state = extract_merge_state_status(pr)
         if merge_state is None:
             merge_state = extract_merge_state_status(client.get_pull_request(pr_number))
         if merge_state != "CLEAN":
-            _record(pr, "skipped", f"mergeStateStatus is {merge_state or 'UNKNOWN'} (requires CLEAN)")
-            continue
+            _record(pr, "skipped", f"mergeStateStatus is {merge_state or 'UNKNOWN'} (requires CLEAN)"); continue
 
         checks_ok, checks_reason = pr_passes_required_checks(client.list_check_runs_for_ref(head_sha))
         if not checks_ok:
-            _record(pr, "skipped", checks_reason)
-            continue
+            _record(pr, "skipped", checks_reason); continue
 
         comments = client.list_issue_comments(pr_number)
         mergify_status = find_latest_mergify_status(comments)
         if mergify_status is None:
-            _record(pr, "skipped", "no Mergify status comment payload found")
-            continue
+            _record(pr, "skipped", "no Mergify status comment payload found"); continue
         if mergify_status.state != "dequeued":
-            _record(pr, "skipped", f"latest Mergify state is {mergify_status.state or 'unknown'} (not dequeued)")
-            continue
+            _record(pr, "skipped", f"latest Mergify state is {mergify_status.state or 'unknown'} (not dequeued)"); continue
         if mergify_status.left_at is None:
-            _record(pr, "skipped", "missing or invalid Mergify left_at timestamp")
-            continue
+            _record(pr, "skipped", "missing or invalid Mergify left_at timestamp"); continue
 
         classification = _classification_label(mergify_status)
         elapsed = current_time - mergify_status.left_at
@@ -577,11 +590,7 @@ def reconcile_mergify_requeues(
         if max_attempts_override is not None:
             max_attempts = max_attempts_override
         else:
-            max_attempts = (
-                max_unproven_attempts_per_sha
-                if mergify_status.is_unproven_stacked_batch
-                else max_other_attempts_per_sha
-            )
+            max_attempts = max_unproven_attempts_per_sha if mergify_status.is_unproven_stacked_batch else max_other_attempts_per_sha
 
         attempts, already_exhausted = attempts_for_head_sha(tracker_state, head_sha)
         if attempts >= max_attempts:
@@ -594,11 +603,7 @@ def reconcile_mergify_requeues(
                     ),
                 )
             result.exhausted_prs.append(pr_number)
-            _record(
-                pr, "cap_exhausted",
-                f"per-SHA retry cap reached ({attempts}/{max_attempts} on {head_sha[:7]})",
-                classification=classification,
-            )
+            _record(pr, "cap_exhausted", f"per-SHA retry cap reached ({attempts}/{max_attempts} on {head_sha[:7]})", classification=classification)
             continue
 
         eligible.append(
@@ -622,11 +627,7 @@ def reconcile_mergify_requeues(
     for candidate in eligible:
         classification = _classification_label(candidate.mergify_status)
         if requeued_count >= max_requeues_per_run:
-            _record(
-                candidate.pr, "run_cap_reached",
-                f"per-run cap reached ({max_requeues_per_run} requeues/run)",
-                classification=classification,
-            )
+            _record(candidate.pr, "run_cap_reached", f"per-run cap reached ({max_requeues_per_run} requeues/run)", classification=classification)
             continue
 
         prev_attempts, _ = attempts_for_head_sha(candidate.tracker_state, candidate.head_sha)

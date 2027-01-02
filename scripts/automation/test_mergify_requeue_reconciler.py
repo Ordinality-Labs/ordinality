@@ -112,10 +112,20 @@ def _make_pr(
     author: str = "contributor",
     head_ref: str = "feat/clean-pr",
     head_sha: str | None = None,
+    head_repo: str | None = "Ordinality-Labs/ordinality",
+    base_repo: str | None = "Ordinality-Labs/ordinality",
     merge_state_status: str | None = "CLEAN",
     mergeable_state: str | None = None,
 ) -> dict[str, Any]:
     sha = head_sha or f"{number:040x}"
+    head: dict[str, Any] = {
+        "ref": head_ref,
+        "sha": sha,
+        "repo": {"full_name": head_repo} if head_repo is not None else None,
+    }
+    base: dict[str, Any] = {"ref": "main"}
+    if base_repo is not None:
+        base["repo"] = {"full_name": base_repo}
     pr: dict[str, Any] = {
         "number": number,
         "title": f"PR #{number}",
@@ -123,7 +133,8 @@ def _make_pr(
         "draft": draft,
         "labels": [{"name": name} for name in (labels if labels is not None else ["dequeued"])],
         "user": {"login": author},
-        "head": {"ref": head_ref, "sha": sha},
+        "head": head,
+        "base": base,
     }
     if merge_state_status is not None:
         pr["mergeStateStatus"] = merge_state_status
@@ -192,6 +203,7 @@ def _make_tracker_comment(
     head_sha: str,
     attempts: int,
     exhausted: bool = False,
+    author: str | None = "github-actions[bot]",
 ) -> dict[str, Any]:
     lines = [
         reconciler.COMMENT_MARKER,
@@ -201,7 +213,10 @@ def _make_tracker_comment(
     if exhausted:
         lines.append(reconciler.EXHAUSTED_MARKER)
     lines.append("Tracker status")
-    return {"id": comment_id, "body": "\n".join(lines) + "\n"}
+    comment: dict[str, Any] = {"id": comment_id, "body": "\n".join(lines) + "\n"}
+    if author is not None:
+        comment["user"] = {"login": author}
+    return comment
 
 
 class MergifyPayloadParsingTest(unittest.TestCase):
@@ -645,6 +660,63 @@ class MergifyRequeueReconcilerLogicTest(unittest.TestCase):
         )
         with self.assertRaises(reconciler.RequeueTokenAuthError):
             client.create_issue_comment(701, reconciler.REQUEUE_COMMAND, use_requeue_token=True)
+
+    def test_is_mergify_pr_requires_same_repo_origin_for_branch_prefix(self) -> None:
+        repo = "Ordinality-Labs/ordinality"
+        same_repo = _make_pr(710, author="someone", head_ref="mergify/merge-queue/batch-1", head_repo="ordinality-labs/ORDINALITY")
+        fork_spoof = _make_pr(711, author="external", head_ref="mergify/merge-queue/probe", head_repo="external-fork/ordinality")
+        deleted_fork = _make_pr(712, author="external", head_ref="mergify/merge-queue/probe", head_repo=None)
+        mergify_bot = _make_pr(713, author="mergify[bot]", head_ref="other", head_repo=repo)
+        self.assertTrue(reconciler.is_same_repo_pr(same_repo, repo=repo))
+        self.assertFalse(reconciler.is_same_repo_pr(fork_spoof, repo=repo))
+        self.assertFalse(reconciler.is_same_repo_pr(deleted_fork, repo=repo))
+        self.assertTrue(reconciler.is_mergify_pr(same_repo, repo=repo))
+        self.assertFalse(reconciler.is_mergify_pr(fork_spoof, repo=repo))
+        self.assertFalse(reconciler.is_mergify_pr(deleted_fork, repo=repo))
+        self.assertTrue(reconciler.is_mergify_pr(mergify_bot, repo=repo))
+
+    def test_skips_cross_repository_and_deleted_fork_prs(self) -> None:
+        fork_pr = _make_pr(720, head_repo="external-fork/ordinality")
+        deleted_fork_pr = _make_pr(721, head_repo=None)
+        internal_pr = _make_pr(722, head_repo="Ordinality-Labs/ordinality")
+        client = FakeGitHubClient(
+            open_prs=[fork_pr, deleted_fork_pr, internal_pr],
+            check_runs_by_sha={pr["head"]["sha"]: _green_check_runs(pr["number"]) for pr in (fork_pr, deleted_fork_pr, internal_pr)},
+            comments_by_pr={pr["number"]: [_make_mergify_comment(pr["number"], unproven=True)] for pr in (fork_pr, deleted_fork_pr, internal_pr)},
+        )
+        result = reconciler.reconcile_mergify_requeues(client, now_utc=NOW)
+        self.assertEqual(result.requeued_prs, [722])
+        decisions = {d.number: (d.action, d.reason) for d in result.decisions}
+        self.assertEqual(decisions[720], ("skipped", "cross-repository fork PR"))
+        self.assertEqual(decisions[721], ("skipped", "cross-repository fork PR"))
+        self.assertEqual(decisions[722][0], "requeued")
+
+    def test_ignores_spoofed_and_authorless_marker_comments(self) -> None:
+        pr_capped = _make_pr(730)
+        pr_only_spoof = _make_pr(731)
+        legit = _make_tracker_comment(801, head_sha=pr_capped["head"]["sha"], attempts=3, exhausted=False, author="GitHub-Actions[bot]")
+        spoof_reset = _make_tracker_comment(802, head_sha=pr_capped["head"]["sha"], attempts=0, author="attacker")
+        missing_author = _make_tracker_comment(803, head_sha=pr_capped["head"]["sha"], attempts=0, author=None)
+        empty_login = _make_tracker_comment(804, head_sha=pr_capped["head"]["sha"], attempts=0, author="")
+        only_spoof = _make_tracker_comment(805, head_sha=pr_only_spoof["head"]["sha"], attempts=0, author="attacker")
+
+        self.assertEqual(reconciler.find_marker_comment([legit, spoof_reset, missing_author, empty_login]), legit)
+        self.assertIsNone(reconciler.find_marker_comment([spoof_reset, missing_author, empty_login]))
+
+        client = FakeGitHubClient(
+            open_prs=[pr_capped, pr_only_spoof],
+            check_runs_by_sha={pr_capped["head"]["sha"]: _green_check_runs(730), pr_only_spoof["head"]["sha"]: _green_check_runs(731)},
+            comments_by_pr={
+                730: [_make_mergify_comment(730, unproven=True), legit, spoof_reset, missing_author, empty_login],
+                731: [_make_mergify_comment(731, unproven=True), only_spoof],
+            },
+        )
+        result = reconciler.reconcile_mergify_requeues(client, now_utc=NOW)
+        self.assertEqual(result.exhausted_prs, [730])
+        self.assertEqual(result.requeued_prs, [731])
+        self.assertEqual([cid for cid, _ in client.updated_comments], [801])
+        self.assertIn((731, reconciler.REQUEUE_COMMAND, True), client.created_comments)
+        self.assertTrue(any(pr_num == 731 and not used_rq and reconciler.COMMENT_MARKER in body for pr_num, body, used_rq in client.created_comments))
 
 
 class MergifyRequeueWorkflowContractTest(unittest.TestCase):
