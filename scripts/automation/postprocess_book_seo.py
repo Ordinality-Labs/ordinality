@@ -32,19 +32,23 @@ import json
 import re
 import sys
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
+try:
+    from scripts.automation import book_seo_support
+except ModuleNotFoundError:
+    import book_seo_support  # type: ignore[no-redef]
+
 DEFAULT_BOOK_DIR = Path("book")
 DEFAULT_BOOK_TOML = Path("book.toml")
 DEFAULT_DOCS_ORIGIN = "https://ordinality-labs.github.io"
 DEFAULT_SITE_URL = "/ordinality/"
 DEFAULT_PRIMARY_ORIGIN = "https://ordinality.dev"
-DEFAULT_SOCIAL_IMAGE = "https://ordinality.dev/assets/social.jpg"
 DEFAULT_BOOK_TITLE = "Ordinality Documentation"
 DEFAULT_BOOK_DESCRIPTION = (
     "Local-first version control beside Git for parallel coding agents with "
@@ -52,6 +56,7 @@ DEFAULT_BOOK_DESCRIPTION = (
 )
 DEFAULT_PUBLISHER_NAME = "Ordinality Labs"
 DEFAULT_LANGUAGE = "en"
+DEFAULT_BOOK_SRC_DIR = "docs"
 MAX_DESCRIPTION_LEN = 160
 
 SEO_BLOCK_START = "<!-- ordinality-seo:start -->"
@@ -112,10 +117,10 @@ class BookConfig:
     title: str = DEFAULT_BOOK_TITLE
     description: str = DEFAULT_BOOK_DESCRIPTION
     language: str = DEFAULT_LANGUAGE
+    src_dir: str = DEFAULT_BOOK_SRC_DIR
     site_url: str = DEFAULT_SITE_URL
     docs_origin: str = DEFAULT_DOCS_ORIGIN
     primary_origin: str = DEFAULT_PRIMARY_ORIGIN
-    social_image: str = DEFAULT_SOCIAL_IMAGE
     publisher_name: str = DEFAULT_PUBLISHER_NAME
     redirects: frozenset[str] = frozenset()
 
@@ -255,6 +260,12 @@ def load_book_config(
         or DEFAULT_BOOK_DESCRIPTION
     )
     language = str(book_cfg.get("language") or DEFAULT_LANGUAGE).strip() or DEFAULT_LANGUAGE
+    raw_src = book_cfg.get("src")
+    src_dir = (
+        str(raw_src).strip().strip("/")
+        if isinstance(raw_src, str) and raw_src.strip()
+        else DEFAULT_BOOK_SRC_DIR
+    )
     authors = book_cfg.get("authors")
     publisher = (
         str(authors[0]).strip()
@@ -280,10 +291,10 @@ def load_book_config(
         title=title,
         description=description,
         language=language,
+        src_dir=src_dir,
         site_url=site_url,
         docs_origin=docs_origin.rstrip("/"),
         primary_origin=norm_primary,
-        social_image=f"{norm_primary}/assets/social.jpg",
         publisher_name=publisher,
         redirects=redirects,
     )
@@ -351,12 +362,52 @@ def _render_seo_block(lines: list[str]) -> str:
     return f"        {SEO_BLOCK_START}\n{body}\n        {SEO_BLOCK_END}\n"
 
 
+def _social_meta_lines(
+    *,
+    og_type: str,
+    site_name: str,
+    title: str,
+    description: str,
+    canonical_url: str,
+    image_url: str,
+    card: book_seo_support.SocialCardMeta,
+) -> list[str]:
+    esc_title = _attr_escape(title)
+    esc_desc = _attr_escape(description)
+    esc_url = _attr_escape(canonical_url)
+    esc_site = _attr_escape(site_name)
+    esc_img = _attr_escape(image_url)
+    esc_img_type = _attr_escape(card.content_type)
+    esc_img_alt = _attr_escape(card.alt)
+    return [
+        f'<meta name="description" content="{esc_desc}">',
+        f'<link rel="canonical" href="{esc_url}">',
+        f'<meta property="og:type" content="{_attr_escape(og_type)}">',
+        f'<meta property="og:locale" content="{book_seo_support.DEFAULT_OG_LOCALE}">',
+        f'<meta property="og:site_name" content="{esc_site}">',
+        f'<meta property="og:title" content="{esc_title}">',
+        f'<meta property="og:description" content="{esc_desc}">',
+        f'<meta property="og:url" content="{esc_url}">',
+        f'<meta property="og:image" content="{esc_img}">',
+        f'<meta property="og:image:type" content="{esc_img_type}">',
+        f'<meta property="og:image:width" content="{card.width}">',
+        f'<meta property="og:image:height" content="{card.height}">',
+        f'<meta property="og:image:alt" content="{esc_img_alt}">',
+        '<meta name="twitter:card" content="summary_large_image">',
+        f'<meta name="twitter:title" content="{esc_title}">',
+        f'<meta name="twitter:description" content="{esc_desc}">',
+        f'<meta name="twitter:image" content="{esc_img}">',
+        f'<meta name="twitter:image:alt" content="{esc_img_alt}">',
+    ]
+
+
 def _build_chapter_seo_block(
     *,
     rel_posix: str,
     title: str,
     description: str,
     canonical_url: str,
+    card: book_seo_support.SocialCardMeta,
     config: BookConfig,
 ) -> str:
     og_type = "website" if rel_posix == "index.html" else "article"
@@ -378,27 +429,17 @@ def _build_chapter_seo_block(
             "url": config.docs_base_url,
         },
     }
-    esc_title = _attr_escape(title)
-    esc_desc = _attr_escape(description)
-    esc_url = _attr_escape(canonical_url)
-    esc_site = _attr_escape(config.title)
-    esc_img = _attr_escape(config.social_image)
-
-    lines = [
-        f'<meta name="description" content="{esc_desc}">',
-        f'<link rel="canonical" href="{esc_url}">',
-        f'<meta property="og:type" content="{og_type}">',
-        f'<meta property="og:site_name" content="{esc_site}">',
-        f'<meta property="og:title" content="{esc_title}">',
-        f'<meta property="og:description" content="{esc_desc}">',
-        f'<meta property="og:url" content="{esc_url}">',
-        f'<meta property="og:image" content="{esc_img}">',
-        '<meta name="twitter:card" content="summary_large_image">',
-        f'<meta name="twitter:title" content="{esc_title}">',
-        f'<meta name="twitter:description" content="{esc_desc}">',
-        f'<meta name="twitter:image" content="{esc_img}">',
-        f'<script type="application/ld+json">{_serialize_json_ld(json_ld)}</script>',
-    ]
+    image_url = f"{config.docs_base_url}{card.fingerprinted_rel}"
+    lines = _social_meta_lines(
+        og_type=og_type,
+        site_name=config.title,
+        title=title,
+        description=description,
+        canonical_url=canonical_url,
+        image_url=image_url,
+        card=card,
+    )
+    lines.append(f'<script type="application/ld+json">{_serialize_json_ld(json_ld)}</script>')
     return _render_seo_block(lines)
 
 
@@ -409,10 +450,11 @@ def _build_prototype_seo_block(
     description: str,
     canonical_url: str,
     is_redirect: bool,
+    card: book_seo_support.SocialCardMeta | None,
     config: BookConfig,
 ) -> str:
     esc_url = _attr_escape(canonical_url)
-    if is_redirect:
+    if is_redirect or card is None:
         lines = [
             '<meta name="robots" content="noindex, follow">',
             f'<link rel="canonical" href="{esc_url}">',
@@ -433,24 +475,17 @@ def _build_prototype_seo_block(
             "url": f"{config.primary_origin}/",
         },
     }
-    esc_title = _attr_escape(title)
-    esc_desc = _attr_escape(description)
-    esc_img = _attr_escape(config.social_image)
-    lines = [
-        f'<meta name="description" content="{esc_desc}">',
-        f'<link rel="canonical" href="{esc_url}">',
-        '<meta property="og:type" content="website">',
-        '<meta property="og:site_name" content="Ordinality">',
-        f'<meta property="og:title" content="{esc_title}">',
-        f'<meta property="og:description" content="{esc_desc}">',
-        f'<meta property="og:url" content="{esc_url}">',
-        f'<meta property="og:image" content="{esc_img}">',
-        '<meta name="twitter:card" content="summary_large_image">',
-        f'<meta name="twitter:title" content="{esc_title}">',
-        f'<meta name="twitter:description" content="{esc_desc}">',
-        f'<meta name="twitter:image" content="{esc_img}">',
-        f'<script type="application/ld+json">{_serialize_json_ld(json_ld)}</script>',
-    ]
+    image_url = f"{config.docs_base_url}{card.fingerprinted_rel}"
+    lines = _social_meta_lines(
+        og_type="website",
+        site_name="Ordinality",
+        title=title,
+        description=description,
+        canonical_url=canonical_url,
+        image_url=image_url,
+        card=card,
+    )
+    lines.append(f'<script type="application/ld+json">{_serialize_json_ld(json_ld)}</script>')
     return _render_seo_block(lines)
 
 
@@ -485,13 +520,17 @@ def render_robots_txt(config: BookConfig) -> str:
     return f"User-agent: *\nAllow: /\nSitemap: {config.docs_base_url}sitemap.xml\n"
 
 
-def render_sitemap_xml(urls: list[str]) -> str:
+def render_sitemap_xml(entries: Sequence[tuple[str, str]]) -> str:
     """Render deterministic ``book/sitemap.xml`` for canonical chapter URLs."""
-    entries = "\n".join(f"  <url><loc>{xml_escape(url)}</loc></url>" for url in urls)
+    rendered = "\n".join(
+        f"  <url><loc>{xml_escape(url)}</loc><lastmod>{xml_escape(lastmod)}</lastmod></url>"
+        for url, lastmod in entries
+    )
+    body = f"{rendered}\n" if rendered else ""
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-        f"{entries}\n"
+        f"{body}"
         "</urlset>\n"
     )
 
@@ -503,6 +542,9 @@ def postprocess_book_seo(
     docs_origin: str = DEFAULT_DOCS_ORIGIN,
     primary_origin: str = DEFAULT_PRIMARY_ORIGIN,
     site_url: str | None = None,
+    repo_root: Path | None = None,
+    site_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> PostprocessSummary:
     """Post-process built mdBook HTML, inject SEO metadata, and write robots/sitemap."""
     book_root = book_dir.resolve()
@@ -515,11 +557,23 @@ def postprocess_book_seo(
         primary_origin=primary_origin,
         site_url_override=site_url,
     )
+    resolved_repo_root = (repo_root or book_toml.resolve().parent).resolve()
+    resolved_site_dir = book_seo_support.resolve_site_dir(
+        book_toml,
+        repo_root=repo_root,
+        site_dir=site_dir,
+    )
+    social_cards = book_seo_support.load_social_card_manifest(resolved_site_dir)
+    if "/docs/" not in social_cards:
+        raise ValueError(f"Social card manifest in {resolved_site_dir} is missing '/docs/' entry")
+    docs_card = social_cards["/docs/"]
+    book_seo_support.guard_shallow_git_history(resolved_repo_root, env=env)
 
     chapter_pages = 0
     prototype_pages = 0
     noindex_pages = 0
-    sitemap_urls: list[str] = []
+    sitemap_entries: dict[str, str] = {}
+    used_cards: dict[str, book_seo_support.SocialCardMeta] = {}
 
     for html_file in sorted(book_root.rglob("*.html")):
         rel_posix = html_file.relative_to(book_root).as_posix()
@@ -558,6 +612,15 @@ def postprocess_book_seo(
             is_redirect = rel_posix == "prototypes/Home.html" or bool(
                 _META_REFRESH_RE.search(original)
             )
+            proto_card: book_seo_support.SocialCardMeta | None = None
+            if not is_redirect:
+                proto_route = PROTOTYPE_CANONICAL_PATHS.get(rel_posix, "/workbench/")
+                if proto_route not in social_cards:
+                    raise ValueError(
+                        f"Social card manifest in {resolved_site_dir} is missing {proto_route!r} entry"
+                    )
+                proto_card = social_cards[proto_route]
+                used_cards[proto_card.route] = proto_card
             fallback_desc = PROTOTYPE_DESCRIPTIONS.get(rel_posix, config.description)
             title, extracted_desc = extract_page_metadata(
                 original, fallback_desc, config.title
@@ -569,6 +632,7 @@ def postprocess_book_seo(
                 description=description,
                 canonical_url=canonical_url,
                 is_redirect=is_redirect,
+                card=proto_card,
                 config=config,
             )
             updated = _inject_head_block(
@@ -584,6 +648,7 @@ def postprocess_book_seo(
             continue
 
         # Canonical documentation chapter page.
+        used_cards[docs_card.route] = docs_card
         title, description = extract_page_metadata(original, config.description, config.title)
         canonical_url = canonical_url_for_chapter(rel_posix, config)
         block = _build_chapter_seo_block(
@@ -591,6 +656,7 @@ def postprocess_book_seo(
             title=title,
             description=description,
             canonical_url=canonical_url,
+            card=docs_card,
             config=config,
         )
         updated = _inject_head_block(
@@ -603,22 +669,37 @@ def postprocess_book_seo(
         if updated != original:
             html_file.write_text(updated, encoding="utf-8")
         chapter_pages += 1
-        sitemap_urls.append(canonical_url)
+        source_candidates = book_seo_support.chapter_source_candidates(
+            rel_posix,
+            config.src_dir,
+            resolved_repo_root,
+        )
+        sitemap_entries[canonical_url] = book_seo_support.last_mod_date(
+            resolved_repo_root,
+            source_candidates,
+            env=env,
+            fallback_file=html_file,
+        )
+
+    book_seo_support.stage_book_social_cards(
+        book_root,
+        [used_cards[route] for route in sorted(used_cards)],
+    )
 
     # Sort sitemap deterministically with root index first.
-    sitemap_urls = sorted(
-        set(sitemap_urls),
-        key=lambda url: (0 if url == config.docs_base_url else 1, url),
+    sorted_entries = sorted(
+        sitemap_entries.items(),
+        key=lambda item: (0 if item[0] == config.docs_base_url else 1, item[0]),
     )
 
     (book_root / "robots.txt").write_text(render_robots_txt(config), encoding="utf-8")
-    (book_root / "sitemap.xml").write_text(render_sitemap_xml(sitemap_urls), encoding="utf-8")
+    (book_root / "sitemap.xml").write_text(render_sitemap_xml(sorted_entries), encoding="utf-8")
 
     return PostprocessSummary(
         chapter_pages=chapter_pages,
         prototype_pages=prototype_pages,
         noindex_pages=noindex_pages,
-        sitemap_urls=len(sitemap_urls),
+        sitemap_urls=len(sorted_entries),
     )
 
 
@@ -653,6 +734,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional site-url override (defaults to [output.html].site-url in book.toml).",
     )
+    parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=None,
+        help="Optional repository root for Git <lastmod> lookups and site/ social cards.",
+    )
     return parser.parse_args(argv)
 
 
@@ -665,8 +752,9 @@ def main(argv: list[str] | None = None) -> int:
             docs_origin=args.docs_origin,
             primary_origin=args.primary_origin,
             site_url=args.site_url,
+            repo_root=args.repo_root,
         )
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError, book_seo_support.ShallowCloneError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1
 
