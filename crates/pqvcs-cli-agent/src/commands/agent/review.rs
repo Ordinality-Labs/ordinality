@@ -14,13 +14,14 @@ use std::fmt::Write as _;
 use std::io::BufRead;
 use std::path::PathBuf;
 
+use pqvcs_cli_core::prefs::DiffSyntaxMode;
 use pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress;
 use pqvcs_cli_engine::commands::editor::{
     prompt_message_with, resolve_interactive_editor_for_repo, InteractiveEditor,
 };
 use pqvcs_cli_engine::commands::file_diff::hunk_select::{
-    build_candidates, materialize_selected_tree, prompt_select_hunks, FileDiffCandidate,
-    FileDiffKind, HunkSelection, SelectedFile,
+    build_candidates, materialize_selected_tree, prompt_select_hunks, resolve_hunk_syntax_for_repo,
+    FileDiffCandidate, FileDiffKind, HunkSelection, SelectedFile,
 };
 use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::encoding::Canonical;
@@ -83,6 +84,7 @@ struct PrePromptState {
     ops_len: usize,
     wc_tree: ObjectId,
     editor: Result<InteractiveEditor, CliError>,
+    syntax_mode: DiffSyntaxMode,
 }
 
 /// Runs `ord agent review` using standard input.
@@ -213,6 +215,7 @@ fn agent_review_with_terminal_and_input(
             "ord agent review",
             "pass '-m <MESSAGE>' or '--dry-run' to avoid launching an editor",
         );
+        let syntax_mode = resolve_hunk_syntax_for_repo(&repo, ctx)?;
 
         PrePromptState {
             start,
@@ -224,6 +227,7 @@ fn agent_review_with_terminal_and_input(
             ops_len,
             wc_tree,
             editor,
+            syntax_mode,
         }
     };
     // `repo` and its `LockMode::Read` lock are dropped before interactive prompting.
@@ -237,6 +241,7 @@ fn agent_review_with_terminal_and_input(
             input,
             &mut out_writer,
             style,
+            pre.syntax_mode,
             &pre.editor,
         )?
     };

@@ -14,7 +14,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use super::editor;
-use super::file_diff::hunk_select::{build_candidates, prompt_select_hunks, HunkSelection};
+use super::file_diff::hunk_select::{
+    build_candidates, prompt_select_hunks, resolve_hunk_syntax_for_repo, HunkSelection,
+};
 use super::file_diff::hunk_spec::{materialize_selection_split, select_and_split_tree_hunks};
 use super::integrate::{
     dedup_preserving_order, ensure_no_existing_conflicts, load_change, load_change_cached,
@@ -123,7 +125,7 @@ fn squash_with_terminal_and_input(
     let explicit_message = message::read_message_source(&args.message, ctx, input)?;
 
     let interactive = if args.patch {
-        let (candidates, expected_source_tree, editor) = {
+        let (candidates, expected_source_tree, editor, syntax_mode) = {
             let repo = ctx.open_repo(LockMode::Read)?;
             super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
@@ -175,7 +177,8 @@ fn squash_with_terminal_and_input(
                 "ord squash -p/--patch",
                 "omit '-p'/'--patch' or pass explicit file paths to squash non-interactively",
             );
-            (candidates, source_change.tree, editor)
+            let syntax_mode = resolve_hunk_syntax_for_repo(&repo, ctx)?;
+            (candidates, source_change.tree, editor, syntax_mode)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
         let mut out_writer = ctx.stdout_writer();
@@ -185,6 +188,7 @@ fn squash_with_terminal_and_input(
             input,
             &mut out_writer,
             ctx.presentation().style(),
+            syntax_mode,
             &editor,
         )?;
         if !selection.has_accepted() {

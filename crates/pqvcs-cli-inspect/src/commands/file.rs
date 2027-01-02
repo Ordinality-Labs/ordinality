@@ -33,7 +33,9 @@ mod show_tests;
 mod track;
 mod untrack;
 
-use blame_provenance::{resolve_blame_provenance, write_blame_provenance_json, BlameProvenance};
+use blame_provenance::{
+    parse_line_range, resolve_blame_provenance, write_blame_provenance_json, BlameProvenance,
+};
 
 use check_ignore::check_ignore;
 pub use check_ignore::FileCheckIgnoreArgs;
@@ -45,7 +47,10 @@ pub use track::FileTrackArgs;
 use untrack::untrack;
 pub use untrack::FileUntrackArgs;
 
-use pqvcs_cli_engine::commands::diff_core::DEFAULT_RENAME_THRESHOLD;
+use pqvcs_cli_core::prefs::{resolve_diff_syntax, DiffSyntaxMode};
+use pqvcs_cli_engine::commands::diff_core::{
+    detect_language, highlight_escaped_line, Language, DEFAULT_RENAME_THRESHOLD,
+};
 #[cfg(test)]
 use pqvcs_cli_engine::commands::file_blame::{
     blame_dag, blame_dag_runs, split_blame_lines as split_lines,
@@ -62,6 +67,7 @@ use pqvcs_kernel::history::{Change, EntryKind, Tree};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::diff::SyntaxChoice;
 use super::file_search::is_binary_content;
 use super::integrate::load_change;
 use super::log::{
@@ -117,6 +123,8 @@ pub struct FileAnnotateArgs {
     pub no_follow: bool,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
     pub find_renames: Option<u8>,
+    /// Control built-in syntax highlighting on annotated lines (`auto`, `always`, or `never`).
+    pub(crate) syntax: Option<SyntaxChoice>,
     /// Path to the file to annotate.
     pub path: PathBuf,
 }
@@ -206,6 +214,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         ctx.presentation(),
     )?;
     let prefs = ctx.layered_preferences(Some(repo.dir()))?;
+    let syntax_mode = resolve_diff_syntax(args.syntax.map(SyntaxChoice::into_mode), &prefs)?;
     let ignore_revs = ignore_revs::resolve_ignore_revs(
         &repo,
         &idx,
@@ -241,7 +250,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     }
 
     let mut writer = ctx.paged_writer();
-    stream_annotate_human(&prepared, listing.presentation(), &mut writer)?;
+    stream_annotate_human(&prepared, listing.presentation(), syntax_mode, &mut writer)?;
     writer.finish()
 }
 
@@ -390,12 +399,17 @@ fn prepare_annotate<S: ObjectStore>(
 fn stream_annotate_human(
     prepared: &PreparedAnnotate,
     presentation: crate::term::Presentation,
+    syntax_mode: DiffSyntaxMode,
     writer: &mut crate::term::PagedWriter,
 ) -> Result<(), CliError> {
     if prepared.start_idx >= prepared.end_exclusive || writer.is_closed() {
         return Ok(());
     }
     let style = presentation.style();
+    let language: Option<Language> = syntax_mode
+        .is_enabled(style.is_enabled())
+        .then(|| detect_language(&prepared.target_path))
+        .flatten();
     let now_ms = SystemClock.now();
     let change_unique = shortest_unique_prefixes(
         prepared.rev_meta.iter().map(|m| m.change_id.as_str()),
@@ -557,11 +571,12 @@ fn stream_annotate_human(
             } else {
                 blank_prefix.as_str()
             };
-            let _ = writeln!(
-                line_buf,
-                "{prefix_col} {line_no_styled}: {}",
-                escape(line_bytes),
-            );
+            let escaped_line = escape(line_bytes);
+            let rendered_line = match language {
+                Some(lang) => Cow::Owned(highlight_escaped_line(&escaped_line, lang, style)),
+                None => Cow::Borrowed(escaped_line.as_str()),
+            };
+            let _ = writeln!(line_buf, "{prefix_col} {line_no_styled}: {rendered_line}");
             writer.write_str(&line_buf)?;
         }
     }
@@ -629,7 +644,12 @@ pub(crate) fn annotate_with_listing_options<S: ObjectStore>(
         pqvcs_cli_runtime::run_context::OutputBuffer::new(),
     );
     let mut writer = ctx.paged_writer();
-    stream_annotate_human(&prepared, listing.presentation(), &mut writer)?;
+    stream_annotate_human(
+        &prepared,
+        listing.presentation(),
+        DiffSyntaxMode::Auto,
+        &mut writer,
+    )?;
     writer.finish()?;
     Ok(String::from_utf8_lossy(&buf.take_bytes()).into_owned())
 }
@@ -827,28 +847,6 @@ fn join_names(names: &[Vec<u8>]) -> Vec<u8> {
         out.extend_from_slice(name);
     }
     out
-}
-
-fn parse_line_range(spec: &str) -> Result<(usize, usize), CliError> {
-    let (start_str, end_str) = spec.split_once(',').ok_or_else(|| {
-        CliError::InvalidPattern(format!("invalid line range '{spec}': expected START,END"))
-    })?;
-    let start: usize = start_str.parse().map_err(|_| {
-        CliError::InvalidPattern(format!(
-            "invalid line range '{spec}': start must be a positive integer"
-        ))
-    })?;
-    let end: usize = end_str.parse().map_err(|_| {
-        CliError::InvalidPattern(format!(
-            "invalid line range '{spec}': end must be a positive integer"
-        ))
-    })?;
-    if start == 0 || end < start {
-        return Err(CliError::InvalidPattern(format!(
-            "invalid line range '{spec}': require 1 <= START <= END"
-        )));
-    }
-    Ok((start, end))
 }
 
 fn bytes_to_json_str(bytes: &[u8]) -> Cow<'_, str> {
