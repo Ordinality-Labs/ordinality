@@ -423,6 +423,200 @@ class TestWorkbenchCliBrowser(unittest.TestCase):
                     page.close()
                 browser.close()
 
+    def test_command_palette_shortcuts_autocomplete_and_escape_stack(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright is not installed in this environment")
+
+        with serve_prototypes() as port:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page_errors: list[str] = []
+                console_errors: list[str] = []
+                page.on("pageerror", lambda err: page_errors.append(str(err)))
+                page.on(
+                    "console",
+                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                )
+
+                page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+
+                # 1. Combobox ARIA attributes and visible ⌘K shortcut hint
+                palette_input = page.locator("#command-palette-input")
+                popover = page.locator("#command-palette-autocomplete-popover")
+                hint = page.locator("#command-palette-form .command-palette-shortcut")
+                self.assertEqual(palette_input.get_attribute("role"), "combobox")
+                self.assertEqual(palette_input.get_attribute("aria-autocomplete"), "list")
+                self.assertEqual(palette_input.get_attribute("aria-expanded"), "false")
+                self.assertEqual(
+                    palette_input.get_attribute("aria-controls"),
+                    "command-palette-autocomplete-popover",
+                )
+                self.assertTrue(hint.is_visible())
+                self.assertEqual((hint.text_content() or "").strip(), "⌘K")
+
+                # 2. Ctrl+K and Meta+K focus & select #command-palette-input from any view
+                for view, key_combo in (("working-copy", "Control+k"), ("action-log", "Meta+k"), ("git-bridge", "Control+k")):
+                    page.goto(f"http://127.0.0.1:{port}/index.html#{view}", wait_until="load")
+                    page.locator("body").click(position={"x": 10, "y": 200})
+                    page.keyboard.press(key_combo)
+                    sel_info = page.evaluate(
+                        """() => {
+                            const el = document.getElementById('command-palette-input');
+                            return {
+                                activeId: document.activeElement ? document.activeElement.id : '',
+                                valLen: el.value.length,
+                                selStart: el.selectionStart,
+                                selEnd: el.selectionEnd,
+                            };
+                        }"""
+                    )
+                    self.assertEqual(sel_info["activeId"], "command-palette-input", f"{view} {key_combo}")
+                    self.assertEqual(sel_info["selStart"], 0, f"{view} {key_combo}")
+                    self.assertEqual(sel_info["selEnd"], sel_info["valLen"], f"{view} {key_combo}")
+
+                # 3. '/' focuses palette outside editable fields, but is ignored inside inputs/selects/contenteditable
+                page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+                page.locator("body").click(position={"x": 10, "y": 200})
+                page.keyboard.press("/")
+                self.assertEqual(page.evaluate("() => document.activeElement?.id"), "command-palette-input")
+
+                page.locator("#repo-selector").focus()
+                page.keyboard.press("/")
+                self.assertEqual(page.evaluate("() => document.activeElement?.id"), "repo-selector")
+
+                page.evaluate(
+                    """() => {
+                        const ed = document.createElement('div');
+                        ed.id = 'test-editable-guard';
+                        ed.setAttribute('contenteditable', 'true');
+                        ed.tabIndex = 0;
+                        document.body.appendChild(ed);
+                        ed.focus();
+                    }"""
+                )
+                page.keyboard.press("/")
+                self.assertEqual(page.evaluate("() => document.activeElement?.id"), "test-editable-guard")
+                page.evaluate("() => document.getElementById('test-editable-guard')?.remove()")
+
+                # 4. Typing 'ord ', '$ ord ', and 'status' opens bottom-anchored popover; Arrow/Tab/Enter/click work
+                page.keyboard.press("Control+k")
+                page.keyboard.type("ord ")
+                self.assertNotIn("is-hidden", popover.get_attribute("class") or "")
+                self.assertEqual(palette_input.get_attribute("aria-expanded"), "true")
+                self.assertGreater(popover.locator(".cli-autocomplete-item").count(), 0)
+                self.assertLessEqual(popover.locator(".cli-autocomplete-item").count(), 5)
+
+                # Verify popover is anchored below #command-palette-input with no horizontal overflow
+                geom = page.evaluate(
+                    """() => {
+                        const ir = document.getElementById('command-palette-input').getBoundingClientRect();
+                        const pr = document.getElementById('command-palette-autocomplete-popover').getBoundingClientRect();
+                        return { inputBottom: ir.bottom, popoverTop: pr.top, popoverRight: pr.right, vw: window.innerWidth };
+                    }"""
+                )
+                self.assertGreaterEqual(geom["popoverTop"], geom["inputBottom"] - 1)
+                self.assertLessEqual(geom["popoverRight"], geom["vw"])
+                assert_no_horizontal_overflow(page, "command-palette-autocomplete-1280")
+
+                # Leading '$ ' prefix still yields suggestions
+                palette_input.fill("$ ord ")
+                self.assertNotIn("is-hidden", popover.get_attribute("class") or "")
+                self.assertGreater(popover.locator(".cli-autocomplete-item").count(), 0)
+
+                # ArrowDown / ArrowUp / Tab completion
+                page.keyboard.press("ArrowDown")
+                first_id = popover.locator(".cli-autocomplete-item").nth(0).get_attribute("id")
+                self.assertEqual(palette_input.get_attribute("aria-activedescendant"), first_id)
+                page.keyboard.press("ArrowDown")
+                second_cmd = popover.locator(".cli-autocomplete-item").nth(1).get_attribute("data-ac-cmd")
+                page.keyboard.press("Tab")
+                self.assertIn("is-hidden", popover.get_attribute("class") or "")
+                self.assertEqual(palette_input.input_value(), second_cmd)
+
+                # Typing 'status' + ArrowDown + Enter runs through OrdShellCommandDispatcher and closes popover
+                palette_input.fill("status")
+                self.assertNotIn("is-hidden", popover.get_attribute("class") or "")
+                page.keyboard.press("ArrowDown")
+                page.keyboard.press("Enter")
+                self.assertIn("is-hidden", popover.get_attribute("class") or "")
+                self.assertEqual(palette_input.get_attribute("aria-expanded"), "false")
+                self.assertIn('"command": "status"', page.locator("#command-output-pre").text_content() or "")
+
+                # Click suggestion runs command and closes popover
+                palette_input.fill("ord diff")
+                self.assertNotIn("is-hidden", popover.get_attribute("class") or "")
+                popover.locator(".cli-autocomplete-item").first.click()
+                self.assertIn("is-hidden", popover.get_attribute("class") or "")
+                self.assertIn("ord diff", palette_input.input_value())
+
+                # 5. OrdAriaState Escape stack: closes header popover before underlying #cli-drawer
+                page.locator("#toggle-cli-btn").click()
+                self.assertTrue(page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')"))
+                page.keyboard.press("Control+k")
+                page.keyboard.type("ord ")
+                self.assertNotIn("is-hidden", popover.get_attribute("class") or "")
+                self.assertIn(
+                    "command-palette-autocomplete",
+                    page.evaluate("() => window.OrdAriaState.getOverlayStack()"),
+                )
+                page.keyboard.press("Escape")
+                self.assertIn("is-hidden", popover.get_attribute("class") or "")
+                self.assertTrue(page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')"))
+                self.assertEqual(page.evaluate("() => document.activeElement?.id"), "command-palette-input")
+                page.keyboard.press("Escape")
+                self.assertFalse(page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')"))
+
+                self.assertEqual(page_errors, [])
+                self.assertEqual(console_errors, [])
+                browser.close()
+
+    def test_cli_drawer_query_string_deep_links(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright is not installed in this environment")
+
+        with serve_prototypes() as port:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page_errors: list[str] = []
+                console_errors: list[str] = []
+                page.on("pageerror", lambda err: page_errors.append(str(err)))
+                page.on(
+                    "console",
+                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                )
+
+                # 1. index.html?cli=1#working-copy opens #cli-drawer on initial load
+                page.goto(f"http://127.0.0.1:{port}/index.html?cli=1#working-copy", wait_until="load")
+                self.assertTrue(page.locator("#view-working-copy").evaluate("el => el.classList.contains('is-active')"))
+                self.assertTrue(page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')"))
+                self.assertEqual(page.locator("#toggle-cli-btn").get_attribute("aria-expanded"), "true")
+
+                # Closing clears cli=1 from search so reload keeps drawer closed
+                page.locator("#close-cli-btn").click()
+                self.assertFalse(page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')"))
+                self.assertNotIn("cli=", page.evaluate("() => window.location.search"))
+                page.reload(wait_until="load")
+                self.assertFalse(page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')"))
+
+                # 2. index.html?cli=1 (no hash) opens #cli-drawer on initial load
+                page.goto(f"http://127.0.0.1:{port}/index.html?cli=1", wait_until="load")
+                self.assertTrue(page.locator("#view-working-copy").evaluate("el => el.classList.contains('is-active')"))
+                self.assertTrue(page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')"))
+
+                # 3. Hash query parameter overrides window.location.search
+                page.goto(f"http://127.0.0.1:{port}/index.html?cli=1#working-copy?cli=0", wait_until="load")
+                self.assertFalse(page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')"))
+
+                self.assertEqual(page_errors, [])
+                self.assertEqual(console_errors, [])
+                browser.close()
+
 
 if __name__ == "__main__":
     unittest.main()
