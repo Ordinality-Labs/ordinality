@@ -5,7 +5,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -453,13 +452,13 @@ pub(super) fn load_appliance_ca_cached(appliance_dir: &Path) -> Result<Arc<Appli
 
 #[derive(Default)]
 struct SerialCommitState {
+    next_candidate: u64,
     in_flight: BTreeSet<u64>,
     committed_floor: u64,
     highest_own_committed_next: u64,
 }
 
 struct SerialTracker {
-    next_candidate: AtomicU64,
     commit_state: Mutex<SerialCommitState>,
 }
 
@@ -472,7 +471,6 @@ fn serial_tracker(appliance_dir: &Path) -> Arc<SerialTracker> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     Arc::clone(guard.entry(key).or_insert_with(|| {
         Arc::new(SerialTracker {
-            next_candidate: AtomicU64::new(0),
             commit_state: Mutex::new(SerialCommitState::default()),
         })
     }))
@@ -496,52 +494,35 @@ impl SerialReservation {
 
 impl Drop for SerialReservation {
     fn drop(&mut self) {
-        {
-            let mut guard = self
-                .tracker
-                .commit_state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.in_flight.remove(&self.serial);
-        }
-        if !self.committed {
-            let expected = self.serial.saturating_add(1);
-            let _ = self.tracker.next_candidate.compare_exchange(
-                expected,
-                self.serial,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
+        let mut guard = self
+            .tracker
+            .commit_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.in_flight.remove(&self.serial);
+        if !self.committed && guard.next_candidate == self.serial.saturating_add(1) {
+            guard.next_candidate = self.serial;
         }
     }
 }
 
 /// Reserves a candidate certificate serial outside `with_iam_state_lock` using
-/// a per-directory atomic counter seeded from `seed_next_serial`.
+/// a synchronized per-directory counter seeded from `seed_next_serial`.
 pub(super) fn reserve_candidate_serial(
     appliance_dir: &Path,
     seed_next_serial: u64,
 ) -> SerialReservation {
     let tracker = serial_tracker(appliance_dir);
-    let candidate = loop {
-        let current = tracker.next_candidate.load(Ordering::Acquire);
-        let candidate = current.max(seed_next_serial);
-        let next = candidate.saturating_add(1);
-        if tracker
-            .next_candidate
-            .compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            break candidate;
-        }
-    };
-    {
+    let candidate = {
         let mut guard = tracker
             .commit_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let candidate = guard.next_candidate.max(seed_next_serial);
+        guard.next_candidate = candidate.saturating_add(1);
         guard.in_flight.insert(candidate);
-    }
+        candidate
+    };
     SerialReservation {
         tracker,
         serial: candidate,
@@ -572,9 +553,11 @@ pub(super) fn needs_serial_resign(
         guard.committed_floor = guard.committed_floor.max(state_next_serial);
     }
     let external_collision = candidate_serial < guard.committed_floor;
+    let remaining_seats = max_seats.saturating_sub(active_seats);
     let seat_quota_gap_risk = !already_counted
-        && active_seats.saturating_add(guard.in_flight.len() as u64) > max_seats
-        && candidate_serial != state_next_serial;
+        && candidate_serial != state_next_serial
+        && (active_seats.saturating_add(guard.in_flight.len() as u64) > max_seats
+            || candidate_serial >= state_next_serial.saturating_add(remaining_seats));
     external_collision || seat_quota_gap_risk
 }
 
@@ -582,13 +565,11 @@ pub(super) fn needs_serial_resign(
 /// inside `with_iam_state_lock`.
 pub(super) fn record_serial_commit(appliance_dir: &Path, new_next_serial: u64, resigned: bool) {
     let tracker = serial_tracker(appliance_dir);
-    tracker
-        .next_candidate
-        .fetch_max(new_next_serial, Ordering::AcqRel);
     let mut guard = tracker
         .commit_state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.next_candidate = guard.next_candidate.max(new_next_serial);
     if resigned {
         guard.committed_floor = guard.committed_floor.max(new_next_serial);
     }
