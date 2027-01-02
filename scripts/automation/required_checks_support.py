@@ -103,6 +103,51 @@ def assert_mergify_queue_policy(test_case: Any, text: str) -> None:
     test_case.assertIn("  max_parallel_checks: 6", extract_mergify_block(text, "merge_queue"))
     test_case.assertNotRegex(text, r"(?m)^\s*allow_inplace_checks\s*:")
     test_case.assertNotRegex(text, r"(?m)^\s*disallow_checks_interruption_from_queues\s*:")
+    assert_mergify_fork_approval_gate(test_case, text)
+
+
+def assert_mergify_fork_approval_gate(test_case: Any, text: str) -> None:
+    rules = extract_mergify_queue_rules(text)
+    expected_gate = [
+        "head-repo-full-name=Ordinality-Labs/ordinality",
+        "#approved-reviews-by>=1",
+    ]
+
+    def _extract_or_groups(block_lines: list[str]) -> list[list[str]]:
+        groups: list[list[str]] = []
+        idx = 0
+        while idx < len(block_lines):
+            line = block_lines[idx]
+            if line.strip() == "- or:":
+                or_indent = len(line) - len(line.lstrip(" "))
+                items: list[str] = []
+                idx += 1
+                while idx < len(block_lines):
+                    child = block_lines[idx]
+                    if not child.strip():
+                        idx += 1
+                        continue
+                    child_indent = len(child) - len(child.lstrip(" "))
+                    if child_indent <= or_indent:
+                        break
+                    stripped = child.strip()
+                    if stripped.startswith("- "):
+                        val = strip_yaml_scalar(stripped[2:])
+                        items.append(re.sub(r"\s*([><=]+)\s*", r"\1", val))
+                    idx += 1
+                groups.append(items)
+            else:
+                idx += 1
+        return groups
+
+    for rule_name in ("core-solo", "default"):
+        with test_case.subTest(section=f"queue_rules.{rule_name}.queue_conditions"):
+            qc_lines = extract_mergify_block(rules[rule_name], "queue_conditions")
+            test_case.assertIn(expected_gate, _extract_or_groups(qc_lines))
+
+    with test_case.subTest(section="merge_protections_settings.auto_merge_conditions"):
+        amc_lines = extract_mergify_block(text, "auto_merge_conditions")
+        test_case.assertIn(expected_gate, _extract_or_groups(amc_lines))
 
 
 def assert_mergify_full_ci_guards(test_case: Any, text: str) -> None:
