@@ -174,7 +174,12 @@ fn small_persist_on_full_cache_appends_small_journal_without_rewriting_base() {
         cache.cached_clean_subtree_stats(&make_id(100_004)),
         Some(make_stats(45, 2, true))
     );
-    assert_eq!(cache.cached_root_stats(&make_id(0)), None);
+    // Lazy point lookup serves valid base entries without hydrating all 65,536
+    // records into memory (full-index LRU eviction is verified on `loaded_index` above).
+    assert_eq!(
+        cache.cached_root_stats(&make_id(0)),
+        Some(make_stats(0, 3, true))
+    );
     assert_eq!(
         cache.cached_root_stats(&make_id(4)),
         Some(make_stats(4, 3, true))
