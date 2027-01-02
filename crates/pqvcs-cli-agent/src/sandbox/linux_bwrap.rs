@@ -19,6 +19,38 @@ use super::linux_net::{prepare_unix_socket_path, BWRAP_PROXY_BRIDGE_SOCK_ENV};
 use super::proxy::AllowlistProxy;
 use super::{sandbox_unavailable, PlatformGuard, SandboxBackend, SandboxConfig, SandboxedChild};
 
+/// If `resolv_conf` is a symlink whose canonical target is a regular file
+/// strictly inside `run_root`, returns that canonical path for narrow RO bind
+/// inside the sandbox's private `/run` tmpfs when `NetworkPolicy::Host` is
+/// active. Never returns a directory, socket, FIFO, or device.
+pub(super) fn resolve_host_resolv_conf_under_run_with(
+    resolv_conf: &Path,
+    run_root: &Path,
+) -> Option<PathBuf> {
+    if !fs::symlink_metadata(resolv_conf)
+        .ok()?
+        .file_type()
+        .is_symlink()
+    {
+        return None;
+    }
+    let canonical = fs::canonicalize(resolv_conf).ok()?;
+    let canonical_run = fs::canonicalize(run_root).unwrap_or_else(|_| run_root.to_path_buf());
+    if !canonical.starts_with(&canonical_run) || canonical == canonical_run {
+        return None;
+    }
+    fs::symlink_metadata(&canonical)
+        .ok()?
+        .file_type()
+        .is_file()
+        .then_some(canonical)
+}
+
+/// Resolves `/etc/resolv.conf` when it symlinks to a regular file under `/run`.
+pub(super) fn resolve_host_resolv_conf_under_run() -> Option<PathBuf> {
+    resolve_host_resolv_conf_under_run_with(Path::new("/etc/resolv.conf"), Path::new("/run"))
+}
+
 /// Probes whether `bwrap` (`bubblewrap`) is installed on `PATH` and functional
 /// for the requested `network` policy.
 pub(super) fn probe_bwrap(network: NetworkPolicy) -> bool {
@@ -114,6 +146,7 @@ pub(super) fn build_bwrap_args(
 ) -> Result<Vec<OsString>, CliError> {
     let mut args = vec![OsString::from("--die-with-parent")];
 
+    let mut seen_ro: Vec<PathBuf> = Vec::new();
     if config.mode == SandboxMode::Strict {
         let mut root_entries: Vec<(OsString, PathBuf)> = fs::read_dir("/")
             .map_err(|e| CliError::io(Path::new("/"), e))?
@@ -122,7 +155,6 @@ pub(super) fn build_bwrap_args(
             .collect();
         root_entries.sort_by(|a, b| a.0.cmp(&b.0));
 
-        let mut seen_ro: Vec<PathBuf> = Vec::new();
         for (name, host_path) in root_entries {
             let name_str = name.to_string_lossy();
             if !STRICT_SYSTEM_DIRS.contains(&name_str.as_ref()) {
@@ -144,7 +176,37 @@ pub(super) fn build_bwrap_args(
                 seen_ro.push(host_path);
             }
         }
+    } else {
+        args.push(OsString::from("--ro-bind"));
+        args.push(OsString::from("/"));
+        args.push(OsString::from("/"));
+    }
 
+    args.push(OsString::from("--dev"));
+    args.push(OsString::from("/dev"));
+    args.push(OsString::from("--proc"));
+    args.push(OsString::from("/proc"));
+    // Isolate `/run` with a private empty tmpfs (masking host `/run` in
+    // workspace mode) so host AF_UNIX sockets under `/run` are never reachable.
+    args.push(OsString::from("--tmpfs"));
+    args.push(OsString::from("/run"));
+    if config.network == NetworkPolicy::Host
+        && let Some(resolv_target) = resolve_host_resolv_conf_under_run()
+    {
+        args.push(OsString::from("--ro-bind"));
+        args.push(resolv_target.as_os_str().to_os_string());
+        args.push(resolv_target.as_os_str().to_os_string());
+        seen_ro.push(resolv_target);
+    }
+    let nixos_current_system = Path::new("/run/current-system");
+    if nixos_current_system.is_dir() {
+        args.push(OsString::from("--ro-bind"));
+        args.push(nixos_current_system.as_os_str().to_os_string());
+        args.push(nixos_current_system.as_os_str().to_os_string());
+        seen_ro.push(nixos_current_system.to_path_buf());
+    }
+
+    if config.mode == SandboxMode::Strict {
         let mut ro_candidates: Vec<PathBuf> = config.allow_read.clone();
         if let Ok(exe) = std::env::current_exe()
             && let Some(parent) = exe.parent()
@@ -167,16 +229,7 @@ pub(super) fn build_bwrap_args(
             args.push(canonical.as_os_str().to_os_string());
             seen_ro.push(canonical);
         }
-    } else {
-        args.push(OsString::from("--ro-bind"));
-        args.push(OsString::from("/"));
-        args.push(OsString::from("/"));
     }
-
-    args.push(OsString::from("--dev"));
-    args.push(OsString::from("/dev"));
-    args.push(OsString::from("--proc"));
-    args.push(OsString::from("/proc"));
     if matches!(
         config.network,
         NetworkPolicy::Off | NetworkPolicy::Allowlist

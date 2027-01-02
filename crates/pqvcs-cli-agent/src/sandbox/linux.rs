@@ -23,6 +23,7 @@ use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
 use pqvcs_kernel::crypto::SecretKey;
 
 use super::env::apply_sandboxed_env;
+use super::linux_bwrap::resolve_host_resolv_conf_under_run;
 use super::linux_landlock::{apply_landlock, probe_landlock_abi};
 use super::linux_net::{bring_up_loopback, setup_child_netns_listener, UsernsAllowlistSetup};
 use super::{sandbox_unavailable, PlatformGuard, SandboxBackend, SandboxConfig, SandboxedChild};
@@ -147,6 +148,7 @@ struct MountBind {
     src: CString,
     dst: CString,
     ro_flags: Option<libc::c_ulong>,
+    is_file: bool,
 }
 
 struct SymlinkEntry {
@@ -161,7 +163,9 @@ struct LinuxMountPlan {
     staging_dir: CString,
     old_root: CString,
     deny_file_src: CString,
+    run_dir: CString,
     mkdir_dirs: Vec<CString>,
+    run_mkdir_dirs: Vec<CString>,
     symlinks: Vec<SymlinkEntry>,
     top_mounts: Vec<MountBind>,
     extra_ro_mounts: Vec<MountBind>,
@@ -174,9 +178,41 @@ struct LinuxMountPlan {
     net_bridge: Option<(u16, OwnedFd)>,
 }
 
-pub(super) const STRICT_SYSTEM_DIRS: &[&str] = &[
-    "usr", "bin", "sbin", "lib", "lib64", "lib32", "etc", "opt", "run",
-];
+pub(super) const STRICT_SYSTEM_DIRS: &[&str] =
+    &["usr", "bin", "sbin", "lib", "lib64", "lib32", "etc", "opt"];
+
+fn push_routed_ancestors(
+    staging_dir: &Path,
+    abs_path: &Path,
+    include_leaf: bool,
+    mkdir_dirs: &mut Vec<CString>,
+    run_mkdir_dirs: &mut Vec<CString>,
+) -> Result<(), CliError> {
+    let out = if abs_path.starts_with(Path::new("/run")) && abs_path != Path::new("/run") {
+        run_mkdir_dirs
+    } else {
+        mkdir_dirs
+    };
+    push_staged_ancestors(staging_dir, abs_path, include_leaf, out)
+}
+
+fn push_ro_mount(
+    staging_dir: &Path,
+    host_path: &Path,
+    is_file: bool,
+    out: &mut Vec<MountBind>,
+) -> Result<(), CliError> {
+    let src = to_cstring(host_path)?;
+    let dst = to_cstring(&staged_path(staging_dir, host_path))?;
+    let flags = read_mount_flags(&src);
+    out.push(MountBind {
+        src,
+        dst,
+        ro_flags: Some(flags),
+        is_file,
+    });
+    Ok(())
+}
 
 fn build_mount_plan(
     program: &OsStr,
@@ -203,6 +239,7 @@ fn build_mount_plan(
     }
 
     let mut mkdir_dirs: Vec<CString> = Vec::new();
+    let mut run_mkdir_dirs: Vec<CString> = Vec::new();
     let mut symlinks: Vec<SymlinkEntry> = Vec::new();
     let mut top_mounts: Vec<MountBind> = Vec::new();
     let mut extra_ro_mounts: Vec<MountBind> = Vec::new();
@@ -211,11 +248,20 @@ fn build_mount_plan(
     let mut deny_files: Vec<CString> = Vec::new();
     let mut landlock_rw: Vec<CString> = Vec::new();
 
+    // Always stage `/run` for a private empty tmpfs mount so host AF_UNIX
+    // sockets under `/run` are never exposed inside the sandbox.
+    let run_dir = to_cstring(&staged_path(staging_dir, Path::new("/run")))?;
+    mkdir_dirs.push(run_dir.clone());
+
     // Enumerate host `/` entries.
     let root_entries = fs::read_dir("/").map_err(|e| CliError::io(Path::new("/"), e))?;
     for entry in root_entries.flatten() {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
+        // Never bind-mount host `/run`; it is replaced with a private tmpfs.
+        if name_str == "run" {
+            continue;
+        }
         let host_path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&host_path) else {
             continue;
@@ -245,6 +291,7 @@ fn build_mount_plan(
                 src,
                 dst,
                 ro_flags: None,
+                is_file: false,
             });
             continue;
         }
@@ -262,6 +309,7 @@ fn build_mount_plan(
                 src,
                 dst,
                 ro_flags: Some(flags),
+                is_file: false,
             });
         }
     }
@@ -269,14 +317,28 @@ fn build_mount_plan(
     // Keep /dev/shm read-only even though /dev is writable for /dev/null and /dev/pts.
     let dev_shm = Path::new("/dev/shm");
     if dev_shm.is_dir() {
-        let src = to_cstring(dev_shm)?;
-        let dst = to_cstring(&staged_path(staging_dir, dev_shm))?;
-        let flags = read_mount_flags(&src);
-        extra_ro_mounts.push(MountBind {
-            src,
-            dst,
-            ro_flags: Some(flags),
-        });
+        push_ro_mount(staging_dir, dev_shm, false, &mut extra_ro_mounts)?;
+    }
+
+    // Preserve host DNS under `--network host` when `/etc/resolv.conf` symlinks
+    // to a regular file under `/run/` without exposing host `/run` sockets.
+    if config.network == NetworkPolicy::Host
+        && let Some(resolv_target) = resolve_host_resolv_conf_under_run()
+    {
+        push_staged_ancestors(staging_dir, &resolv_target, false, &mut run_mkdir_dirs)?;
+        push_ro_mount(staging_dir, &resolv_target, true, &mut extra_ro_mounts)?;
+    }
+
+    // On NixOS, mount only `/run/current-system` read-only for binaries on `PATH`.
+    let nixos_current_system = Path::new("/run/current-system");
+    if nixos_current_system.is_dir() {
+        push_staged_ancestors(staging_dir, nixos_current_system, true, &mut run_mkdir_dirs)?;
+        push_ro_mount(
+            staging_dir,
+            nixos_current_system,
+            false,
+            &mut extra_ro_mounts,
+        )?;
     }
 
     // In strict mode, also bind-mount read-only the executable parent, current_exe parent,
@@ -299,15 +361,14 @@ fn build_mount_plan(
             if !canonical.is_dir() {
                 continue;
             }
-            push_staged_ancestors(staging_dir, &canonical, true, &mut mkdir_dirs)?;
-            let src = to_cstring(&canonical)?;
-            let dst = to_cstring(&staged_path(staging_dir, &canonical))?;
-            let flags = read_mount_flags(&src);
-            extra_ro_mounts.push(MountBind {
-                src,
-                dst,
-                ro_flags: Some(flags),
-            });
+            push_routed_ancestors(
+                staging_dir,
+                &canonical,
+                true,
+                &mut mkdir_dirs,
+                &mut run_mkdir_dirs,
+            )?;
+            push_ro_mount(staging_dir, &canonical, false, &mut extra_ro_mounts)?;
         }
     }
 
@@ -331,13 +392,20 @@ fn build_mount_plan(
             continue;
         }
         let is_dir = canonical.is_dir();
-        push_staged_ancestors(staging_dir, &canonical, is_dir, &mut mkdir_dirs)?;
+        push_routed_ancestors(
+            staging_dir,
+            &canonical,
+            is_dir,
+            &mut mkdir_dirs,
+            &mut run_mkdir_dirs,
+        )?;
         let src = to_cstring(&canonical)?;
         let dst = to_cstring(&staged_path(staging_dir, &canonical))?;
         rw_mounts.push(MountBind {
             src: src.clone(),
             dst,
             ro_flags: None,
+            is_file: !is_dir,
         });
         if !landlock_rw.contains(&src) {
             landlock_rw.push(src);
@@ -353,11 +421,17 @@ fn build_mount_plan(
             continue;
         }
         let dst = staged_path(staging_dir, &resolved);
-        if resolved.is_dir() {
-            push_staged_ancestors(staging_dir, &resolved, true, &mut mkdir_dirs)?;
+        let is_dir = resolved.is_dir();
+        push_routed_ancestors(
+            staging_dir,
+            &resolved,
+            is_dir,
+            &mut mkdir_dirs,
+            &mut run_mkdir_dirs,
+        )?;
+        if is_dir {
             deny_dirs.push(to_cstring(&dst)?);
         } else {
-            push_staged_ancestors(staging_dir, &resolved, false, &mut mkdir_dirs)?;
             deny_files.push(to_cstring(&dst)?);
         }
     }
@@ -377,7 +451,9 @@ fn build_mount_plan(
         staging_dir: to_cstring(staging_dir)?,
         old_root,
         deny_file_src,
+        run_dir,
         mkdir_dirs,
+        run_mkdir_dirs,
         symlinks,
         top_mounts,
         extra_ro_mounts,
@@ -405,6 +481,48 @@ fn write_proc_file(path: &CStr, data: &[u8]) -> io::Result<()> {
         return Err(err);
     }
     Ok(())
+}
+
+unsafe fn mount_bind_entry(m: &MountBind) -> libc::c_int {
+    let bind_flags = if m.is_file {
+        let mfd = unsafe {
+            libc::open(
+                m.dst.as_ptr(),
+                libc::O_CREAT | libc::O_RDONLY,
+                0o600 as libc::c_uint,
+            )
+        };
+        if mfd >= 0 {
+            unsafe { libc::close(mfd) };
+        }
+        libc::MS_BIND
+    } else {
+        libc::MS_BIND | libc::MS_REC
+    };
+    unsafe {
+        libc::mount(
+            m.src.as_ptr(),
+            m.dst.as_ptr(),
+            ptr::null(),
+            bind_flags,
+            ptr::null(),
+        )
+    }
+}
+
+unsafe fn mount_ro_bind_entry(m: &MountBind) {
+    let _ = unsafe { mount_bind_entry(m) };
+    if let Some(flags) = m.ro_flags {
+        let _ = unsafe {
+            libc::mount(
+                ptr::null(),
+                m.dst.as_ptr(),
+                ptr::null(),
+                libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | flags,
+                ptr::null(),
+            )
+        };
+    }
 }
 
 /// Applies the precomputed Linux user/mount/network namespace and optional
@@ -455,54 +573,33 @@ fn apply_mount_plan(plan: &LinuxMountPlan) -> io::Result<()> {
 
         // Mount top-level host directories (read-only except /dev and /proc).
         for m in &plan.top_mounts {
-            let _ = libc::mount(
-                m.src.as_ptr(),
-                m.dst.as_ptr(),
-                ptr::null(),
-                libc::MS_BIND | libc::MS_REC,
-                ptr::null(),
-            );
-            if let Some(flags) = m.ro_flags {
-                let _ = libc::mount(
-                    ptr::null(),
-                    m.dst.as_ptr(),
-                    ptr::null(),
-                    libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | flags,
-                    ptr::null(),
-                );
-            }
+            mount_ro_bind_entry(m);
         }
 
-        // Extra read-only binds (strict mode).
+        // Mount a fresh private empty tmpfs at `/run` so host AF_UNIX sockets
+        // under `/run` are never reachable from inside the sandbox.
+        if libc::mount(
+            c"tmpfs".as_ptr(),
+            plan.run_dir.as_ptr(),
+            c"tmpfs".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            c"size=16m,mode=0755".as_ptr().cast::<libc::c_void>(),
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        for dir in &plan.run_mkdir_dirs {
+            let _ = libc::mkdir(dir.as_ptr(), 0o755);
+        }
+
+        // Extra read-only binds (strict mode, /dev/shm, narrow /run/resolv.conf, NixOS).
         for m in &plan.extra_ro_mounts {
-            let _ = libc::mount(
-                m.src.as_ptr(),
-                m.dst.as_ptr(),
-                ptr::null(),
-                libc::MS_BIND | libc::MS_REC,
-                ptr::null(),
-            );
-            if let Some(flags) = m.ro_flags {
-                let _ = libc::mount(
-                    ptr::null(),
-                    m.dst.as_ptr(),
-                    ptr::null(),
-                    libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | flags,
-                    ptr::null(),
-                );
-            }
+            mount_ro_bind_entry(m);
         }
 
         // Read-write binds (workspace_root, repo_dir, git_dir, temp_dir, --allow-write).
         for m in &plan.rw_mounts {
-            if libc::mount(
-                m.src.as_ptr(),
-                m.dst.as_ptr(),
-                ptr::null(),
-                libc::MS_BIND | libc::MS_REC,
-                ptr::null(),
-            ) != 0
-            {
+            if mount_bind_entry(m) != 0 {
                 return Err(io::Error::last_os_error());
             }
         }

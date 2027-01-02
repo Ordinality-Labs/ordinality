@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
 
 use super::linux::STRICT_SYSTEM_DIRS;
-use super::linux_bwrap::build_bwrap_args;
+use super::linux_bwrap::{build_bwrap_args, resolve_host_resolv_conf_under_run_with};
 use super::SandboxConfig;
 
 struct TempDirGuard(PathBuf);
@@ -58,6 +58,25 @@ fn bwrap_strict_mode_omits_root_ro_bind_and_includes_system_dirs_and_allow_read(
     assert!(
         !has_root_ro_bind,
         "strict mode must not emit `--ro-bind / /`: {args:?}"
+    );
+
+    // Host `/run` must never be in STRICT_SYSTEM_DIRS or bind-mounted read-only;
+    // instead `--tmpfs /run` must isolate `/run` in both strict and workspace modes.
+    assert!(
+        !STRICT_SYSTEM_DIRS.contains(&"run"),
+        "STRICT_SYSTEM_DIRS must not include \"run\": {STRICT_SYSTEM_DIRS:?}"
+    );
+    let has_run_ro_bind = args
+        .windows(3)
+        .any(|w| w[0] == "--ro-bind" && w[1] == "/run" && w[2] == "/run");
+    assert!(
+        !has_run_ro_bind,
+        "strict mode must never emit `--ro-bind /run /run`: {args:?}"
+    );
+    let has_run_tmpfs = args.windows(2).any(|w| w[0] == "--tmpfs" && w[1] == "/run");
+    assert!(
+        has_run_tmpfs,
+        "strict mode must emit `--tmpfs /run`: {args:?}"
     );
 
     // Every present STRICT_SYSTEM_DIRS entry on `/` must be emitted as `--ro-bind` (dir)
@@ -128,19 +147,102 @@ fn bwrap_strict_mode_omits_root_ro_bind_and_includes_system_dirs_and_allow_read(
         "allowlist mode must bind extra proxy socket dir: {allowlist_args:?}"
     );
 
-    // Workspace mode must still emit `--ro-bind / /`.
+    // Workspace mode must still emit `--ro-bind / /` and mask `/run` with `--tmpfs /run`.
     let mut workspace_cfg = strict_cfg;
     workspace_cfg.mode = SandboxMode::Workspace;
     let ws_args =
         build_bwrap_args(&workspace_cfg, OsStr::new("/bin/true"), None, None, None).unwrap();
-    let ws_has_root_ro_bind = ws_args
+    let ws_root_ro_pos = ws_args
         .windows(3)
-        .any(|w| w[0] == "--ro-bind" && w[1] == "/" && w[2] == "/");
+        .position(|w| w[0] == "--ro-bind" && w[1] == "/" && w[2] == "/")
+        .unwrap_or_else(|| panic!("workspace mode must keep `--ro-bind / /`: {ws_args:?}"));
+    let ws_run_tmpfs_pos = ws_args
+        .windows(2)
+        .position(|w| w[0] == "--tmpfs" && w[1] == "/run")
+        .unwrap_or_else(|| panic!("workspace mode must emit `--tmpfs /run`: {ws_args:?}"));
     assert!(
-        ws_has_root_ro_bind,
-        "workspace mode must keep `--ro-bind / /`: {ws_args:?}"
+        ws_run_tmpfs_pos > ws_root_ro_pos,
+        "workspace mode must emit `--tmpfs /run` after `--ro-bind / /`: {ws_args:?}"
+    );
+    let ws_has_run_ro_bind = ws_args
+        .windows(3)
+        .any(|w| w[0] == "--ro-bind" && w[1] == "/run" && w[2] == "/run");
+    assert!(
+        !ws_has_run_ro_bind,
+        "workspace mode must never emit `--ro-bind /run /run`: {ws_args:?}"
     );
     assert!(ws_args.contains(&OsString::from("--unshare-net")));
+}
+
+#[test]
+fn resolv_conf_helper_accepts_only_regular_files_under_run() {
+    use std::os::unix::net::UnixListener;
+
+    let base = std::env::temp_dir().join(format!("ord-resolv-helper-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let run_root = base.join("run");
+    let etc_dir = base.join("etc");
+    let outside_dir = base.join("outside");
+    std::fs::create_dir_all(run_root.join("systemd/resolve")).unwrap();
+    std::fs::create_dir_all(&etc_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let _cleanup = TempDirGuard(base.clone());
+
+    let stub_file = run_root.join("systemd/resolve/stub-resolv.conf");
+    std::fs::write(&stub_file, b"nameserver 127.0.0.53\n").unwrap();
+    let canonical_stub = std::fs::canonicalize(&stub_file).unwrap();
+
+    // 1. Symlink to regular file under run_root -> accepted.
+    let link_valid = etc_dir.join("resolv-valid.conf");
+    symlink(&stub_file, &link_valid).unwrap();
+    assert_eq!(
+        resolve_host_resolv_conf_under_run_with(&link_valid, &run_root),
+        Some(canonical_stub)
+    );
+
+    // 2. Non-symlink regular file -> ignored (already in /etc).
+    let regular_resolv = etc_dir.join("resolv-regular.conf");
+    std::fs::write(&regular_resolv, b"nameserver 1.1.1.1\n").unwrap();
+    assert_eq!(
+        resolve_host_resolv_conf_under_run_with(&regular_resolv, &run_root),
+        None
+    );
+
+    // 3. Symlink to regular file outside run_root -> rejected.
+    let outside_file = outside_dir.join("resolv.conf");
+    std::fs::write(&outside_file, b"nameserver 8.8.8.8\n").unwrap();
+    let link_outside = etc_dir.join("resolv-outside.conf");
+    symlink(&outside_file, &link_outside).unwrap();
+    assert_eq!(
+        resolve_host_resolv_conf_under_run_with(&link_outside, &run_root),
+        None
+    );
+
+    // 4. Symlink to directory under run_root -> rejected.
+    let link_dir = etc_dir.join("resolv-dir.conf");
+    symlink(run_root.join("systemd"), &link_dir).unwrap();
+    assert_eq!(
+        resolve_host_resolv_conf_under_run_with(&link_dir, &run_root),
+        None
+    );
+
+    // 5. Symlink to AF_UNIX socket under run_root -> rejected.
+    let sock_path = run_root.join("inert.sock");
+    let _listener = UnixListener::bind(&sock_path).unwrap();
+    let link_sock = etc_dir.join("resolv-sock.conf");
+    symlink(&sock_path, &link_sock).unwrap();
+    assert_eq!(
+        resolve_host_resolv_conf_under_run_with(&link_sock, &run_root),
+        None
+    );
+
+    // 6. Dangling symlink into run_root -> rejected.
+    let link_dangling = etc_dir.join("resolv-dangling.conf");
+    symlink(run_root.join("does-not-exist"), &link_dangling).unwrap();
+    assert_eq!(
+        resolve_host_resolv_conf_under_run_with(&link_dangling, &run_root),
+        None
+    );
 }
 
 #[test]
