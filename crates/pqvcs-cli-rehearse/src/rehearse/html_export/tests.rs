@@ -642,3 +642,73 @@ fn html_includes_hotspot_strip_and_client_side_deferral_controls() {
         assert!(!doc.contains("http://"));
     }
 }
+
+#[test]
+fn html_enforces_24px_button_targets_1240px_topbar_and_flat_token_parity() {
+    let html = render_html(&sample_plan_rehearsal());
+
+    // Light-mode tokens.css palette and flat 2px/4px radii parity.
+    for token in [
+        "--bg: #f8fafc;",
+        "--surface-subtle: #f2f4f6;",
+        "--text: #0f172a;",
+        "--radius-sm: 2px;",
+        "--radius-md: 4px;",
+        "--radius-lg: 4px;",
+        "--target-size-min: 24px;",
+    ] {
+        assert!(
+            html.contains(token),
+            "stylesheet missing tokens.css parity declaration: {token}"
+        );
+    }
+    assert!(
+        !html.contains("--bg: #f8f9ff;")
+            && !html.contains("--surface-subtle: #eff4ff;")
+            && !html.contains("--text: #0b1c30;")
+            && !html.contains("border-radius: 999px;")
+            && !html.contains("border-radius: 3px;"),
+        "stylesheet must not drift back to legacy colors or rounded/3px/999px radii"
+    );
+
+    // 24px minimum target sizing on .deferred-clear-btn and .copy-btn.
+    let deferred_clear_start = html
+        .find(".deferred-clear-btn {")
+        .expect(".deferred-clear-btn rule");
+    let deferred_clear_end = html[deferred_clear_start..]
+        .find('}')
+        .expect("closing brace for .deferred-clear-btn");
+    let deferred_clear_block =
+        &html[deferred_clear_start..deferred_clear_start + deferred_clear_end];
+    assert!(
+        deferred_clear_block.contains("min-height: var(--target-size-min);")
+            && deferred_clear_block.contains("min-width: var(--target-size-min);"),
+        ".deferred-clear-btn must enforce 24px min-height and min-width via --target-size-min"
+    );
+    assert!(
+        !deferred_clear_block.contains("min-height: 20px;"),
+        ".deferred-clear-btn must not hardcode min-height: 20px"
+    );
+
+    let copy_btn_start = html.find(".copy-btn {").expect(".copy-btn rule");
+    let copy_btn_end = html[copy_btn_start..]
+        .find('}')
+        .expect("closing brace for .copy-btn");
+    let copy_btn_block = &html[copy_btn_start..copy_btn_start + copy_btn_end];
+    assert!(
+        copy_btn_block.contains("min-height: var(--target-size-min);")
+            && copy_btn_block.contains("min-width: var(--target-size-min);")
+            && copy_btn_block.contains("display: inline-flex;"),
+        ".copy-btn must enforce 24px min-height/min-width and inline-flex centering"
+    );
+
+    // Single-row topbar activates at min-width: 1240px (not 1400px).
+    assert!(
+        html.contains("@media (min-width: 1240px)"),
+        "stylesheet must activate single-row topbar at @media (min-width: 1240px)"
+    );
+    assert!(
+        !html.contains("@media (min-width: 1400px)"),
+        "stylesheet must not gate single-row topbar behind 1400px"
+    );
+}
