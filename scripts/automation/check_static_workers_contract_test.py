@@ -57,8 +57,10 @@ class CheckStaticWorkersContractMixin:
             'export ORD_WILDCARD_REEXPORTS_RC_PATH="$static_tmp/wildcard_reexports.rc"',
             'export ORD_PYTHON_IMPORTS_RECEIPT="$static_python_imports_receipt"',
             'export ORD_PYTHON_IMPORTS_RC_PATH="$static_tmp/python_imports.rc"',
+            'export ORD_PROTOTYPE_AUDIT_RECEIPT="$static_prototype_audit_receipt"',
+            'export ORD_PROTOTYPE_AUDIT_RC_PATH="$static_tmp/prototype_audit_tests.rc"',
             'BG_POOL_CAP_UNTIL_FILE="$clippy_pass1_done"',
-            'BG_POOL_CAP_JOBS="${ORD_WORKER_B_CLIPPY_JOBS:-1}"',
+            'BG_POOL_CAP_JOBS="${ORD_WORKER_B_CLIPPY_JOBS:-2}"',
             '[[ -n "$clippy_pass1_done" ]] && : > "$clippy_pass1_done"',
             'scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"',
             'scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"',
@@ -99,16 +101,16 @@ class CheckStaticWorkersContractMixin:
             f"Worker B must launch heavy non-blocking suites and receipt producers first: {worker_b_launched[:8]}",
         )
         for producer in ("prototype_audit_tests", "visibility_ratchet", "python_imports", "wildcard_reexports"):
-            for consumer in ("static_guard_tests", "check_fmt_tests"):
+            for consumer in ("prototype_audit", "static_guard_tests", "check_fmt_tests"):
                 self.assertLess(
                     worker_b_launched.index(producer),
                     worker_b_launched.index(consumer),
                     f"Worker B must launch {producer} before receipt consumer {consumer}: {worker_b_launched}",
                 )
         self.assertEqual(
-            worker_b_launched[-2:],
-            ["static_guard_tests", "check_fmt_tests"],
-            f"Worker B must defer receipt consumers to the tail: {worker_b_launched[-4:]}",
+            worker_b_launched[-3:],
+            ["prototype_audit", "static_guard_tests", "check_fmt_tests"],
+            f"Worker B must defer receipt consumers to the tail: {worker_b_launched[-5:]}",
         )
 
     def test_check_sh_local_path_retains_automation_tests_and_pairs_steps(self) -> None:
