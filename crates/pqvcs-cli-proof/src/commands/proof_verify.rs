@@ -28,12 +28,12 @@ use crate::repo::{Config, Repo};
 
 mod objects;
 
+#[cfg(all(test, unix))]
+use self::objects::read_object_root_file;
 pub(crate) use self::objects::resolve_objects_from_roots;
 pub(super) use self::objects::{increment_files_seen, ObjectRootBudget};
 #[cfg(test)]
-use self::objects::{
-    read_object_root_file, resolve_objects_from_roots_with_budget, MAX_OBJECT_ROOT_FILES,
-};
+use self::objects::{resolve_objects_from_roots_with_budget, MAX_OBJECT_ROOT_FILES};
 
 /// Arguments for the proof verifier.
 #[derive(Debug)]
