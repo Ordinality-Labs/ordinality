@@ -47,7 +47,7 @@ VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
     {
         "actions", "action_pins", "automation", "automation_all",
         "linux_rust", "cli_smoke",
-        "windows_rust", "windows_pr_core",
+        "windows_rust", "windows_pr_core", "windows_static",
         "macos_rust", "macos_specific", "macos_pr_core", "macos_clippy",
         "linux_fault", "linux_no_default",
         "windows_fault", "windows_no_default",
@@ -91,7 +91,7 @@ CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "linux_neovim_plugin": ("neovim_plugin",),
     "linux": None,
     "windows_build": ("windows_rust",),
-    "windows_static": ("windows_rust", "doctest"),
+    "windows_static": ("windows_rust", "windows_static", "doctest"),
     "windows_e5": ("windows_rust", "e5"),
     "windows_secondary_fault_build": ("windows_fault",),
     "windows_secondary_fault_shard": ("windows_fault",),

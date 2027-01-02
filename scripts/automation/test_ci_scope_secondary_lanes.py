@@ -181,7 +181,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             workflow_text, "windows_static"
         )
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_static == 'true'",
             windows_static,
         )
         self.assertNotIn("-CiLane E5", windows_static)

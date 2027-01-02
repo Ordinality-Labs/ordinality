@@ -350,6 +350,7 @@ class HelperDispatcher:
             "neovim_plugin": bool(visual_tool_lanes["neovim_plugin"]),
             "appliance_container": bool(appliance_container),
             "windows_pr_core": bool(cross_os_pr_lanes["windows_pr_core"]),
+            "windows_static": bool(cross_os_pr_lanes["windows_static"]),
             "macos_pr_core": bool(cross_os_pr_lanes["macos_pr_core"]),
             "macos_clippy": bool(cross_os_pr_lanes["macos_clippy"]),
             "cli_smoke": bool(cross_os_pr_lanes["cli_smoke"]),
@@ -541,7 +542,7 @@ def format_worker_plan_stdout(
         (lanes, ("fault", "no_default", "e5", "doctest")),
         (action_lanes, ("sign_action", "verify_proof_action", "verify_provenance_action")),
         (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension", "neovim_plugin")),
-        (cross_os_pr_lanes, ("windows_pr_core", "macos_pr_core", "macos_clippy", "cli_smoke")),
+        (cross_os_pr_lanes, ("windows_pr_core", "windows_static", "macos_pr_core", "macos_clippy", "cli_smoke")),
     ):
         for key in keys:
             lines.append(f"{key}={'true' if mapping[key] else 'false'}")

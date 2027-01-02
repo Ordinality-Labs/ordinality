@@ -84,6 +84,10 @@ class CrossOsPrLaneGraphUnitTest(unittest.TestCase):
 
         self.assertEqual(ci_scope_graph.WINDOWS_PR_CORE_ROOTS, frozenset(_extract_ps1_pr_core_packages(ps1_text)))
         self.assertEqual(
+            ci_scope_graph.WINDOWS_STATIC_ROOTS,
+            ci_scope_graph.WINDOWS_PR_CORE_ROOTS | ci_scope_graph.FIREWALL_PROVENANCE_CLIPPY_ROOTS,
+        )
+        self.assertEqual(
             ci_scope_graph.MACOS_PR_CORE_ROOTS,
             frozenset(_extract_yaml_env_packages(workflow_text, "MACOS_PR_CORE_PACKAGES")),
         )
@@ -99,7 +103,13 @@ class CrossOsPrLaneGraphUnitTest(unittest.TestCase):
         )
         self.assertEqual(
             non_core,
-            {"windows_pr_core": False, "macos_pr_core": False, "macos_clippy": False, "cli_smoke": False},
+            {
+                "windows_pr_core": False,
+                "windows_static": False,
+                "macos_pr_core": False,
+                "macos_clippy": False,
+                "cli_smoke": False,
+            },
         )
 
         hosted = ci_scope_graph.classify_cross_os_pr_lanes_for_graph(
@@ -107,7 +117,27 @@ class CrossOsPrLaneGraphUnitTest(unittest.TestCase):
         )
         self.assertEqual(
             hosted,
-            {"windows_pr_core": False, "macos_pr_core": False, "macos_clippy": True, "cli_smoke": False},
+            {
+                "windows_pr_core": False,
+                "windows_static": False,
+                "macos_pr_core": False,
+                "macos_clippy": True,
+                "cli_smoke": False,
+            },
+        )
+
+        firewall = ci_scope_graph.classify_cross_os_pr_lanes_for_graph(
+            self.graph, ["crates/pqvcs-build-firewall/src/lib.rs"]
+        )
+        self.assertEqual(
+            firewall,
+            {
+                "windows_pr_core": False,
+                "windows_static": True,
+                "macos_pr_core": False,
+                "macos_clippy": False,
+                "cli_smoke": False,
+            },
         )
 
         cli_dev_only = ci_scope_graph.classify_cross_os_pr_lanes_for_graph(
@@ -120,7 +150,13 @@ class CrossOsPrLaneGraphUnitTest(unittest.TestCase):
                 res = ci_scope_graph.classify_cross_os_pr_lanes_for_graph(self.graph, [core_path])
                 self.assertEqual(
                     res,
-                    {"windows_pr_core": True, "macos_pr_core": True, "macos_clippy": True, "cli_smoke": True},
+                    {
+                        "windows_pr_core": True,
+                        "windows_static": True,
+                        "macos_pr_core": True,
+                        "macos_clippy": True,
+                        "cli_smoke": True,
+                    },
                 )
 
         for fc_paths in ([], ["Cargo.lock"], ["Cargo.toml"], ["unclassified/file.txt"]):
@@ -128,11 +164,17 @@ class CrossOsPrLaneGraphUnitTest(unittest.TestCase):
                 res = ci_scope_graph.classify_cross_os_pr_lanes_for_graph(self.graph, fc_paths)
                 self.assertEqual(
                     res,
-                    {"windows_pr_core": True, "macos_pr_core": True, "macos_clippy": True, "cli_smoke": True},
+                    {
+                        "windows_pr_core": True,
+                        "windows_static": True,
+                        "macos_pr_core": True,
+                        "macos_clippy": True,
+                        "cli_smoke": True,
+                    },
                 )
 
     def test_graph_cache_version_and_round_trip(self) -> None:
-        self.assertEqual(ci_scope_graph_cache.GRAPH_CACHE_VERSION, 3)
+        self.assertEqual(ci_scope_graph_cache.GRAPH_CACHE_VERSION, 4)
         payload = ci_scope_graph_cache.serialize_workspace_graph(ROOT, self.graph)
         with tempfile.TemporaryDirectory() as tmpdir:
             cache_path = Path(tmpdir) / "graph-cache.json"
@@ -140,13 +182,16 @@ class CrossOsPrLaneGraphUnitTest(unittest.TestCase):
             restored = ci_scope_graph_cache.load_workspace_graph_from_cache(ROOT, cache_path)
         self.assertIsNotNone(restored)
         assert restored is not None
-        for key in ("windows_pr_core", "macos_pr_core", "macos_clippy", "cli_smoke"):
+        for key in ("windows_pr_core", "windows_static", "macos_pr_core", "macos_clippy", "cli_smoke"):
             self.assertEqual(restored.closures[key], self.graph.closures[key])
 
     def test_workflow_diff_flag_allowlist_and_job_mappings(self) -> None:
-        for flag in ("windows_pr_core", "macos_pr_core", "macos_clippy", "cli_smoke"):
+        for flag in ("windows_pr_core", "windows_static", "macos_pr_core", "macos_clippy", "cli_smoke"):
             self.assertIn(flag, wf_diff.VALID_SCOPE_FLAGS)
         self.assertEqual(wf_diff.CHECK_WORKFLOW_JOB_SCOPE_MAP["linux_cli_smoke"], ("linux_rust", "cli_smoke"))
+        self.assertEqual(
+            wf_diff.CHECK_WORKFLOW_JOB_SCOPE_MAP["windows_static"], ("windows_rust", "windows_static", "doctest")
+        )
         self.assertEqual(
             wf_diff.CHECK_WORKFLOW_JOB_SCOPE_MAP["windows_pr_core_build"], ("windows_rust", "windows_pr_core")
         )
@@ -220,6 +265,7 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
         self.assertEqual(out["windows_rust"], "true")
         self.assertEqual(out["macos_rust"], "true")
         self.assertEqual(out["windows_pr_core"], "false")
+        self.assertEqual(out["windows_static"], "false")
         self.assertEqual(out["macos_pr_core"], "false")
         self.assertEqual(out["macos_clippy"], "false")
         self.assertEqual(out["cli_smoke"], "false")
@@ -231,6 +277,7 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
             include_metadata=True,
         )
         self.assertEqual(out["windows_pr_core"], "false")
+        self.assertEqual(out["windows_static"], "false")
         self.assertEqual(out["macos_pr_core"], "false")
         self.assertEqual(out["macos_clippy"], "true")
         self.assertEqual(out["cli_smoke"], "false")
@@ -242,6 +289,7 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
             include_metadata=True,
         )
         self.assertEqual(out["windows_pr_core"], "false")
+        self.assertEqual(out["windows_static"], "false")
         self.assertEqual(out["macos_pr_core"], "false")
         self.assertEqual(out["macos_clippy"], "false")
         self.assertEqual(out["cli_smoke"], "true")
@@ -263,12 +311,13 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
                     mode="check",
                     include_metadata=True,
                 )
-                for flag in ("windows_pr_core", "macos_pr_core", "macos_clippy", "cli_smoke"):
+                for flag in ("windows_pr_core", "windows_static", "macos_pr_core", "macos_clippy", "cli_smoke"):
                     self.assertEqual(res[flag], "true", f"{label}: expected {flag}=true")
 
     def test_failed_job_rerun_mapping_forces_lane_flags(self) -> None:
         ci_scope_sh = ROOT / "scripts" / "ci-scope.sh"
         cases = (
+            ("check (windows static)", "force_windows_rust=true force_windows_static=true"),
             ("check (windows pr core build)", "force_windows_rust=true force_windows_pr_core=true"),
             ("check (windows pr core shard 1/6)", "force_windows_rust=true force_windows_pr_core=true"),
             ("check (macos pr core build)", "force_macos_rust=true force_macos_pr_core=true"),
@@ -285,6 +334,7 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
                     f'reset_forced_scope_flags\n'
                     f'map_failed_job_to_flags "{job_name}"\n'
                     f'echo "force_windows_rust=$force_windows_rust force_windows_pr_core=$force_windows_pr_core '
+                    f'force_windows_static=$force_windows_static '
                     f'force_macos_rust=$force_macos_rust force_macos_pr_core=$force_macos_pr_core '
                     f'force_macos_clippy=$force_macos_clippy force_cli_smoke=$force_cli_smoke"\n'
                 )
@@ -387,6 +437,7 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
             "SCOPE_STATIC_SCRIPTS": "false",
             "SCOPE_WINDOWS_RUST": "true",
             "SCOPE_WINDOWS_PR_CORE": "false",
+            "SCOPE_WINDOWS_STATIC": "false",
             "SCOPE_WINDOWS_FAULT": "false",
             "SCOPE_WINDOWS_NO_DEFAULT": "false",
             "SCOPE_E5": "false",
@@ -395,7 +446,7 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
             "SCOPE_VSCODE_EXTENSION": "false",
             "WINDOWS_SECONDARY_LANES": "[]",
             "WINDOWS_BUILD_RESULT": "skipped",
-            "WINDOWS_STATIC_RESULT": "success",
+            "WINDOWS_STATIC_RESULT": "skipped",
             "WINDOWS_SHARD_RESULT": "skipped",
             "WINDOWS_PR_CORE_BUILD_RESULT": "skipped",
             "WINDOWS_PR_CORE_SHARD_RESULT": "skipped",
@@ -409,9 +460,12 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
             "WINDOWS_VSCODE_EXTENSION_RESULT": "skipped",
         }
         for name, overrides, expected_rc in (
-            ("windows_pr_core_skipped_pass", {}, 0),
+            ("windows_pr_core_and_static_skipped_pass", {}, 0),
             ("windows_pr_core_required_skipped_fail", {"SCOPE_WINDOWS_PR_CORE": "true"}, 1),
+            ("windows_static_required_skipped_fail", {"SCOPE_WINDOWS_STATIC": "true"}, 1),
             ("windows_pr_core_empty_fail", {"SCOPE_WINDOWS_PR_CORE": ""}, 1),
+            ("windows_static_empty_fail", {"SCOPE_WINDOWS_STATIC": ""}, 1),
+            ("windows_static_failed_when_unrequired_fail", {"WINDOWS_STATIC_RESULT": "failure"}, 1),
             ("windows_pr_core_build_failed_when_unrequired_fail", {"WINDOWS_PR_CORE_BUILD_RESULT": "failure"}, 1),
             ("windows_push_skipped_fail", {"EVENT_NAME": "push"}, 1),
             ("windows_full_ci_skipped_fail", {"FULL_CI": "true"}, 1),
