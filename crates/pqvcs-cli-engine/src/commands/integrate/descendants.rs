@@ -153,3 +153,43 @@ pub fn is_revision_reachable_in_repo(
     let mut graph = CommitGraphCache::load(repo);
     graph.is_ancestor_of_any(store, target, roots, None)
 }
+
+/// Returns `true` if `target` is equal to or an ancestor of any revision in
+/// `heads`, using `repo`'s derived `.ord/commit-graph.cache` (read-only in
+/// memory, layering any unpersisted `store` revisions without writing to
+/// `.ord/`).
+pub fn is_ancestor_in_repo<'a>(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    target: &ObjectId,
+    heads: impl IntoIterator<Item = &'a ObjectId>,
+) -> Result<bool, CliError> {
+    let head_list: Vec<&ObjectId> = heads.into_iter().collect();
+    if head_list.is_empty() {
+        return Ok(false);
+    }
+    if head_list.contains(&target) {
+        return Ok(true);
+    }
+    let mut graph = CommitGraphCache::load(repo);
+    graph.is_ancestor_of_any(store, target, head_list, None)
+}
+
+/// Returns all revisions in `ancestors(upper_roots) \ ancestors(excluded_roots)`
+/// using `repo`'s derived `.ord/commit-graph.cache` (read-only in memory,
+/// layering any unpersisted `store` revisions without writing to `.ord/`),
+/// populating `cache` with any decoded [`Change`] objects.
+pub fn ancestors_excluding_in_repo_cached<'a>(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    upper_roots: impl IntoIterator<Item = &'a ObjectId>,
+    excluded_roots: impl IntoIterator<Item = &'a ObjectId>,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
+    let upper: Vec<&ObjectId> = upper_roots.into_iter().collect();
+    if upper.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut graph = CommitGraphCache::load(repo);
+    graph.ancestors_excluding(store, upper, excluded_roots, Some(cache))
+}
