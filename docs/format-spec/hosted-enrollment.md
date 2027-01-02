@@ -338,7 +338,7 @@ Maximum file size enforced by local inspection: `MAX_LOCAL_HOSTED_FILE_BYTES = 2
 | Order | Key | Required | Secret | Format & bounds |
 | --- | --- | --- | --- | --- |
 | 1 | `schema` | Yes | No | Exact literal `pqvcs/hosted-client-credentials/v1`. |
-| 2 | `identity` | Yes | No | Non-empty authenticated peer identity (e.g. `developer-client` or `alice@example.com`). |
+| 2 | `identity` | Yes | No | Non-empty authenticated peer identity (e.g. `developer-client` or `developer@ordinality.dev`). |
 | 3 | `peer_secret_hex` | Yes | **YES** | Even-length ASCII hex, at least `32` decoded bytes (`>= 64` hex chars). |
 | 4 | `cert_chain_der_hex` | Yes (transport codec) / Optional (lightweight diagnostics) | No | Comma-separated list of DER-encoded X.509 certificates in even-length ASCII hex, leaf certificate first. `ClientCredentials::decode_text` requires at least 1 valid certificate; `hosted_state.rs` uses the leaf certificate's `Validity.notAfter` as an expiry fallback when `expires_at_ms` is absent or `0`. |
 | 5 | `private_key_pkcs8_der_hex` | Yes | **YES** | Non-empty even-length ASCII hex encoding of client PKCS#8 DER private key. |

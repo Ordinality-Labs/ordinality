@@ -381,8 +381,8 @@
       "path": "docs/format-spec/README.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 5326,
-      "sha384": "sha384:3db992c509dd5a087e6d36b35e354fafc709be8581a0b8906388037cb7ebe82ba2b681a236ba4a358daa994a2c55fc11",
+      "bytes": 5629,
+      "sha384": "sha384:d15cf0604012e3b4f6b7cb2710e213c32a1f31d357715976adc65bafa7a92c6c405f9b5ef1a89ab261590e9456956e9b",
       "notes": "kernel format-spec index and open points"
     },
     {
@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 15889,
-      "sha384": "sha384:48dc3ed052e8013068df89df1487c34cf42df9278f88421cfca3370333b7ddfe62f786276a72f77be0c3463a4d6966cb",
+      "bytes": 16116,
+      "sha384": "sha384:fd7a51cc820c5cc6b874b5298616497096fd7ff56e27e156477bba37cbb8624058ac2eaa22b12865376a960aecb99324",
       "notes": "canonical encoding and domain-tag rules"
     },
     {

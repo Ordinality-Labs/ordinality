@@ -213,6 +213,7 @@ The vector files under `crates/pqvcs-kernel/vectors/` share one text format:
 | `pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt` | Draft M2 packfile v1, packfile v2, Zstd packfile v3 (`ORDPACK\x03`), and LEB128 delta frames |
 | `git/*.txt` | M3 Git object IDs, commit/sync records, links, submodule trees and operations |
 | `bundle/bundle-v1.txt`, `bundle/bundle-v2.txt` | Portable `.ordb` bundle containers (`ordinality-bundle/v1` and `ordinality-bundle/v2`) and negative bounds/ref-table cases |
+| `hosted-enrollment/*.txt` | Hosted enrollment bundle v1 (`pqvcs/hosted-enrollment-bundle/v1`) positive and negative golden vectors (paired with binary preview/pin and transport/credentials fixtures in `hosted-enrollment/`) |
 
 An implementation SHOULD run every vector file as a test: decode `encoding`,
 re-encode it, compare bytes, and compare the hashes.
