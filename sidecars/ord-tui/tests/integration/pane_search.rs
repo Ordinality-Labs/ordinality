@@ -13,7 +13,7 @@ use ord_tui::client::OrdClient;
 use ord_tui::modal::{ActiveModal, PickerAction, PromptAction};
 use ord_tui::model::{
     BlameData, BlameLine, DiffData, DiffFile, DiffSummary, FileListData, LogData, LogRevision,
-    ResolveConflict, ResolveHunkInfo, ResolveListData, ResolveShowEntry, StatusChange, StatusData,
+    ResolveConflict, ResolveHunkInfo, ResolveListData, ResolveShowEntry, StatusData,
 };
 use ord_tui::ui;
 
@@ -499,16 +499,11 @@ fn blame_and_detail_panes_support_search_highlighting_and_help_hints() {
     assert!(blame_screen.contains("/compute_hash [1/2]"));
     assert!(blame_screen.contains("n/N: Next/Prev match"));
 
-    // 2. Detail pane search on Tab::Status (render_detail_paragraph), including cross-span match.
+    // 2. Detail pane search on clean Tab::Status (render_detail_paragraph), including cross-span match.
     app.select_tab(Tab::Status);
     app.status = StatusData {
         working_copy: "wc998877".to_owned(),
         parent: Some("parent00".to_owned()),
-        changes: vec![StatusChange {
-            path: "README.md".to_owned(),
-            kind: "modified".to_owned(),
-            line_endings: None,
-        }],
         ..StatusData::default()
     };
     app.handle_key(key(KeyCode::Tab));

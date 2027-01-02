@@ -25,7 +25,7 @@ use super::diff::{
 use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::log::{
     format_time, hex_prefix, prefix, print, print_paged, render_git_operation, type_name,
-    warn_unreadable_key, Listing, OpsQuery, CHANGE_PREFIX, HEX_PREFIX,
+    warn_unreadable_key, Listing, LogFormat, OpsQuery, CHANGE_PREFIX, HEX_PREFIX,
 };
 use super::{open_index_read_only, RunContext};
 use crate::display::escape;
@@ -76,6 +76,8 @@ pub struct OpLogArgs {
     pub until: Option<String>,
     /// Reverse output order (oldest first).
     pub reverse: bool,
+    /// Output format (`text`, `dot`, `mermaid`, or `html`).
+    pub format: LogFormat,
 }
 
 /// Arguments of `ord op show`.
@@ -136,6 +138,11 @@ pub fn op(command: &OpCommand, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if ctx.is_json() && args.format != LogFormat::Text {
+        return Err(CliError::InvalidUsage(
+            "--json cannot be combined with non-text --format".to_owned(),
+        ));
+    }
     let repo = ctx.open_repo(LockMode::Read)?;
     let now_ms = SystemClock.now();
     let since_ms = args
@@ -190,7 +197,7 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
         return print(&body, ctx);
     }
 
-    let text = listing.operations(&query)?;
+    let text = super::op_export::render_ops_output(&repo, &mut listing, &query, args.format)?;
     print_paged(&text, ctx)
 }
 

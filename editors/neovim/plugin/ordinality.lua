@@ -69,7 +69,7 @@ vim.api.nvim_create_user_command("OrdPick", function()
       ord().switch_async(rev.revision, { detach = true })
     end
   end, { prompt = "Switch to Ordinality Revision" })
-end, { desc = "Pick a revision (Telescope / fzf-lua / vim.ui.select)" })
+end, { desc = "Pick a revision (Telescope / fzf-lua / Snacks.picker / vim.ui.select)" })
 
 local function current_rel_path()
   local o = ord()
@@ -158,6 +158,41 @@ vim.api.nvim_create_user_command("OrdResolveMark", function(opts)
   end
   ord().resolve_mark_resolved_async({ paths = paths })
 end, { nargs = "*", complete = "file", desc = "Mark conflict path(s) resolved (ord resolve --mark-resolved)" })
+
+vim.api.nvim_create_user_command("OrdConflictNext", function()
+  ord().next_conflict()
+end, { desc = "Jump to next Ordinality conflict hunk in current buffer" })
+
+vim.api.nvim_create_user_command("OrdConflictPrev", function()
+  ord().prev_conflict()
+end, { desc = "Jump to previous Ordinality conflict hunk in current buffer" })
+
+vim.api.nvim_create_user_command("OrdConflictTake", function(opts)
+  local side = vim.trim(opts.args or "")
+  if side ~= "" then
+    ord().conflict_take_async(side)
+  else
+    ord().conflict_pick_async()
+  end
+end, {
+  nargs = "?",
+  complete = function(arg_lead)
+    local block = ord().conflicts.get_block_at_cursor()
+    local sides = (block and block.available_sides) or { "ours", "theirs", "base", "current", "before", "after" }
+    local matches = {}
+    for _, s in ipairs(sides) do
+      if arg_lead == "" or s:sub(1, #arg_lead) == arg_lead then
+        table.insert(matches, s)
+      end
+    end
+    return matches
+  end,
+  desc = "Resolve conflict hunk at cursor via ord resolve --take <side> --hunk <N>",
+})
+
+vim.api.nvim_create_user_command("OrdConflictPick", function()
+  ord().conflict_pick_async()
+end, { desc = "Interactively pick a side for the conflict hunk at cursor" })
 
 vim.api.nvim_create_user_command("OrdRestore", function(opts)
   local fargs = opts.fargs or {}

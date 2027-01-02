@@ -157,9 +157,9 @@ fn command_palette_ranks_active_tab_actions_shows_live_keys_and_guards_inactive(
     assert!(!pr_entries[hunk_idx].active_on_tab);
     assert!(pr_idx < hunk_idx);
 
-    // Inactive-tab action without a primary_tab (ScrollLeft on Tab::Status) surfaces a banner
+    // Inactive-tab action without a primary_tab (ScrollLeft on Tab::Log) surfaces a banner
     // instead of silently executing.
-    app.active_tab = Tab::Status;
+    app.active_tab = Tab::Log;
     app.handle_key(ctrl('k'));
     for ch in "scroll code left".chars() {
         app.handle_key(key(KeyCode::Char(ch)));

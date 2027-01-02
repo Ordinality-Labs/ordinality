@@ -32,6 +32,7 @@ impl App {
         self.loaded_tabs[tab.index()] = true;
         match tab {
             Tab::Status => {
+                self.invalidate_status_preview();
                 let id = self.dispatch(RequestKind::Status);
                 self.latest_tab_req[Tab::Status.index()] = Some(id);
             }
@@ -157,7 +158,7 @@ impl App {
         self.request_conflict_preview(path);
     }
 
-    fn request_conflict_preview(&mut self, path: String) {
+    pub(crate) fn request_conflict_preview(&mut self, path: String) {
         let id = self.dispatch(RequestKind::ConflictShow { path });
         self.latest_conflict_preview_req = Some(id);
     }
@@ -171,6 +172,7 @@ impl App {
             self.pending_conflict_debounce = None;
             self.conflict_preview = None;
             self.conflict_scroll = 0;
+            self.conflict_hscroll = 0;
             return;
         };
         self.pending_conflict_debounce = Some((
@@ -192,7 +194,7 @@ impl App {
         self.request_agent_detail(run_id);
     }
 
-    fn request_agent_detail(&mut self, run_id: String) {
+    pub(crate) fn request_agent_detail(&mut self, run_id: String) {
         let id = self.dispatch(RequestKind::AgentShow { run_id });
         self.latest_agent_detail_req = Some(id);
     }
@@ -224,7 +226,7 @@ impl App {
         self.request_oplog_detail(op_id);
     }
 
-    fn request_oplog_detail(&mut self, op_id: String) {
+    pub(crate) fn request_oplog_detail(&mut self, op_id: String) {
         let id = self.dispatch(RequestKind::OpShow { op_id });
         self.latest_oplog_detail_req = Some(id);
     }
@@ -241,69 +243,6 @@ impl App {
         };
         self.pending_oplog_debounce =
             Some((op.op_id.clone(), Instant::now() + self.selection_debounce));
-    }
-
-    fn flush_due_debounces(&mut self, now: Instant) -> bool {
-        let mut dispatched = false;
-        if self
-            .pending_blame_debounce
-            .as_ref()
-            .is_some_and(|(_, due)| now >= *due)
-            && let Some((path, _)) = self.pending_blame_debounce.take()
-        {
-            self.request_blame(&path);
-            dispatched = true;
-        }
-        if self
-            .pending_conflict_debounce
-            .as_ref()
-            .is_some_and(|(_, due)| now >= *due)
-            && let Some((path, _)) = self.pending_conflict_debounce.take()
-        {
-            self.request_conflict_preview(path);
-            dispatched = true;
-        }
-        if self
-            .pending_agent_debounce
-            .as_ref()
-            .is_some_and(|(_, due)| now >= *due)
-            && let Some((run_id, _)) = self.pending_agent_debounce.take()
-        {
-            self.request_agent_detail(run_id);
-            dispatched = true;
-        }
-        if self
-            .pending_oplog_debounce
-            .as_ref()
-            .is_some_and(|(_, due)| now >= *due)
-            && let Some((op_id, _)) = self.pending_oplog_debounce.take()
-        {
-            self.request_oplog_detail(op_id);
-            dispatched = true;
-        }
-        dispatched
-    }
-
-    /// Immediately dispatches any pending debounced fetches without waiting for the timer.
-    pub fn flush_debounced(&mut self) -> bool {
-        let mut dispatched = false;
-        if let Some((path, _)) = self.pending_blame_debounce.take() {
-            self.request_blame(&path);
-            dispatched = true;
-        }
-        if let Some((path, _)) = self.pending_conflict_debounce.take() {
-            self.request_conflict_preview(path);
-            dispatched = true;
-        }
-        if let Some((run_id, _)) = self.pending_agent_debounce.take() {
-            self.request_agent_detail(run_id);
-            dispatched = true;
-        }
-        if let Some((op_id, _)) = self.pending_oplog_debounce.take() {
-            self.request_oplog_detail(op_id);
-            dispatched = true;
-        }
-        dispatched
     }
 
     /// Non-blocking drain of due debounce timers, completed worker responses,
@@ -383,6 +322,9 @@ impl App {
 
         match resp.payload {
             WorkerPayload::Skipped => {
+                if self.latest_status_preview_req == Some(id) {
+                    self.latest_status_preview_req = None;
+                }
                 if self.latest_modal_read_req == Some(id) {
                     self.latest_modal_read_req = None;
                 }
@@ -407,10 +349,15 @@ impl App {
                         self.pane_error_counts[Tab::Status.index()] = 0;
                         self.status = data;
                         self.clamp_selection(Tab::Status);
+                        self.invalidate_status_preview();
+                        self.schedule_status_preview_debounce();
                         self.refresh_pane_search_on_content_change(Tab::Status);
                     }
                     Err(err) => self.set_error(Tab::Status, &err),
                 }
+            }
+            WorkerPayload::StatusPreview { path, result } => {
+                self.apply_status_preview_response(id, path, result);
             }
             WorkerPayload::Log(result) => {
                 if self.latest_tab_req[Tab::Log.index()] != Some(id) {
@@ -547,6 +494,7 @@ impl App {
                         }
                         self.conflict_preview = matched;
                         self.conflict_scroll = 0;
+                        self.conflict_hscroll = 0;
                         self.clear_cached_pane_scroll_bounds();
                         self.refresh_pane_search_on_content_change(Tab::Conflicts);
                     }

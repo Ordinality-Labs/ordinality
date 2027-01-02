@@ -1,9 +1,25 @@
 local cli = require("ordinality.cli")
+local inline = require("ordinality.conflict_inline")
 local highlights = require("ordinality.highlights")
 
 local M = {}
 
 M.namespace = vim.api.nvim_create_namespace("ordinality_conflicts")
+M.inline = inline
+M.inline_namespace = inline.namespace
+M.parse_lines = inline.parse_lines
+M.refresh_buffer = inline.refresh_buffer
+M.schedule_refresh = inline.schedule_refresh
+M.refresh_all_buffers = inline.refresh_all_buffers
+M.clear_inline = inline.clear
+M.on_buf_wipeout = inline.on_buf_wipeout
+M.get_blocks = inline.get_blocks
+M.get_block_at_cursor = inline.get_block_at_cursor
+M.next_conflict = inline.next_conflict
+M.prev_conflict = inline.prev_conflict
+M.take_hunk_async = inline.take_hunk_async
+M.pick_hunk_async = inline.pick_hunk_async
+M.register_keymaps = inline.register_keymaps
 
 highlights.setup()
 
@@ -90,10 +106,12 @@ function M.take_async(take_opts, opts, callback)
     if not take_opts.dry_run and on_mutated_cb then
       on_mutated_cb(repo_root)
     end
+    local hunk_suffix = take_opts.hunk and string.format(" (hunk #%d)", math.floor(take_opts.hunk)) or ""
     vim.notify(
       string.format(
-        "Ordinality: took '%s' for %s",
+        "Ordinality: took '%s'%s for %s",
         tostring(take_opts.side or ""),
+        hunk_suffix,
         table.concat(take_opts.paths or {}, ", ")
       ),
       vim.log.levels.INFO

@@ -9,6 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app_commands::{LogTargetSelection, PendingExternalCommand};
 use crate::app_mouse::MouseState;
+use crate::app_status_preview::StatusDiffPreview;
 use crate::client::OrdClient;
 use crate::config::DiffLayout;
 use crate::custom_commands::CustomCommand;
@@ -221,6 +222,8 @@ pub struct App {
     pub status: StatusData,
     pub status_selected: usize,
     pub status_scroll: u16,
+    pub(crate) status_hscroll: u16,
+    pub(crate) status_preview: StatusDiffPreview,
 
     pub log: LogData,
     pub log_graph_prefixes: Vec<GraphRow>,
@@ -258,6 +261,7 @@ pub struct App {
     pub conflict_hunk_selected: usize,
     pub conflict_preview: Option<ResolveShowEntry>,
     pub conflict_scroll: u16,
+    pub conflict_hscroll: u16,
 
     pub agents: AgentListData,
     pub agent_selected: usize,
@@ -301,6 +305,7 @@ pub struct App {
     pub(crate) next_request_id: RequestId,
     pub(crate) in_flight: HashSet<RequestId>,
     pub(crate) latest_tab_req: [Option<RequestId>; Tab::ALL.len()],
+    pub(crate) latest_status_preview_req: Option<RequestId>,
     pub(crate) latest_blame_req: Option<RequestId>,
     pub(crate) latest_conflict_preview_req: Option<RequestId>,
     pub(crate) latest_agent_detail_req: Option<RequestId>,
@@ -324,6 +329,7 @@ pub struct App {
     pub(crate) active_write_mutation: Option<RequestId>,
     pub spinner_tick: u64,
     pub(crate) selection_debounce: Duration,
+    pub(crate) pending_status_preview_debounce: Option<(String, Instant)>,
     pub(crate) pending_blame_debounce: Option<(String, Instant)>,
     pub(crate) pending_conflict_debounce: Option<(String, Instant)>,
     pub(crate) pending_agent_debounce: Option<(String, Instant)>,
@@ -382,6 +388,8 @@ impl App {
             status: StatusData::default(),
             status_selected: 0,
             status_scroll: 0,
+            status_hscroll: 0,
+            status_preview: StatusDiffPreview::Idle,
             log: LogData::default(),
             log_graph_prefixes: Vec::new(),
             log_selected: 0,
@@ -414,6 +422,7 @@ impl App {
             conflict_hunk_selected: 0,
             conflict_preview: None,
             conflict_scroll: 0,
+            conflict_hscroll: 0,
             agents: AgentListData::default(),
             agent_selected: 0,
             agent_detail: None,
@@ -451,6 +460,7 @@ impl App {
             next_request_id: 1,
             in_flight: HashSet::new(),
             latest_tab_req: [None; Tab::ALL.len()],
+            latest_status_preview_req: None,
             latest_blame_req: None,
             latest_conflict_preview_req: None,
             latest_agent_detail_req: None,
@@ -474,6 +484,7 @@ impl App {
             active_write_mutation: None,
             spinner_tick: 0,
             selection_debounce: SELECTION_DEBOUNCE,
+            pending_status_preview_debounce: None,
             pending_blame_debounce: None,
             pending_conflict_debounce: None,
             pending_agent_debounce: None,
@@ -484,6 +495,7 @@ impl App {
     /// Returns `true` while any background `ord --json` request is in flight or debounced.
     pub fn is_loading(&self) -> bool {
         !self.in_flight.is_empty()
+            || self.pending_status_preview_debounce.is_some()
             || self.pending_blame_debounce.is_some()
             || self.pending_conflict_debounce.is_some()
             || self.pending_agent_debounce.is_some()
@@ -552,6 +564,8 @@ impl App {
 
     /// Terminates and reaps all active background child processes cleanly.
     pub fn shutdown(&mut self) {
+        self.pending_status_preview_debounce = None;
+        self.latest_status_preview_req = None;
         self.pending_blame_debounce = None;
         self.pending_conflict_debounce = None;
         self.pending_agent_debounce = None;
@@ -635,6 +649,7 @@ impl App {
     pub fn mark_all_tabs_dirty(&mut self) {
         self.tab_states.fill(TabLoadState::Dirty);
         self.loaded_tabs = [false; Tab::ALL.len()];
+        self.invalidate_status_preview();
     }
 
     /// Marks all tabs dirty and refreshes only the currently active tab in the background.
