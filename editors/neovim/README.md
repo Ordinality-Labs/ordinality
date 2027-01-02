@@ -65,10 +65,10 @@ ln -s /path/to/ordinality/editors/neovim ~/.local/share/nvim/site/pack/ordinalit
 | `:OrdStatus` | Open floating working-copy status window (`<CR>` diff, `o` open, `r` refresh, `w` save, `d` describe, `u` undo, `y` yank, `?` help, `q` close) |
 | `:OrdBlame` | Toggle inline virtual-text blame annotations (`Change ID · signer · relative time · [provenance]`) on the active buffer; refreshes asynchronously on save |
 | `:OrdBlameHover` | Open a floating card with full revision ID, change ID, signer, timestamp, structured provenance details, and description for the cursor line (`d` diff, `e` evolog, `b` toggle blame, `y` yank Change ID, `q`/`<Esc>` close) |
-| `:OrdOps [limit]` | Open floating operation log browser (`ord op log --json`); `<CR>` previews and confirms `ord undo --op <id>` |
+| `:OrdOps [limit]` | Open floating operation log browser (`ord op log --json`): `<CR>` Operation Details (`ord op show --stat`), `d` diff vs `@`, `D` two-op range diff (`ord op diff`), `u` dry-run undo (`ord undo --op`), `R` dry-run restore (`ord op restore`), `r` refresh, `y` yank, `?` help, `q` close |
 | `:OrdHistory [path]` | Open rename-following per-file history (`ord log --follow --json`); `<CR>` opens syntax-highlighted diff vs parent |
 | `:OrdLog [rev]` | Open repository revision log with DAG glyphs and branch/remote/tag/conflict badges (`<CR>` revision details + file diff drill-down, `e` evolog, `s` switch, `d` describe, `y` yank, `r` refresh) |
-| `:OrdEvolog [rev]` | Open Change ID evolution history (`ord evolog -r <rev> --json`, defaulting to `@`) with `<CR>` revision details, `r` refresh, `y` yank, `?` help, and `q` close |
+| `:OrdEvolog [rev]` | Open Change ID evolution history (`ord evolog -r <rev> --json`, defaulting to `@`) with `<CR>` predecessor interdiff (fallback to parent diff), `m` toggle predecessor/parent mode, `r` refresh, `y` yank, `?` help, and `q` close |
 | `:OrdSave [message]` | Save working copy changes via `ord save -m <msg> --non-interactive --json` |
 | `:OrdDescribe [message]` | Update the active revision description via `ord describe -m <msg> --json` |
 | `:OrdSwitch [target]` | Switch to a branch or revision; opens the branch picker when called without arguments |
