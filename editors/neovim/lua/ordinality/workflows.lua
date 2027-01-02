@@ -194,102 +194,30 @@ local function set_float_lines(buf, lines, marks)
   end
 end
 
----@param query { revision?: string }|nil
----@param opts { repo_root?: string }|nil
+---@param query string|{ revision?: string, limit?: integer }|nil
+---@param opts { repo_root?: string, limit?: integer, env?: table, origin_win?: integer, parent_win?: integer }|nil
 ---@param callback fun(buf: integer|nil, win: integer|nil, err: string|nil)|nil
 function M.open_evolog_async(query, opts, callback)
-  query = query or {}
-  opts = opts or {}
-  local repo_root = opts.repo_root or cli.find_repo_root()
-  if not repo_root then
-    local err = "Not inside an Ordinality (.ord) repository."
-    vim.notify("Ordinality: " .. err, vim.log.levels.WARN)
-    if callback then
-      callback(nil, nil, err)
+  local target_rev = "@"
+  local merged_opts = vim.tbl_extend("force", {}, opts or {})
+  if type(query) == "string" and query ~= "" then
+    target_rev = query
+  elseif type(query) == "table" then
+    if type(query.revision) == "string" and query.revision ~= "" then
+      target_rev = query.revision
     end
-    return
-  end
-
-  local buf, win, width = open_float_browser("Ordinality Evolog", "ordinality-evolog")
-  local line_to_entry = {}
-
-  local function render(data, err)
-    line_to_entry = {}
-    local lines = {}
-    local marks = {}
-    if err then
-      table.insert(lines, "Error loading evolog: " .. err)
-      table.insert(marks, { 0, "OrdinalityDeleted" })
-    else
-      local entries = (type(data) == "table" and data.entries) or {}
-      local rev = (type(data) == "table" and data.revision) or (query.revision or "@")
-      table.insert(
-        lines,
-        string.format("Evolog for %s (%d) — <CR> show revision, y yank rev, r refresh, q close", tostring(rev), #entries)
-      )
-      table.insert(marks, { 0, "OrdinalityHeader" })
-      table.insert(lines, string.rep("─", math.min(width - 2, 76)))
-      table.insert(marks, { 1, "OrdinalityMuted" })
-      if #entries == 0 then
-        table.insert(lines, "  No evolution entries.")
-        table.insert(marks, { 2, "OrdinalityMuted" })
-      else
-        for _, e in ipairs(entries) do
-          local marker = e.is_working_copy and "@" or "o"
-          local rev_short = cli.short_id(e.revision, 8)
-          local op_part = (e.op_type and e.op_type ~= "") and ("[" .. e.op_type .. "] ") or ""
-          local desc = (e.description and e.description ~= "") and e.description or "(no description)"
-          local first_line = vim.split(desc, "\n", { plain = true })[1] or desc
-          local line = string.format("  %s %s  %s%s", marker, rev_short, op_part, first_line)
-          table.insert(lines, line)
-          line_to_entry[#lines] = e
-          table.insert(marks, { #lines - 1, e.is_working_copy and "OrdinalityCurrent" or "OrdinalityRevision" })
-        end
-      end
-    end
-    set_float_lines(buf, lines, marks)
-  end
-
-  local function refresh(cb)
-    cli.evolog_async(query, { repo_root = repo_root }, function(data, err)
-      render(data, err)
-      if cb then
-        cb(data, err)
-      end
-    end)
-  end
-
-  local function close_win()
-    if vim.api.nvim_win_is_valid(win) then
-      pcall(vim.api.nvim_win_close, win, true)
+    if query.limit ~= nil and merged_opts.limit == nil then
+      merged_opts.limit = query.limit
     end
   end
-
-  local map_opts = { buffer = buf, silent = true, nowait = true }
-  vim.keymap.set("n", "q", close_win, map_opts)
-  vim.keymap.set("n", "<Esc>", close_win, map_opts)
-  vim.keymap.set("n", "r", function()
-    refresh()
-  end, map_opts)
-  vim.keymap.set("n", "y", function()
-    local e = line_to_entry[vim.api.nvim_win_get_cursor(win)[1]]
-    if e and e.revision then
-      yank_text(e.revision)
+  return ui.open_evolog_async(target_rev, merged_opts, function(buf, win, err)
+    if err and err ~= "stale" then
+      vim.notify("Ordinality: " .. err, vim.log.levels.WARN)
     end
-  end, map_opts)
-  vim.keymap.set("n", "<CR>", function()
-    local e = line_to_entry[vim.api.nvim_win_get_cursor(win)[1]]
-    if e and e.revision then
-      ui.open_show_async(e.revision, { repo_root = repo_root })
-    end
-  end, map_opts)
-
-  refresh(function(_, err)
     if callback then
       callback(buf, win, err)
     end
   end)
-  return buf, win
 end
 
 ---@param restore_opts { from?: string, paths?: string[], hunk?: string }|nil
