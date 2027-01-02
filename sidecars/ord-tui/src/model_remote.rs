@@ -240,6 +240,8 @@ pub struct PrTopLevelComment {
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct PrInlineComment {
     #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
     pub author: String,
     #[serde(default)]
     pub body: String,
@@ -249,6 +251,8 @@ pub struct PrInlineComment {
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct PrInlineThread {
+    #[serde(default)]
+    pub id: Option<String>,
     #[serde(default)]
     pub path: String,
     #[serde(default)]
@@ -519,4 +523,155 @@ pub struct PrReadyData {
     pub dry_run: bool,
     #[serde(default)]
     pub command: Vec<String>,
+}
+
+/// Active right-hand detail sub-view in `Tab::PullRequests`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PrDetailView {
+    #[default]
+    Overview,
+    Diff,
+    Threads,
+}
+
+impl PrDetailView {
+    /// Cycles to the next PR detail sub-view (`Overview -> Diff -> Threads -> Overview`).
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Overview => Self::Diff,
+            Self::Diff => Self::Threads,
+            Self::Threads => Self::Overview,
+        }
+    }
+
+    /// Human-readable label for the sub-view.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Diff => "Diff",
+            Self::Threads => "Threads",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct PrDiffData {
+    #[serde(default)]
+    pub forge: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub diff: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct PrReviewData {
+    #[serde(default)]
+    pub forge: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub comment_count: u64,
+    #[serde(default)]
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct PrReplyData {
+    #[serde(default)]
+    pub forge: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub thread_id: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct PrResolveThreadData {
+    #[serde(default)]
+    pub forge: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub thread_id: String,
+    #[serde(default)]
+    pub resolved: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct PrMergeData {
+    #[serde(default)]
+    pub forge: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub delete_branch: bool,
+    #[serde(default)]
+    pub auto: bool,
+    #[serde(default)]
+    pub queue: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub command: Vec<String>,
+}
+
+/// Parameters for `ord pr review`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrReviewParams {
+    pub number: u64,
+    pub action: String,
+    pub body: Option<String>,
+}
+
+/// Parameters for `ord pr reply`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrReplyParams {
+    pub number: u64,
+    pub thread_id: String,
+    pub body: String,
+}
+
+/// Parameters for `ord pr resolve-thread`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrResolveThreadParams {
+    pub number: u64,
+    pub thread_id: String,
+    pub undo: bool,
+}
+
+/// Parameters for `ord pr merge`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrMergeParams {
+    pub number: u64,
+    pub method: String,
+    pub delete_branch: bool,
+    pub auto: bool,
+    pub queue: bool,
 }

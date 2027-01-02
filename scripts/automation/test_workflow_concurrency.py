@@ -18,9 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS_DIR = ROOT / ".github" / "workflows"
 
 PR_HEAVY_WORKFLOWS = (
-    "check.yml",
-    "repro.yml",
-    "bencher.yml",
+    "check.yml", "repro.yml", "bencher.yml",
     "gitleaks.yml",
     "privacy-guard.yml",
 )

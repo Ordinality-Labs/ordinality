@@ -912,6 +912,7 @@ dependencies = [
  "pqvcs-kernel",
  "pqvcs-kernel-test-support",
  "pqvcs-keystore",
+ "pqvcs-platform-signers",
  "windows-sys 0.61.2",
 ]
 

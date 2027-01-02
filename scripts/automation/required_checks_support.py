@@ -89,15 +89,20 @@ def assert_mergify_queue_policy(test_case: Any, text: str) -> None:
         [
             "files~=^crates/pqvcs-kernel/",
             "files~=^crates/pqvcs-keystore/",
-            r"files~=^\.github/workflows/",
+            "files=.github/workflows/check.yml",
+            "files=.github/workflows/full-ci.yml",
+            "files=.github/workflows/gitleaks.yml",
+            "files=.github/workflows/privacy-guard.yml",
+            "files=.github/workflows/trunk-integrity-guard.yml",
             "files=.mergify.yml",
         ],
     )
     batch_size = extract_mergify_block(rules["default"], "batch_size")
     test_case.assertEqual([line.strip() for line in batch_size], ["min: 1", "max: 6"])
-    test_case.assertRegex(rules["default"], r"(?m)^    batch_max_wait_time: 1 min$")
+    test_case.assertRegex(rules["default"], r"(?m)^    batch_max_wait_time: 3 min$")
     test_case.assertIn("  max_parallel_checks: 6", extract_mergify_block(text, "merge_queue"))
     test_case.assertNotRegex(text, r"(?m)^\s*allow_inplace_checks\s*:")
+    test_case.assertNotRegex(text, r"(?m)^\s*disallow_checks_interruption_from_queues\s*:")
     assert_mergify_fork_approval_gate(test_case, text)
 
 

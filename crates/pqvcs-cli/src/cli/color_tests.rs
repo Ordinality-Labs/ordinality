@@ -148,4 +148,53 @@ fn clap_typo_suggestions_and_color_suppression() {
         !dumb.render().ansi().to_string().as_bytes().contains(&0x1b),
         "expected zero ANSI bytes with TERM=dumb"
     );
+
+    // Scoped stage-one command errors and help also honor lazy clap color resolution.
+    let scoped_dumb = parse_cli_from(&os_args(&["ord", "diff", "--stat-only"])).unwrap_err();
+    assert!(
+        !scoped_dumb
+            .render()
+            .ansi()
+            .to_string()
+            .as_bytes()
+            .contains(&0x1b),
+        "expected zero ANSI bytes on scoped error with TERM=dumb"
+    );
+
+    env.remove("TERM");
+    let scoped_never =
+        parse_cli_from(&os_args(&["ord", "--color=never", "diff", "--stat-only"])).unwrap_err();
+    assert!(
+        !scoped_never
+            .render()
+            .ansi()
+            .to_string()
+            .as_bytes()
+            .contains(&0x1b),
+        "expected zero ANSI bytes on scoped error with --color=never"
+    );
+
+    let scoped_always =
+        parse_cli_from(&os_args(&["ord", "--color=always", "diff", "--stat-only"])).unwrap_err();
+    assert!(
+        scoped_always
+            .render()
+            .ansi()
+            .to_string()
+            .as_bytes()
+            .contains(&0x1b),
+        "expected ANSI bytes on scoped error with --color=always"
+    );
+
+    let scoped_help_never =
+        parse_cli_from(&os_args(&["ord", "--color=never", "status", "--help"])).unwrap_err();
+    assert!(
+        !scoped_help_never
+            .render()
+            .ansi()
+            .to_string()
+            .as_bytes()
+            .contains(&0x1b),
+        "expected zero ANSI bytes on scoped help with --color=never"
+    );
 }

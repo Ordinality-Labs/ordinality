@@ -32,6 +32,9 @@ pub struct PagedWriter {
 enum PagedTarget {
     Quiet,
     Buffer(OutputBuffer),
+    DirectStdoutUnbuffered {
+        written: bool,
+    },
     DirectStdout(BufWriter<io::Stdout>),
     PendingPager {
         program: String,
@@ -73,10 +76,7 @@ impl PagedWriter {
             };
         }
         Self {
-            target: PagedTarget::DirectStdout(BufWriter::with_capacity(
-                STREAM_BUF_CAPACITY,
-                io::stdout(),
-            )),
+            target: PagedTarget::DirectStdoutUnbuffered { written: false },
         }
     }
 
@@ -110,18 +110,20 @@ impl PagedWriter {
                         };
                     } else {
                         let _ = child.wait();
-                        self.target = PagedTarget::DirectStdout(BufWriter::with_capacity(
-                            STREAM_BUF_CAPACITY,
-                            io::stdout(),
-                        ));
+                        self.target = PagedTarget::DirectStdoutUnbuffered { written: false };
                     }
                 } else {
-                    self.target = PagedTarget::DirectStdout(BufWriter::with_capacity(
-                        STREAM_BUF_CAPACITY,
-                        io::stdout(),
-                    ));
+                    self.target = PagedTarget::DirectStdoutUnbuffered { written: false };
                 }
             }
+        } else if matches!(
+            self.target,
+            PagedTarget::DirectStdoutUnbuffered { written: true }
+        ) {
+            self.target = PagedTarget::DirectStdout(BufWriter::with_capacity(
+                STREAM_BUF_CAPACITY,
+                io::stdout(),
+            ));
         }
 
         let bytes = text.as_bytes();
@@ -130,6 +132,25 @@ impl PagedWriter {
             PagedTarget::Buffer(buf) => {
                 buf.append(bytes);
                 Ok(())
+            }
+            PagedTarget::DirectStdoutUnbuffered { written } => {
+                match io::stdout().lock().write_all(bytes) {
+                    Ok(()) => {
+                        *written = true;
+                        Ok(())
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                        self.target = PagedTarget::Closed;
+                        Ok(())
+                    }
+                    Err(e) => {
+                        self.target = PagedTarget::Closed;
+                        Err(CliError::Io {
+                            path: PathBuf::from("standard output"),
+                            source: e,
+                        })
+                    }
+                }
             }
             PagedTarget::DirectStdout(out) => match out.write_all(bytes) {
                 Ok(()) => Ok(()),
@@ -177,10 +198,41 @@ impl PagedWriter {
         if text.is_empty() {
             return Ok(!self.is_closed());
         }
+        if matches!(self.target, PagedTarget::DirectStdoutUnbuffered { .. }) {
+            let mut out = io::stdout().lock();
+            return match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                    self.target = PagedTarget::Closed;
+                    Ok(false)
+                }
+                Err(e) => {
+                    self.target = PagedTarget::Closed;
+                    Err(CliError::Io {
+                        path: PathBuf::from("standard output"),
+                        source: e,
+                    })
+                }
+            };
+        }
         self.write_str(text)?;
         match &mut self.target {
             PagedTarget::Quiet | PagedTarget::Closed => Ok(false),
             PagedTarget::Buffer(_) | PagedTarget::PendingPager { .. } => Ok(true),
+            PagedTarget::DirectStdoutUnbuffered { .. } => match io::stdout().lock().flush() {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                    self.target = PagedTarget::Closed;
+                    Ok(false)
+                }
+                Err(e) => {
+                    self.target = PagedTarget::Closed;
+                    Err(CliError::Io {
+                        path: PathBuf::from("standard output"),
+                        source: e,
+                    })
+                }
+            },
             PagedTarget::DirectStdout(out) => match out.flush() {
                 Ok(()) => Ok(true),
                 Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
@@ -230,7 +282,17 @@ impl PagedWriter {
             PagedTarget::Quiet
             | PagedTarget::Closed
             | PagedTarget::Buffer(_)
+            | PagedTarget::DirectStdoutUnbuffered { written: false }
             | PagedTarget::PendingPager { .. } => Ok(()),
+            PagedTarget::DirectStdoutUnbuffered { written: true } => {
+                match io::stdout().lock().flush() {
+                    Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(CliError::Io {
+                        path: PathBuf::from("standard output"),
+                        source: e,
+                    }),
+                    _ => Ok(()),
+                }
+            }
             PagedTarget::DirectStdout(mut out) => match out.flush() {
                 Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(CliError::Io {
                     path: PathBuf::from("standard output"),
@@ -285,8 +347,7 @@ impl Drop for PagedWriter {
     }
 }
 
-pub(super) fn print_direct_impl(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
+fn print_direct_to(out: &mut impl Write, text: &str) -> Result<(), CliError> {
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
         Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(CliError::Io {
             path: PathBuf::from("standard output"),
@@ -294,6 +355,10 @@ pub(super) fn print_direct_impl(text: &str) -> Result<(), CliError> {
         }),
         _ => Ok(()),
     }
+}
+
+pub(super) fn print_direct_impl(text: &str) -> Result<(), CliError> {
+    print_direct_to(&mut io::stdout().lock(), text)
 }
 
 pub(super) fn print_paged_with_cmd_impl(

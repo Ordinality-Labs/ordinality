@@ -254,3 +254,75 @@ fn resolve_from_sets_child_dir_for_default_repository_and_change_dir() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn print_paged_unpaged_writes_complete_output_without_spawning_pager() {
+    use super::OutputBuffer;
+
+    let payload = "line 1\nline 2\nline 3\n";
+
+    // 1. Captured OutputBuffer with pager = false writes complete output.
+    let stdout_buf = OutputBuffer::new();
+    let stderr_buf = OutputBuffer::new();
+    let ctx_buf = RunContext::without_directory(Presentation::plain())
+        .with_pager_cmd(Some("/nonexistent-ord-pager-binary".to_owned()))
+        .with_output_buffers(stdout_buf.clone(), stderr_buf.clone());
+    assert!(!ctx_buf.presentation().pager);
+    ctx_buf.print_paged("").unwrap();
+    ctx_buf.print_paged(payload).unwrap();
+    assert_eq!(String::from_utf8(stdout_buf.take_bytes()).unwrap(), payload);
+    assert!(stderr_buf.take_bytes().is_empty());
+
+    // 2. Quiet mode suppresses output even when payload is non-empty.
+    let ctx_quiet = RunContext::without_directory(Presentation::plain().with_quiet(true))
+        .with_output_buffers(stdout_buf.clone(), stderr_buf.clone());
+    ctx_quiet.print_paged(payload).unwrap();
+    assert!(stdout_buf.take_bytes().is_empty());
+
+    // 3. Captured OutputBuffer with pager = true still captures directly without spawning a pager.
+    let ctx_buf_paged = RunContext::without_directory(Presentation {
+        pager: true,
+        ..Presentation::plain()
+    })
+    .with_pager_cmd(Some("/nonexistent-ord-pager-binary".to_owned()))
+    .with_output_buffers(stdout_buf.clone(), stderr_buf.clone());
+    ctx_buf_paged.print_paged(payload).unwrap();
+    assert_eq!(String::from_utf8(stdout_buf.take_bytes()).unwrap(), payload);
+
+    // 4. Real stdout sink with pager = false never spawns the configured pager.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "run-ctx-print-paged-unpaged-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let marker = root.join("pager-was-spawned");
+        let sentinel = root.join("sentinel-pager.sh");
+        fs::write(
+            &sentinel,
+            format!("#!/bin/sh\necho spawned > \"{}\"\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&sentinel, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let ctx_direct = RunContext::without_directory(Presentation::plain())
+            .with_pager_cmd(Some(sentinel.to_string_lossy().into_owned()));
+        assert!(!ctx_direct.has_output_buffers());
+        assert!(!ctx_direct.presentation().pager);
+        ctx_direct.print_paged(payload).unwrap();
+        assert!(
+            !marker.exists(),
+            "RunContext::print_paged with pager = false must not spawn pager"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

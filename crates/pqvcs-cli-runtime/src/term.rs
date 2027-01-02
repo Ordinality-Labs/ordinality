@@ -12,9 +12,12 @@ use crate::error::CliError;
 use pqvcs_cli_core::prefs::{LayeredPreferences, PrefKey};
 
 mod cli_enum;
+mod color_policy;
 mod pager;
 mod style;
 mod time;
+
+use color_policy::{apply_color_policy, resolve_color_policy, StreamColorPolicy};
 
 use pager::split_pager_command;
 pub use pager::PagedWriter;
@@ -180,8 +183,15 @@ impl Verbosity {
 pub struct Presentation {
     /// Whether semantic ANSI SGR styling is enabled on standard output.
     pub color: bool,
-    /// Whether semantic ANSI SGR styling is enabled on standard error.
+    /// Whether semantic ANSI SGR styling is enabled on standard error when
+    /// resolved eagerly, or forced on when [`Self::stderr_color_deferred`] is
+    /// `true` (see [`Self::resolve_stderr_color_with`]).
     pub stderr_color: bool,
+    /// Whether standard error TTY/VT probing was deferred at startup.
+    /// When `true`, `stderr_color == true` means forced-color with deferred VT
+    /// enablement, and `stderr_color == false` means auto TTY/VT detection.
+    #[doc(hidden)]
+    pub stderr_color_deferred: bool,
     /// Whether long-output commands may pipe stdout through a pager.
     pub pager: bool,
     /// How timestamps are formatted in human-readable output.
@@ -198,6 +208,7 @@ impl Presentation {
         Self {
             color: false,
             stderr_color: false,
+            stderr_color_deferred: false,
             pager: false,
             time: TimeFormat::Utc,
             json: false,
@@ -210,6 +221,7 @@ impl Presentation {
         Self {
             color: false,
             stderr_color: false,
+            stderr_color_deferred: false,
             pager: false,
             time: TimeFormat::Utc,
             json: true,
@@ -295,7 +307,7 @@ impl Presentation {
         prefs: &UiPreferences,
         stdout_is_tty: bool,
     ) -> Self {
-        Self::resolve_with_tty_probes_and_vt(
+        let mut pres = Self::resolve_with_tty_probes_and_vt(
             color,
             no_pager,
             time,
@@ -306,7 +318,11 @@ impl Presentation {
             || VtEnableResult::Enabled,
             || stdout_is_tty,
             || VtEnableResult::Enabled,
-        )
+        );
+        pres.stderr_color =
+            pres.resolve_stderr_color_with(|| stdout_is_tty, || VtEnableResult::Enabled);
+        pres.stderr_color_deferred = false;
+        pres
     }
 
     /// Resolves presentation settings with independent `stdout_is_tty` and
@@ -371,7 +387,7 @@ impl Presentation {
         stdout_is_tty: bool,
         stderr_is_tty: bool,
     ) -> Self {
-        Self::resolve_with_tty_probes_and_vt(
+        let mut pres = Self::resolve_with_tty_probes_and_vt(
             Some(color),
             no_pager,
             time,
@@ -382,7 +398,11 @@ impl Presentation {
             || VtEnableResult::Enabled,
             || stderr_is_tty,
             || VtEnableResult::Enabled,
-        )
+        );
+        pres.stderr_color =
+            pres.resolve_stderr_color_with(|| stderr_is_tty, || VtEnableResult::Enabled);
+        pres.stderr_color_deferred = false;
+        pres
     }
 
     /// Resolves presentation settings with explicit `stdout_is_tty` and VT
@@ -435,10 +455,10 @@ impl Presentation {
         )
     }
 
-    /// Resolves presentation settings while probing stdout/stderr TTY at most
-    /// once each and only when `--json`, explicit flags, and environment
-    /// variables do not already determine every setting, gating interactive
-    /// ANSI color on Win32 VT enablement.
+    /// Resolves presentation settings while probing stdout TTY at most once and
+    /// deferring stderr TTY/VT probing until stderr output is actually emitted.
+    /// Environment checks (`NO_COLOR`, `TERM`, `CLICOLOR_FORCE`) are evaluated
+    /// at most once and shared between stdout and stderr.
     #[allow(clippy::too_many_arguments)]
     fn resolve_with_tty_probes_and_vt(
         color: Option<ColorChoice>,
@@ -449,8 +469,8 @@ impl Presentation {
         prefs: &UiPreferences,
         probe_stdout_tty: impl FnOnce() -> bool,
         enable_stdout_vt: impl FnOnce() -> VtEnableResult,
-        probe_stderr_tty: impl FnOnce() -> bool,
-        enable_stderr_vt: impl FnOnce() -> VtEnableResult,
+        _probe_stderr_tty: impl FnOnce() -> bool,
+        _enable_stderr_vt: impl FnOnce() -> VtEnableResult,
     ) -> Self {
         if is_json {
             return Self {
@@ -469,21 +489,13 @@ impl Presentation {
             tty
         };
 
-        let mut stderr_probe = Some(probe_stderr_tty);
-        let mut cached_stderr_tty: Option<bool> = None;
-        let mut stderr_is_tty = || -> bool {
-            if let Some(tty) = cached_stderr_tty {
-                return tty;
-            }
-            let tty = stderr_probe.take().is_some_and(|f| f());
-            cached_stderr_tty = Some(tty);
-            tty
+        let policy = resolve_color_policy(color, prefs.color);
+        let color_enabled = apply_color_policy(policy, &mut stdout_is_tty, enable_stdout_vt);
+        let (stderr_color_enabled, stderr_color_deferred) = match policy {
+            StreamColorPolicy::Disabled => (false, false),
+            StreamColorPolicy::Forced => (true, true),
+            StreamColorPolicy::Auto => (false, true),
         };
-
-        let color_enabled =
-            resolve_color_with_vt(color, prefs.color, &mut stdout_is_tty, enable_stdout_vt);
-        let stderr_color_enabled =
-            resolve_color_with_vt(color, prefs.color, &mut stderr_is_tty, enable_stderr_vt);
         let pager_enabled = resolve_pager_enabled(
             no_pager,
             verbosity,
@@ -508,6 +520,7 @@ impl Presentation {
         Self {
             color: color_enabled,
             stderr_color: stderr_color_enabled,
+            stderr_color_deferred,
             pager: pager_enabled,
             time: time_format,
             json: false,
@@ -531,21 +544,67 @@ impl Presentation {
         if is_json {
             return false;
         }
+        let policy = resolve_color_policy(color, prefs.color);
         let mut probed: Option<bool> = None;
         let mut stderr_is_tty = || -> bool {
             if let Some(tty) = probed {
                 return tty;
             }
-            let tty = io::stderr().is_terminal();
+            let tty = stderr_is_terminal();
             probed = Some(tty);
             tty
         };
-        resolve_color_with_vt(
-            color,
-            prefs.color,
-            &mut stderr_is_tty,
-            crate::console::enable_stderr_vt,
-        )
+        apply_color_policy(policy, &mut stderr_is_tty, crate::console::enable_stderr_vt)
+    }
+
+    /// Resolves whether ANSI styling is enabled on standard error using custom
+    /// TTY and Win32 VT enablement hooks when stderr resolution was deferred.
+    pub fn resolve_stderr_color_with(
+        self,
+        probe_stderr_tty: impl FnOnce() -> bool,
+        enable_stderr_vt: impl FnOnce() -> VtEnableResult,
+    ) -> bool {
+        if !self.stderr_color_deferred {
+            return self.stderr_color;
+        }
+        if self.stderr_color {
+            if probe_stderr_tty() {
+                let _ = enable_stderr_vt();
+            }
+            true
+        } else {
+            probe_stderr_tty() && !matches!(enable_stderr_vt(), VtEnableResult::Failed)
+        }
+    }
+
+    /// Resolves whether ANSI styling is enabled on standard error, lazily
+    /// probing `stderr` TTY status and Win32 VT enablement when startup
+    /// deferred stderr resolution.
+    #[cfg(test)]
+    fn resolve_stderr_color_enabled(self) -> bool {
+        self.resolve_stderr_color_with(stderr_is_terminal, crate::console::enable_stderr_vt)
+    }
+
+    /// Installs a thread-local stderr color guard for [`pqvcs_cli_core::helpers`]
+    /// without eagerly probing `stderr` TTY or Win32 VT enablement when stderr
+    /// color resolution was deferred at startup.
+    pub fn install_stderr_color_guard(self) -> pqvcs_cli_core::helpers::StderrColorGuard {
+        if !self.stderr_color_deferred {
+            return pqvcs_cli_core::helpers::set_stderr_color_guard(self.stderr_color);
+        }
+        if self.stderr_color {
+            pqvcs_cli_core::helpers::set_stderr_color_resolver_guard(|| {
+                if stderr_is_terminal() {
+                    let _ = crate::console::enable_stderr_vt();
+                }
+                true
+            })
+        } else {
+            pqvcs_cli_core::helpers::set_stderr_color_resolver_guard(|| {
+                stderr_is_terminal()
+                    && !matches!(crate::console::enable_stderr_vt(), VtEnableResult::Failed)
+            })
+        }
     }
 
     /// Sets whether human-readable success output is suppressed (`-q`/`--quiet`).
@@ -567,9 +626,10 @@ impl Presentation {
     }
 
     /// Returns a [`Style`] handle matching this presentation's stderr color setting.
-    pub(crate) const fn stderr_style(self) -> Style {
+    #[cfg(test)]
+    pub(crate) fn stderr_style(self) -> Style {
         Style {
-            enabled: self.stderr_color,
+            enabled: self.resolve_stderr_color_enabled(),
         }
     }
 
@@ -596,56 +656,6 @@ impl Presentation {
             pqvcs_cli_core::stderr::write_line(&format!("ord: verbose: {text}"));
         }
     }
-}
-
-/// Resolves color enablement for non-JSON commands using standard precedence:
-/// explicit `--color`, then non-empty `NO_COLOR` or `TERM=dumb`, then non-empty
-/// `CLICOLOR_FORCE`, then `ui.color` preference (when `--color` was omitted),
-/// and finally `stdout_is_tty` gated by Win32 VT enablement.
-fn resolve_color_with_vt(
-    choice: Option<ColorChoice>,
-    pref_choice: Option<ColorChoice>,
-    stdout_is_tty: &mut impl FnMut() -> bool,
-    enable_vt: impl FnOnce() -> VtEnableResult,
-) -> bool {
-    match choice {
-        Some(ColorChoice::Always) => {
-            if stdout_is_tty() {
-                let _ = enable_vt();
-            }
-            return true;
-        }
-        Some(ColorChoice::Never) => return false,
-        Some(ColorChoice::Auto) | None => {}
-    }
-    if crate::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
-        return false;
-    }
-    if crate::env::var_os("TERM").is_some_and(|v| v == "dumb") {
-        return false;
-    }
-    if crate::env::var_os("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty()) {
-        if stdout_is_tty() {
-            let _ = enable_vt();
-        }
-        return true;
-    }
-    if choice.is_none() {
-        match pref_choice {
-            Some(ColorChoice::Always) => {
-                if stdout_is_tty() {
-                    let _ = enable_vt();
-                }
-                return true;
-            }
-            Some(ColorChoice::Never) => return false,
-            Some(ColorChoice::Auto) | None => {}
-        }
-    }
-    if !stdout_is_tty() {
-        return false;
-    }
-    !matches!(enable_vt(), VtEnableResult::Failed)
 }
 
 fn resolve_pager_enabled(
@@ -743,6 +753,14 @@ pub fn print_paged(text: &str, presentation: Presentation) -> Result<(), CliErro
     pager::print_paged_with_cmd_impl(text, presentation, None)
 }
 
+pub(crate) fn print_paged_with_cmd(
+    text: &str,
+    presentation: Presentation,
+    configured_pager: Option<&str>,
+) -> Result<(), CliError> {
+    pager::print_paged_with_cmd_impl(text, presentation, configured_pager)
+}
+
 /// Validates a `ui.pager` preference value: accepts `auto`, `never`, or a
 /// non-empty single-line pager command with balanced quotes.
 pub fn validate_pager_command(value: &str) -> Result<(), CliError> {
@@ -784,5 +802,7 @@ pub fn format_duration_ms(ms: u64) -> String {
 mod prefs_tests;
 #[cfg(test)]
 mod progress_delay_tests;
+#[cfg(test)]
+mod stderr_defer_tests;
 #[cfg(test)]
 mod tests;

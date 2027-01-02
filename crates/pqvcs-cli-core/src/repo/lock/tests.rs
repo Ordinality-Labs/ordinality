@@ -675,3 +675,61 @@ fn lock_oplog_rejects_foreign_owned_oplog_lock_and_fallback_lock() {
         );
     }
 }
+
+#[test]
+fn upgrade_to_write_lock_reuses_repo_handle_and_runs_hook_between_locks() {
+    let dir = TempDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    drop(repo);
+
+    let config_reads_before = Repo::thread_config_read_count();
+    let mut repo = Repo::open(&dir.0, LockMode::Read).unwrap();
+    assert_eq!(Repo::thread_config_read_count(), config_reads_before + 1);
+    assert_eq!(repo.lock_mode(), LockMode::Read);
+
+    let mut hook_ran = false;
+    repo.upgrade_to_write_lock_with_hook(None, Some("status"), || {
+        hook_ran = true;
+        // Shared lock must already be released when `between_locks` runs, so a
+        // concurrent writer can acquire `LockMode::Write` immediately.
+        let writer = Repo::open_with(&dir.0, LockMode::Write, Duration::from_millis(200)).unwrap();
+        assert_eq!(writer.lock_mode(), LockMode::Write);
+    })
+    .unwrap();
+    assert!(hook_ran);
+    assert_eq!(repo.lock_mode(), LockMode::Write);
+    assert_eq!(
+        repo.read_lock_info().command.as_deref(),
+        Some("status"),
+        "upgrade must record command metadata in .ord/lock.info"
+    );
+    // Calling upgrade again when already holding LockMode::Write is a no-op
+    // and must not re-parse `.ord/config` or invoke the hook.
+    let mut second_hook_ran = false;
+    let reads_after_first = Repo::thread_config_read_count();
+    repo.upgrade_to_write_lock_with_hook(None, Some("status"), || {
+        second_hook_ran = true;
+    })
+    .unwrap();
+    assert!(!second_hook_ran);
+    assert_eq!(Repo::thread_config_read_count(), reads_after_first);
+
+    // While `repo` holds the upgraded write lock, another writer must time out.
+    let err = Repo::open_with(&dir.0, LockMode::Write, Duration::from_millis(25)).unwrap_err();
+    assert!(matches!(err, CliError::Locked { .. }), "got {err:?}");
+    drop(repo);
+
+    // Upgrading while another reader holds LockMode::Read must time out with CliError::Locked.
+    let _other_reader = Repo::open(&dir.0, LockMode::Read).unwrap();
+    let mut upgrading = Repo::open(&dir.0, LockMode::Read).unwrap();
+    let reads_before_upgrade = Repo::thread_config_read_count();
+    let err = upgrading
+        .upgrade_to_write_lock_with_hook(Some(Duration::from_millis(25)), Some("status"), || {})
+        .unwrap_err();
+    assert!(matches!(err, CliError::Locked { .. }), "got {err:?}");
+    assert_eq!(
+        Repo::thread_config_read_count(),
+        reads_before_upgrade,
+        "failed lock upgrade must not re-read .ord/config"
+    );
+}
