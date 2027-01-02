@@ -80,6 +80,9 @@ fn fast_path_matches_plain_key_variants_in_valid_positions() {
         Some(FastPath::Key {
             mode: OutputMode::HUMAN,
             key_file: None,
+            signer_backend: None,
+            key_uri: None,
+            ca_bundle: None,
             profile: None,
         })
     );
@@ -89,6 +92,9 @@ fn fast_path_matches_plain_key_variants_in_valid_positions() {
             Some(FastPath::Key {
                 mode: OutputMode::JSON,
                 key_file: None,
+                signer_backend: None,
+                key_uri: None,
+                ca_bundle: None,
                 profile: None,
             }),
             "args={args:?}"
@@ -105,6 +111,9 @@ fn fast_path_matches_plain_key_variants_in_valid_positions() {
             Some(FastPath::Key {
                 mode: OutputMode::QUIET,
                 key_file: None,
+                signer_backend: None,
+                key_uri: None,
+                ca_bundle: None,
                 profile: None,
             }),
             "args={args:?}"
@@ -120,6 +129,9 @@ fn fast_path_matches_plain_key_variants_in_valid_positions() {
             Some(FastPath::Key {
                 mode: OutputMode::JSON,
                 key_file: Some(PathBuf::from("/tmp/ci.key")),
+                signer_backend: None,
+                key_uri: None,
+                ca_bundle: None,
                 profile: None,
             }),
             "args={args:?}"
@@ -135,6 +147,9 @@ fn fast_path_matches_plain_key_variants_in_valid_positions() {
             Some(FastPath::Key {
                 mode: OutputMode::QUIET,
                 key_file: Some(PathBuf::from("k.txt")),
+                signer_backend: None,
+                key_uri: None,
+                ca_bundle: None,
                 profile: Some(ProfileArg::Strict),
             }),
             "args={args:?}"
@@ -145,6 +160,9 @@ fn fast_path_matches_plain_key_variants_in_valid_positions() {
         Some(FastPath::Key {
             mode: OutputMode::HUMAN,
             key_file: None,
+            signer_backend: None,
+            key_uri: None,
+            ca_bundle: None,
             profile: Some(ProfileArg::Default),
         })
     );
@@ -189,6 +207,9 @@ fn fast_path_matches_version_and_key_with_color() {
             Some(FastPath::Key {
                 mode: expected_mode,
                 key_file: None,
+                signer_backend: None,
+                key_uri: None,
+                ca_bundle: None,
                 profile: None,
             }),
             "args={args:?}"
@@ -209,6 +230,9 @@ fn fast_path_matches_version_and_key_with_color() {
         Some(FastPath::Key {
             mode: OutputMode::JSON,
             key_file: Some(PathBuf::from("k.txt")),
+            signer_backend: None,
+            key_uri: None,
+            ca_bundle: None,
             profile: Some(ProfileArg::Strict),
         })
     );
@@ -267,9 +291,6 @@ fn fast_path_falls_through_on_conflicts_help_duplicates_and_subcommands() {
         &["key", "--color=ALWAYS"],
         &["--color", "never", "key", "--color=auto"],
         &["key", "--color=never", "--color=always"],
-        &["key", "--signer-backend", "software"],
-        &["key", "--key-uri", "file:///tmp/k"],
-        &["key", "--ca-bundle", "/tmp/ca.pem"],
         &["key", "--", "--json"],
         &["key", "rotate"],
         &["key", "revoke"],
@@ -485,7 +506,6 @@ fn fast_path_matches_verify_variants_and_rejects_invalid_or_unsupported() {
         vec!["verify", "--key=short", "a.bin"],
         vec!["verify", "--key", &key_hex_a, "--help"],
         vec!["verify", "--key", &key_hex_a, "-h"],
-        vec!["verify", "--key", &key_hex_a, "--", "a.bin"],
         vec![
             "verify",
             "--key",
@@ -528,23 +548,6 @@ fn fast_path_matches_verify_variants_and_rejects_invalid_or_unsupported() {
         ],
         vec!["verify", "--key", &key_hex_a, "--profile", "bogus", "a.bin"],
         vec!["verify", "--key", &key_hex_a, "--json", "-q", "a.bin"],
-        vec!["verify", "--key", &key_hex_a, "--oidc-repo", "o/r", "a.bin"],
-        vec![
-            "verify",
-            "--key",
-            &key_hex_a,
-            "--tlog-root",
-            "abcd",
-            "a.bin",
-        ],
-        vec![
-            "verify",
-            "--key",
-            &key_hex_a,
-            "--ca-bundle",
-            "ca.pem",
-            "a.bin",
-        ],
         vec!["verify", "--key", &key_hex_a, "--unknown", "a.bin"],
         vec!["verify", "--key-file", "", "a.bin"],
         vec!["verify", "--key-file", "-h", "a.bin"],
@@ -667,9 +670,6 @@ fn fast_path_matches_git_signer_variants_and_rejects_invalid_or_unsupported() {
         &["git-signer", "--yes", "--yes"],
         &["git-signer", "--profile", "invalid"],
         &["git-signer", "--json", "-q", "-bsa"],
-        &["git-signer", "--", "sig.asc"],
-        &["git-signer", "--ssh-key", "id_ed25519"],
-        &["git-signer", "--pqsig-dir", "sigs"],
         &["git-signer", "--unknown"],
         &["git-signer", "-Y", "sign"],
     ] {

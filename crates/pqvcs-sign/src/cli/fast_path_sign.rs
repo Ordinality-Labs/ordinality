@@ -4,9 +4,11 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use pqvcs_sign_cli_schema::SignerBackendArg;
+
 use super::fast_path::{
-    next_non_flag_value, non_flag_value, parse_profile_arg, FastPath, GlobalFlagStep, GlobalFlags,
-    MAX_SIGN_FAST_PATH_ARGS,
+    collect_trailing_files, next_non_flag_value, non_flag_value, parse_profile_arg,
+    parse_signer_backend_arg, FastPath, GlobalFlagStep, GlobalFlags, MAX_SIGN_FAST_PATH_ARGS,
 };
 use super::ColorChoice;
 use crate::keys::ProfileArg;
@@ -57,6 +59,8 @@ pub(super) fn match_sign_rest(
     let mut run: Option<String> = None;
     let mut force = false;
     let mut key_file: Option<PathBuf> = None;
+    let mut signer_backend: Option<SignerBackendArg> = None;
+    let mut key_uri: Option<String> = None;
     let mut tlog_url: Option<String> = None;
     let mut ca_bundle: Option<PathBuf> = None;
     let mut bundle = false;
@@ -74,6 +78,10 @@ pub(super) fn match_sign_rest(
         }
 
         match arg {
+            "--" => {
+                collect_trailing_files(&mut iter, &mut files)?;
+                break;
+            }
             "-f" | "--force" => {
                 if force {
                     return None;
@@ -87,6 +95,13 @@ pub(super) fn match_sign_rest(
                 bundle = true;
             }
             "--key-file" => set_opt_path(&mut key_file, next_non_flag_value(&mut iter)?)?,
+            "--signer-backend" => {
+                if signer_backend.is_some() {
+                    return None;
+                }
+                signer_backend = Some(parse_signer_backend_arg(iter.next()?.to_str()?)?);
+            }
+            "--key-uri" => set_opt_str(&mut key_uri, next_non_flag_value(&mut iter)?)?,
             "--out-dir" => set_opt_path(&mut out_dir, next_non_flag_value(&mut iter)?)?,
             "--ca-bundle" => set_opt_path(&mut ca_bundle, next_non_flag_value(&mut iter)?)?,
             "--oidc-attestation" => {
@@ -119,6 +134,13 @@ pub(super) fn match_sign_rest(
             _ => {
                 if let Some(val) = arg.strip_prefix("--key-file=") {
                     set_opt_path(&mut key_file, val)?;
+                } else if let Some(val) = arg.strip_prefix("--signer-backend=") {
+                    if signer_backend.is_some() {
+                        return None;
+                    }
+                    signer_backend = Some(parse_signer_backend_arg(val)?);
+                } else if let Some(val) = arg.strip_prefix("--key-uri=") {
+                    set_opt_str(&mut key_uri, val)?;
                 } else if let Some(val) = arg.strip_prefix("--out-dir=") {
                     set_opt_path(&mut out_dir, val)?;
                 } else if let Some(val) = arg.strip_prefix("--ca-bundle=") {
@@ -183,8 +205,8 @@ pub(super) fn match_sign_rest(
             run,
             force,
             key_file,
-            signer_backend: None,
-            key_uri: None,
+            signer_backend,
+            key_uri,
             tlog_url,
             ca_bundle,
             bundle,
