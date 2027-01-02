@@ -198,7 +198,7 @@
       return true;
     }
 
-    function exportKeyById(state, shortId) {
+    function exportKeyById(state, shortId, triggerBtn) {
       var kt = state.data.keyTrustBlame;
       var target = kt.keys.find(function (k) {
         return k.short_id === shortId;
@@ -207,7 +207,7 @@
       state.selectedKeyShortId = target.short_id;
       var outFile = target.label.replace(/[^a-zA-Z0-9._-]+/g, '-') + '.pub';
       var payload = 'pqvcs/publickey/v1 key_id=' + target.key_id + ' label=' + target.label;
-      copyValueText('Public key (' + outFile + ')', payload, document.getElementById('key-trust-feedback'));
+      copyValueText('Public key (' + outFile + ')', payload, document.getElementById('key-trust-feedback'), triggerBtn);
       appendCliLog(
         '$ ord key export ' + target.short_id + ' --output ' + outFile,
         'Exported pqvcs/publickey/v1 for ' + target.short_id + ' (' + target.label + ') -> ' + outFile
@@ -330,7 +330,7 @@
         document.getElementById('key-export-btn').addEventListener('click', function () {
           var target = getSelectedKey(state);
           if (!target) return;
-          exportKeyById(state, target.short_id);
+          exportKeyById(state, target.short_id, '#key-export-btn');
           onRerender();
         });
 
@@ -341,7 +341,12 @@
             ? formatManifestDiff(kt)
             : formatManifestText(kt, state.keyManifestDryRun);
           Promise.resolve(
-            copyValueText('Team manifest (' + manifestFile + ')', text, document.getElementById('key-trust-feedback'))
+            copyValueText(
+              'Team manifest (' + manifestFile + ')',
+              text,
+              document.getElementById('key-trust-feedback'),
+              '#key-manifest-copy-btn'
+            )
           ).then(function (ok) {
             state.keyManifestStatus = ok ? 'Copied ' + (isDiff ? 'diff' : 'manifest') : 'Copy failed';
             var statusEl = document.getElementById('key-manifest-status');
@@ -361,7 +366,12 @@
           var text = formatManifestText(kt, false);
           manifest.last_exported = '2026-12-27T17:46:00Z';
           state.keyManifestStatus = 'Exported ' + manifestFile + ' (' + kt.keys.length + ' entries)';
-          copyValueText('Team manifest (' + manifestFile + ')', text, document.getElementById('key-trust-feedback'));
+          copyValueText(
+            'Team manifest (' + manifestFile + ')',
+            text,
+            document.getElementById('key-trust-feedback'),
+            '#key-export-manifest-btn'
+          );
           appendCliLog(
             '$ ord key export-manifest --all --output ' + manifestFile,
             'Exported ' + kt.keys.length + ' signer entries -> ' + manifestFile

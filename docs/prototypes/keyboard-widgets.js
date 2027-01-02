@@ -379,11 +379,27 @@
     }
   }
 
+  function resolveCopyTriggerButton(triggerBtn) {
+    var target = null;
+    try {
+      if (typeof triggerBtn === 'function') {
+        target = triggerBtn();
+      } else if (typeof triggerBtn === 'string') {
+        target = document.querySelector(triggerBtn);
+      } else if (triggerBtn && typeof triggerBtn === 'object') {
+        target = triggerBtn;
+      }
+    } catch (_err) {
+      return null;
+    }
+    return target && target.isConnected ? target : null;
+  }
+
   function flashCopyButton(btn, nextLabel, durationMs) {
     if (global.OrdCliDrawer && typeof global.OrdCliDrawer.flashCopyButton === 'function') {
       return global.OrdCliDrawer.flashCopyButton(btn, nextLabel, durationMs);
     }
-    if (!btn) return;
+    if (!btn || !btn.isConnected) return;
     if (!btn.hasAttribute('data-copy-orig-label')) {
       btn.setAttribute('data-copy-orig-label', btn.textContent || '');
     }
@@ -698,6 +714,7 @@
 
   global.OrdWorkbenchCoreHelpers = {
     writeClipboardText: writeClipboardText,
+    resolveCopyTriggerButton: resolveCopyTriggerButton,
     flashCopyButton: flashCopyButton,
     matchesAuthorFilter: matchesAuthorFilter,
     clearChunkLoadError: clearChunkLoadError,
