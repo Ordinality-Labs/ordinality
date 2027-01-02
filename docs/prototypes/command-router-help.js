@@ -98,6 +98,26 @@
         { cmd: 'ord git push --dry-run origin main', label: 'Git Bridge', view: 'git-bridge' }
       ]
     },
+    'offline-proofs-bundle': {
+      label: 'Offline Proofs',
+      view: 'offline-proofs',
+      verbs: ['bundle'],
+      chunks: ['command-router', 'proof-eval', 'view-offline-proofs'],
+      styles: ['workbench-views'],
+      errorKey: 'view-offline-proofs',
+      loadingText: 'Loading Offline Proofs...',
+      errorLabel: 'Offline Proofs bundle command adapter',
+      initHook: 'ensureOfflineProofsView',
+      help: [
+        'ord bundle create main..feature --output handoff.ordb --json | ord bundle verify release-v2.4.ordb --trusted-only --json | ord bundle list-refs release-v2.4.ordb --json | ord bundle import release-v2.4.ordb --prefix incoming/ --json'
+      ],
+      suggestions: [
+        { cmd: 'ord bundle verify release-v2.4.ordb --trusted-only --json', label: 'Offline Proofs', view: 'offline-proofs' },
+        { cmd: 'ord bundle list-refs release-v2.4.ordb --json', label: 'Offline Proofs', view: 'offline-proofs' },
+        { cmd: 'ord bundle import release-v2.4.ordb --prefix incoming/ --json', label: 'Offline Proofs', view: 'offline-proofs' },
+        { cmd: 'ord bundle create main..feature --output handoff-v2.5.ordb --json', label: 'Offline Proofs', view: 'offline-proofs' }
+      ]
+    },
     'agent-guardrails': {
       label: 'Agent Guardrails',
       view: 'agent-guardrails',

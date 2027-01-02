@@ -695,7 +695,8 @@
     'key-trust-blame': lazyMeta('Key Trust & Blame', 'key-trust-blame', ['key', 'blame', 'provenance'], ['view-trust-hosted'], ['workbench-views'], 'view-trust-hosted', 'Loading Key Trust & Blame...', 'Key Trust & Blame command module', 'ensureTrustHostedViews'),
     'hosted-policy-gates': lazyMeta('Hosted Policy Gates', 'hosted-policy-gates', ['hosted'], ['view-trust-hosted'], ['workbench-views'], 'view-trust-hosted', 'Loading Hosted Policy Gates...', 'Hosted Policy Gates command module', 'ensureTrustHostedViews'),
     'rehearsal-merge': lazyMeta('Rehearsal Matrix', 'rehearsal-matrix', ['merge'], ['view-rehearsal-matrix', 'workbench-extensions'], AGENT_OPS_STYLES, 'workbench-extensions', 'Loading Rehearsal Matrix...', 'Rehearsal Matrix merge adapter', 'ensureWorkbenchExtensions'),
-    'git-colocate': lazyMeta('Git Bridge', 'git-bridge', null, ['workbench-extensions'], [], 'workbench-extensions', 'Loading Git Bridge...', 'Git Bridge colocate adapter', 'ensureWorkbenchExtensions', [{ verb: 'git', subcommand: 'colocate' }])
+    'git-colocate': lazyMeta('Git Bridge', 'git-bridge', null, ['workbench-extensions'], [], 'workbench-extensions', 'Loading Git Bridge...', 'Git Bridge colocate adapter', 'ensureWorkbenchExtensions', [{ verb: 'git', subcommand: 'colocate' }]),
+    'offline-proofs-bundle': lazyMeta('Offline Proofs', 'offline-proofs', ['bundle'], ['command-router', 'proof-eval', 'view-offline-proofs'], ['workbench-views'], 'view-offline-proofs', 'Loading Offline Proofs...', 'Offline Proofs bundle command adapter', 'ensureOfflineProofsView')
   };
 
   function getLazyAdapterMeta(name) {
