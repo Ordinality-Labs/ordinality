@@ -21,6 +21,7 @@ import concurrent.futures
 import fnmatch
 import multiprocessing
 import os
+import re
 import shutil
 import site
 import subprocess
@@ -29,7 +30,7 @@ import tempfile
 import time
 import traceback
 import unittest
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,7 @@ CARGO_METADATA_MODULES: frozenset[str] = frozenset(
     {"test_check_ps1", "test_enterprise_license_manifests", "test_githooks_worker"}
 )
 MAX_AUTOMATION_MODULES_OUTPUT_LEN = 4096
+_NEW_TEST_MODULE_RE = re.compile(r"^test_[A-Za-z0-9_]+$")
 
 try:
     from scripts.automation.path_maps import (
@@ -147,17 +149,16 @@ def discover_test_modules(automation_dir: Path = AUTOMATION_DIR) -> list[str]:
 def select_modules_for_paths(
     paths: Iterable[str],
     discovered: Sequence[str] | None = None,
+    *,
+    new_test_modules: Iterable[str] | None = None,
+    new_exact_path_modules: Mapping[str, Sequence[str]] | None = None,
 ) -> list[str]:
     all_modules = sorted(discovered) if discovered is not None else discover_test_modules()
     discovered_set = set(all_modules)
-    classify_source = (
-        _load_classify_source() if "test_file_size_ratchet" in discovered_set else None
-    )
-    non_rust_allowlist = (
-        _load_non_rust_allowlist_patterns()
-        if "test_ci_scope_workflow_contracts" in discovered_set
-        else None
-    )
+    allowed_new_tests = frozenset(m for m in (new_test_modules or ()) if isinstance(m, str) and _NEW_TEST_MODULE_RE.fullmatch(m))
+    valid_modules = discovered_set | allowed_new_tests
+    classify_source = _load_classify_source() if "test_file_size_ratchet" in discovered_set else None
+    non_rust_allowlist = _load_non_rust_allowlist_patterns() if "test_ci_scope_workflow_contracts" in discovered_set else None
     selected: set[str] = set()
     saw_path = False
 
@@ -167,6 +168,7 @@ def select_modules_for_paths(
             continue
         saw_path = True
 
+        from_head_new_file = False
         mapped: tuple[str, ...] | None = EXACT_PATH_MODULES.get(path)
         if mapped is None:
             for prefix, modules in PREFIX_PATH_MODULES:
@@ -181,13 +183,7 @@ def select_modules_for_paths(
                     break
 
         if mapped is None and path.startswith("crates/") and path.endswith("/Cargo.toml"):
-            mapped = (
-                "test_bencher_paths",
-                "test_ci_scope",
-                "test_enterprise_license_manifests",
-                "test_manifest_bench_harness",
-                "test_repro_paths",
-            )
+            mapped = ("test_bencher_paths", "test_ci_scope", "test_enterprise_license_manifests", "test_manifest_bench_harness", "test_repro_paths")
 
         if mapped is None and path.startswith("scripts/automation/"):
             rel = path[len("scripts/automation/") :]
@@ -197,16 +193,22 @@ def select_modules_for_paths(
                 stem = rel[:-3]
                 if stem in discovered_set:
                     mapped = (stem,)
+                elif stem in allowed_new_tests:
+                    mapped, from_head_new_file = (stem,), True
                 else:
                     return all_modules
+            elif path != "scripts/automation/run_tests.py" and new_exact_path_modules and path in new_exact_path_modules:
+                extra = tuple(new_exact_path_modules[path])
+                if not extra:
+                    return all_modules
+                mapped, from_head_new_file = extra, True
             else:
-                # Unknown automation file (including scripts/automation/run_tests.py):
-                # fail open to the full suite.
                 return all_modules
 
         if mapped is not None:
+            allowed_targets = valid_modules if from_head_new_file else discovered_set
             for module in mapped:
-                if module not in discovered_set:
+                if module not in allowed_targets:
                     return all_modules
                 selected.add(module)
         elif (
