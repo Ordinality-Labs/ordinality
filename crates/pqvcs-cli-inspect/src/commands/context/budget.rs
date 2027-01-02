@@ -10,12 +10,53 @@
 //! 6. `log` (recent revision summaries)
 //! 7. `workspaces` (sibling workspace summaries)
 
+use std::io;
+
 use super::budget_write::{
     write_agent_section, write_branches_section, write_diffstat_section, write_log_section,
     write_status_section, write_workspaces_section,
 };
 use super::collect::ContextPacket;
-use crate::json;
+use crate::commands::RunContext;
+use crate::error::CliError;
+use crate::json::{self, JsonArray, JsonSink, JsonWriter};
+
+/// Zero-allocation byte-counting writer used to measure exact serialized JSON
+/// envelope lengths during budget shrinking and binary-search probes.
+#[derive(Debug, Default)]
+struct CountingWriter(usize);
+
+impl CountingWriter {
+    #[inline]
+    fn bytes_written(&self) -> usize {
+        self.0
+    }
+}
+
+impl io::Write for CountingWriter {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    #[inline]
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl JsonSink for CountingWriter {
+    #[inline]
+    fn push_str(&mut self, text: &str) {
+        self.0 = self.0.saturating_add(text.len());
+    }
+
+    #[inline]
+    fn push_char(&mut self, ch: char) {
+        self.0 = self.0.saturating_add(ch.len_utf8());
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct RenderPlan {
@@ -69,27 +110,38 @@ impl RenderPlan {
         }
     }
 
-    fn omitted_sections(&self, packet: &ContextPacket) -> Vec<&'static str> {
-        let mut out = Vec::new();
+    fn has_omitted_sections(&self, packet: &ContextPacket) -> bool {
+        (packet.agent.is_some() && !self.include_agent)
+            || (packet.status.is_some() && !self.include_status)
+            || (packet.diffstat.is_some() && !self.include_diffstat)
+            || (packet.branches.is_some() && !self.include_branches)
+            || (packet.log.is_some() && !self.include_log)
+            || (packet.workspaces.is_some() && !self.include_workspaces)
+    }
+
+    fn write_omitted_sections<S: JsonSink>(
+        &self,
+        arr: &mut JsonArray<'_, S>,
+        packet: &ContextPacket,
+    ) {
         if packet.agent.is_some() && !self.include_agent {
-            out.push("agent");
+            arr.str("agent");
         }
         if packet.status.is_some() && !self.include_status {
-            out.push("status");
+            arr.str("status");
         }
         if packet.diffstat.is_some() && !self.include_diffstat {
-            out.push("diffstat");
+            arr.str("diffstat");
         }
         if packet.branches.is_some() && !self.include_branches {
-            out.push("branches");
+            arr.str("branches");
         }
         if packet.log.is_some() && !self.include_log {
-            out.push("log");
+            arr.str("log");
         }
         if packet.workspaces.is_some() && !self.include_workspaces {
-            out.push("workspaces");
+            arr.str("workspaces");
         }
-        out
     }
 
     fn omitted_counts(&self, packet: &ContextPacket) -> OmittedCounts {
@@ -152,11 +204,10 @@ impl RenderPlan {
         }
     }
 
-    fn is_truncated(&self, packet: &ContextPacket) -> bool {
-        if !self.omitted_sections(packet).is_empty() {
+    fn is_truncated(&self, packet: &ContextPacket, c: &OmittedCounts) -> bool {
+        if self.has_omitted_sections(packet) {
             return true;
         }
-        let c = self.omitted_counts(packet);
         if c.dead_runs > 0
             || c.recent_runs > 0
             || c.changes > 0
@@ -183,34 +234,36 @@ impl RenderPlan {
         false
     }
 
-    fn drill_down_commands(&self, packet: &ContextPacket) -> Vec<&'static str> {
-        let mut cmds = Vec::new();
-        let c = self.omitted_counts(packet);
+    fn write_drill_down_commands<S: JsonSink>(
+        &self,
+        arr: &mut JsonArray<'_, S>,
+        packet: &ContextPacket,
+        c: &OmittedCounts,
+    ) {
         if (packet.status.is_some() && !self.include_status) || c.changes > 0 || c.conflicts > 0 {
-            cmds.push("ord status --no-snapshot --json");
+            arr.str("ord status --no-snapshot --json");
         }
         if (packet.diffstat.is_some() && !self.include_diffstat) || c.diffstat_files > 0 {
-            cmds.push("ord diff --stat --json");
+            arr.str("ord diff --stat --json");
         }
         if (packet.branches.is_some() && !self.include_branches) || c.branches > 0 || c.stack > 0 {
-            cmds.push("ord branch list --json");
+            arr.str("ord branch list --json");
         }
         if (packet.log.is_some() && !self.include_log) || c.revisions > 0 {
-            cmds.push("ord log -n 20 --json");
+            arr.str("ord log -n 20 --json");
         }
         if (packet.workspaces.is_some() && !self.include_workspaces) || c.workspaces > 0 {
-            cmds.push("ord workspace list --status --json");
+            arr.str("ord workspace list --status --json");
         }
         if c.dead_runs > 0 {
-            cmds.push("ord orphan --json");
+            arr.str("ord orphan --json");
         }
         if c.recent_runs > 0 {
-            cmds.push("ord agent list --json");
+            arr.str("ord agent list --json");
         }
         if packet.agent.is_some() && !self.include_agent {
-            cmds.push("ord agent policy --json");
+            arr.str("ord agent policy --json");
         }
-        cmds
     }
 }
 
@@ -226,65 +279,90 @@ struct OmittedCounts {
     workspaces: usize,
 }
 
-/// Renders `packet` as a minified, newline-terminated `ordinality.cli.v1` JSON
-/// envelope guaranteed to stay within `max_bytes` whenever the minimal
-/// `identity` + `budget` envelope fits.
-pub(crate) fn render_budgeted_json(packet: &ContextPacket, max_bytes: usize) -> String {
+/// Streams `packet` directly to stdout as a minified, newline-terminated
+/// `ordinality.cli.v1` JSON envelope guaranteed to stay within `max_bytes`
+/// whenever the minimal `identity` + `budget` envelope fits.
+pub(crate) fn print_budgeted_json(
+    ctx: &RunContext,
+    packet: &ContextPacket,
+    max_bytes: usize,
+) -> Result<(), CliError> {
+    let (plan, used_bytes) = resolve_budget_plan(packet, max_bytes);
+    json::print_success_stream(ctx, "context", |w| {
+        write_context_data(w, packet, &plan, max_bytes, used_bytes);
+    })
+}
+
+/// Renders `packet` into a single pre-sized `String` as a minified,
+/// newline-terminated `ordinality.cli.v1` JSON envelope guaranteed to stay
+/// within `max_bytes` whenever the minimal `identity` + `budget` envelope fits.
+#[cfg(test)]
+pub(super) fn render_budgeted_json(packet: &ContextPacket, max_bytes: usize) -> String {
+    let (plan, used_bytes) = resolve_budget_plan(packet, max_bytes);
+    json::success_stream("context", used_bytes, |w| {
+        write_context_data(w, packet, &plan, max_bytes, used_bytes);
+    })
+}
+
+/// Resolves the highest-priority [`RenderPlan`] that fits within `max_bytes`
+/// together with its exact converged `used_bytes` byte length, measuring
+/// candidate payloads with a zero-allocation [`CountingWriter`].
+fn resolve_budget_plan(packet: &ContextPacket, max_bytes: usize) -> (RenderPlan, usize) {
     let mut plan = RenderPlan::full(packet);
-    let rendered = serialize_converged(packet, &plan, max_bytes);
-    if rendered.len() <= max_bytes {
-        return rendered;
+    let full_len = measure_converged_len(packet, &plan, max_bytes);
+    if full_len <= max_bytes {
+        return (plan, full_len);
     }
 
-    // Trim from lowest priority to highest priority until rendered.len() <= max_bytes.
+    // Trim from lowest priority to highest priority until used_bytes <= max_bytes.
     // 1. Workspaces list, then workspaces section.
-    if shrink_field(packet, &mut plan, max_bytes, |p| &mut p.workspaces_list) {
-        return serialize_converged(packet, &plan, max_bytes);
+    if let Some(len) = shrink_field(packet, &mut plan, max_bytes, |p| &mut p.workspaces_list) {
+        return (plan, len);
     }
     if plan.include_workspaces {
         plan.include_workspaces = false;
-        let out = serialize_converged(packet, &plan, max_bytes);
-        if out.len() <= max_bytes {
-            return out;
+        let len = measure_converged_len(packet, &plan, max_bytes);
+        if len <= max_bytes {
+            return (plan, len);
         }
     }
 
     // 2. Recent revisions list, then log section.
-    if shrink_field(packet, &mut plan, max_bytes, |p| &mut p.log_revisions) {
-        return serialize_converged(packet, &plan, max_bytes);
+    if let Some(len) = shrink_field(packet, &mut plan, max_bytes, |p| &mut p.log_revisions) {
+        return (plan, len);
     }
     if plan.include_log {
         plan.include_log = false;
-        let out = serialize_converged(packet, &plan, max_bytes);
-        if out.len() <= max_bytes {
-            return out;
+        let len = measure_converged_len(packet, &plan, max_bytes);
+        if len <= max_bytes {
+            return (plan, len);
         }
     }
 
     // 3. Branches list, then stack list, then branches section.
-    if shrink_field(packet, &mut plan, max_bytes, |p| &mut p.branches_list) {
-        return serialize_converged(packet, &plan, max_bytes);
+    if let Some(len) = shrink_field(packet, &mut plan, max_bytes, |p| &mut p.branches_list) {
+        return (plan, len);
     }
-    if shrink_field(packet, &mut plan, max_bytes, |p| &mut p.branches_stack) {
-        return serialize_converged(packet, &plan, max_bytes);
+    if let Some(len) = shrink_field(packet, &mut plan, max_bytes, |p| &mut p.branches_stack) {
+        return (plan, len);
     }
     if plan.include_branches {
         plan.include_branches = false;
-        let out = serialize_converged(packet, &plan, max_bytes);
-        if out.len() <= max_bytes {
-            return out;
+        let len = measure_converged_len(packet, &plan, max_bytes);
+        if len <= max_bytes {
+            return (plan, len);
         }
     }
 
     // 4. Diffstat files list, then diffstat section.
-    if shrink_field(packet, &mut plan, max_bytes, |p| &mut p.diffstat_files) {
-        return serialize_converged(packet, &plan, max_bytes);
+    if let Some(len) = shrink_field(packet, &mut plan, max_bytes, |p| &mut p.diffstat_files) {
+        return (plan, len);
     }
     if plan.include_diffstat {
         plan.include_diffstat = false;
-        let out = serialize_converged(packet, &plan, max_bytes);
-        if out.len() <= max_bytes {
-            return out;
+        let len = measure_converged_len(packet, &plan, max_bytes);
+        if len <= max_bytes {
+            return (plan, len);
         }
     }
 
@@ -299,210 +377,232 @@ pub(crate) fn render_budgeted_json(packet: &ContextPacket, max_bytes: usize) -> 
         |p| &mut p.status_changes,
         |p| &mut p.status_conflicts,
     ] {
-        if shrink_field(packet, &mut plan, max_bytes, accessor) {
-            return serialize_converged(packet, &plan, max_bytes);
+        if let Some(len) = shrink_field(packet, &mut plan, max_bytes, accessor) {
+            return (plan, len);
         }
     }
     if plan.include_status {
         plan.include_status = false;
-        let out = serialize_converged(packet, &plan, max_bytes);
-        if out.len() <= max_bytes {
-            return out;
+        let len = measure_converged_len(packet, &plan, max_bytes);
+        if len <= max_bytes {
+            return (plan, len);
         }
     }
 
     // 6. Agent recent runs, then dead runs, then agent section as last resort.
-    if shrink_field(packet, &mut plan, max_bytes, |p| &mut p.agent_recent_runs) {
-        return serialize_converged(packet, &plan, max_bytes);
+    if let Some(len) = shrink_field(packet, &mut plan, max_bytes, |p| &mut p.agent_recent_runs) {
+        return (plan, len);
     }
-    if shrink_field(packet, &mut plan, max_bytes, |p| &mut p.agent_dead_runs) {
-        return serialize_converged(packet, &plan, max_bytes);
+    if let Some(len) = shrink_field(packet, &mut plan, max_bytes, |p| &mut p.agent_dead_runs) {
+        return (plan, len);
     }
     if plan.include_agent {
         plan.include_agent = false;
     }
-    serialize_converged(packet, &plan, max_bytes)
+    let final_len = measure_converged_len(packet, &plan, max_bytes);
+    (plan, final_len)
 }
 
 /// Binary-searches the largest count in `0..=current` for a list field that fits
-/// within `max_bytes`. Returns `true` if a fitting count was found.
+/// within `max_bytes`. Returns `Some(used_bytes)` if a fitting count was found.
 fn shrink_field(
     packet: &ContextPacket,
     plan: &mut RenderPlan,
     max_bytes: usize,
     field: fn(&mut RenderPlan) -> &mut usize,
-) -> bool {
+) -> Option<usize> {
     let original = *field(plan);
     if original == 0 {
-        return false;
+        return None;
     }
     *field(plan) = 0;
-    if serialize_converged(packet, plan, max_bytes).len() > max_bytes {
-        return false;
+    let zero_len = measure_converged_len(packet, plan, max_bytes);
+    if zero_len > max_bytes {
+        return None;
     }
     let mut lo = 0usize;
+    let mut best_len = zero_len;
     let mut hi = original;
     while lo < hi {
         let mid = lo.saturating_add(hi.saturating_sub(lo).saturating_add(1) / 2);
         *field(plan) = mid;
-        if serialize_converged(packet, plan, max_bytes).len() <= max_bytes {
+        let len = measure_converged_len(packet, plan, max_bytes);
+        if len <= max_bytes {
             lo = mid;
+            best_len = len;
         } else {
             hi = mid.saturating_sub(1);
         }
     }
     *field(plan) = lo;
-    true
+    Some(best_len)
 }
 
-/// Serializes `packet` with `used_bytes` converged to the exact byte length of
-/// the emitted envelope.
-fn serialize_converged(packet: &ContextPacket, plan: &RenderPlan, max_bytes: usize) -> String {
-    let mut used = max_bytes;
-    let mut out = serialize_once(packet, plan, max_bytes, used);
-    for _ in 0..3 {
-        let actual = out.len();
-        if actual == used {
-            break;
-        }
-        used = actual;
-        out = serialize_once(packet, plan, max_bytes, used);
+/// Number of base-10 ASCII digits required to format `n`.
+#[inline]
+pub(super) fn decimal_digits(n: usize) -> usize {
+    usize::try_from(n.checked_ilog10().unwrap_or(0))
+        .unwrap_or(0)
+        .saturating_add(1)
+}
+
+/// Computes the exact converged `used_bytes` length analytically from
+/// `base_len` (the serialized envelope byte length measured with a 1-byte
+/// placeholder `used_bytes` of `0`).
+///
+/// Finds the minimal fixed point `final_len == (base_len - 1) + digits(final_len)`,
+/// handling the power-of-10 digit-width boundary with at most one increment.
+#[inline]
+pub(super) fn converged_used_bytes(base_len: usize) -> usize {
+    let fixed = base_len.saturating_sub(1);
+    let d = decimal_digits(base_len);
+    let cand = fixed.saturating_add(d);
+    let cand_digits = decimal_digits(cand);
+    if cand_digits == d {
+        cand
+    } else {
+        fixed.saturating_add(cand_digits)
     }
-    out
 }
 
-fn serialize_once(
+/// Measures the exact converged byte length of the serialized envelope for
+/// `(packet, plan, max_bytes)` in a single zero-allocation counting pass.
+fn measure_converged_len(packet: &ContextPacket, plan: &RenderPlan, max_bytes: usize) -> usize {
+    let base_len = pqvcs_kernel::json::write_success_envelope_to_sink(
+        CountingWriter::default(),
+        json::SCHEMA,
+        "context",
+        |w| {
+            write_context_data(w, packet, plan, max_bytes, 0);
+        },
+    )
+    .bytes_written();
+    converged_used_bytes(base_len)
+}
+
+fn write_context_data<S: JsonSink>(
+    w: &mut JsonWriter<S>,
     packet: &ContextPacket,
     plan: &RenderPlan,
     max_bytes: usize,
     used_bytes: usize,
-) -> String {
-    let omitted_sections = plan.omitted_sections(packet);
+) {
     let omitted_counts = plan.omitted_counts(packet);
-    let truncated = plan.is_truncated(packet);
-    let drill_down = if truncated {
-        plan.drill_down_commands(packet)
-    } else {
-        Vec::new()
-    };
+    let truncated = plan.is_truncated(packet, &omitted_counts);
 
-    json::success_stream("context", max_bytes.min(65_536), |w| {
-        w.object(|obj| {
-            // 1. Identity (always present)
-            obj.field_object("identity", |id| {
-                id.field_str("repo_root", &packet.identity.repo_root);
-                id.field_str("workspace", &packet.identity.workspace);
-                id.field_str("working_copy", &packet.identity.working_copy_id);
-                id.field_str("working_copy_prefix", &packet.identity.working_copy_prefix);
-                id.field_opt_str("parent", packet.identity.parent.as_deref());
-                id.field_opt_str("parent_prefix", packet.identity.parent_prefix.as_deref());
-                id.field_bool("git_colocated", packet.identity.git_colocated);
+    w.object(|obj| {
+        // 1. Identity (always present)
+        obj.field_object("identity", |id| {
+            id.field_str("repo_root", &packet.identity.repo_root);
+            id.field_str("workspace", &packet.identity.workspace);
+            id.field_str("working_copy", &packet.identity.working_copy_id);
+            id.field_str("working_copy_prefix", &packet.identity.working_copy_prefix);
+            id.field_opt_str("parent", packet.identity.parent.as_deref());
+            id.field_opt_str("parent_prefix", packet.identity.parent_prefix.as_deref());
+            id.field_bool("git_colocated", packet.identity.git_colocated);
+        });
+
+        // 2. Agent guardrails & active/dead/recent runs
+        if plan.include_agent
+            && let Some(agent) = &packet.agent
+        {
+            obj.field_object("agent", |a| {
+                write_agent_section(a, agent, plan.agent_dead_runs, plan.agent_recent_runs);
             });
+        }
 
-            // 2. Agent guardrails & active/dead/recent runs
-            if plan.include_agent
-                && let Some(agent) = &packet.agent
-            {
-                obj.field_object("agent", |a| {
-                    write_agent_section(a, agent, plan.agent_dead_runs, plan.agent_recent_runs);
-                });
-            }
+        // 3. Working-copy status & conflicts
+        if plan.include_status
+            && let Some(status) = &packet.status
+        {
+            obj.field_object("status", |s| write_status_section(s, status, plan));
+        }
 
-            // 3. Working-copy status & conflicts
-            if plan.include_status
-                && let Some(status) = &packet.status
-            {
-                obj.field_object("status", |s| write_status_section(s, status, plan));
-            }
+        // 4. Per-file diffstat counts
+        if plan.include_diffstat
+            && let Some(diffstat) = &packet.diffstat
+        {
+            obj.field_object("diffstat", |d| {
+                write_diffstat_section(d, diffstat, plan.diffstat_files);
+            });
+        }
 
-            // 4. Per-file diffstat counts
-            if plan.include_diffstat
-                && let Some(diffstat) = &packet.diffstat
-            {
-                obj.field_object("diffstat", |d| {
-                    write_diffstat_section(d, diffstat, plan.diffstat_files);
-                });
-            }
+        // 5. Active branch & stack
+        if plan.include_branches
+            && let Some(branches) = &packet.branches
+        {
+            obj.field_object("branches", |b| {
+                write_branches_section(b, branches, plan.branches_stack, plan.branches_list);
+            });
+        }
 
-            // 5. Active branch & stack
-            if plan.include_branches
-                && let Some(branches) = &packet.branches
-            {
-                obj.field_object("branches", |b| {
-                    write_branches_section(b, branches, plan.branches_stack, plan.branches_list);
-                });
-            }
+        // 6. Recent revisions
+        if plan.include_log
+            && let Some(log) = &packet.log
+        {
+            obj.field_object("log", |l| write_log_section(l, log, plan.log_revisions));
+        }
 
-            // 6. Recent revisions
-            if plan.include_log
-                && let Some(log) = &packet.log
-            {
-                obj.field_object("log", |l| write_log_section(l, log, plan.log_revisions));
-            }
+        // 7. Sibling workspaces
+        if plan.include_workspaces
+            && let Some(ws) = &packet.workspaces
+        {
+            obj.field_object("workspaces", |w_obj| {
+                write_workspaces_section(w_obj, ws, plan.workspaces_list);
+            });
+        }
 
-            // 7. Sibling workspaces
-            if plan.include_workspaces
-                && let Some(ws) = &packet.workspaces
-            {
-                obj.field_object("workspaces", |w_obj| {
-                    write_workspaces_section(w_obj, ws, plan.workspaces_list);
-                });
-            }
-
-            // Budget metadata
-            obj.field_object("budget", |b| {
-                b.field_u64("max_bytes", u64::try_from(max_bytes).unwrap_or(u64::MAX));
-                b.field_u64("used_bytes", u64::try_from(used_bytes).unwrap_or(u64::MAX));
-                b.field_bool("truncated", truncated);
-                b.field_array("omitted_sections", |arr| {
-                    for sec in &omitted_sections {
-                        arr.str(sec);
-                    }
-                });
-                b.field_object("omitted_counts", |c| {
-                    c.field_u64(
-                        "dead_runs",
-                        u64::try_from(omitted_counts.dead_runs).unwrap_or(u64::MAX),
-                    );
-                    c.field_u64(
-                        "recent_runs",
-                        u64::try_from(omitted_counts.recent_runs).unwrap_or(u64::MAX),
-                    );
-                    c.field_u64(
-                        "changes",
-                        u64::try_from(omitted_counts.changes).unwrap_or(u64::MAX),
-                    );
-                    c.field_u64(
-                        "conflicts",
-                        u64::try_from(omitted_counts.conflicts).unwrap_or(u64::MAX),
-                    );
-                    c.field_u64(
-                        "diffstat_files",
-                        u64::try_from(omitted_counts.diffstat_files).unwrap_or(u64::MAX),
-                    );
-                    c.field_u64(
-                        "branches",
-                        u64::try_from(omitted_counts.branches).unwrap_or(u64::MAX),
-                    );
-                    c.field_u64(
-                        "stack",
-                        u64::try_from(omitted_counts.stack).unwrap_or(u64::MAX),
-                    );
-                    c.field_u64(
-                        "revisions",
-                        u64::try_from(omitted_counts.revisions).unwrap_or(u64::MAX),
-                    );
-                    c.field_u64(
-                        "workspaces",
-                        u64::try_from(omitted_counts.workspaces).unwrap_or(u64::MAX),
-                    );
-                });
-                b.field_array("drill_down", |arr| {
-                    for cmd in &drill_down {
-                        arr.str(cmd);
-                    }
-                });
+        // Budget metadata
+        obj.field_object("budget", |b| {
+            b.field_u64("max_bytes", u64::try_from(max_bytes).unwrap_or(u64::MAX));
+            b.field_u64("used_bytes", u64::try_from(used_bytes).unwrap_or(u64::MAX));
+            b.field_bool("truncated", truncated);
+            b.field_array("omitted_sections", |arr| {
+                plan.write_omitted_sections(arr, packet);
+            });
+            b.field_object("omitted_counts", |c| {
+                c.field_u64(
+                    "dead_runs",
+                    u64::try_from(omitted_counts.dead_runs).unwrap_or(u64::MAX),
+                );
+                c.field_u64(
+                    "recent_runs",
+                    u64::try_from(omitted_counts.recent_runs).unwrap_or(u64::MAX),
+                );
+                c.field_u64(
+                    "changes",
+                    u64::try_from(omitted_counts.changes).unwrap_or(u64::MAX),
+                );
+                c.field_u64(
+                    "conflicts",
+                    u64::try_from(omitted_counts.conflicts).unwrap_or(u64::MAX),
+                );
+                c.field_u64(
+                    "diffstat_files",
+                    u64::try_from(omitted_counts.diffstat_files).unwrap_or(u64::MAX),
+                );
+                c.field_u64(
+                    "branches",
+                    u64::try_from(omitted_counts.branches).unwrap_or(u64::MAX),
+                );
+                c.field_u64(
+                    "stack",
+                    u64::try_from(omitted_counts.stack).unwrap_or(u64::MAX),
+                );
+                c.field_u64(
+                    "revisions",
+                    u64::try_from(omitted_counts.revisions).unwrap_or(u64::MAX),
+                );
+                c.field_u64(
+                    "workspaces",
+                    u64::try_from(omitted_counts.workspaces).unwrap_or(u64::MAX),
+                );
+            });
+            b.field_array("drill_down", |arr| {
+                if truncated {
+                    plan.write_drill_down_commands(arr, packet, &omitted_counts);
+                }
             });
         });
-    })
+    });
 }

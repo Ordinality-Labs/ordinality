@@ -569,35 +569,46 @@ impl App {
             Action::OpenDiff => self.open_diff_for_active_tab(),
             Action::OpenEvolog => self.open_evolog_for_selected_log(),
             Action::ScrollLeft => {
-                if matches!(self.active_tab, Tab::Diff | Tab::Blame | Tab::Conflicts)
-                    || (self.active_tab == Tab::Status && self.status_has_preview())
+                if matches!(
+                    self.active_tab,
+                    Tab::Diff | Tab::Blame | Tab::Conflicts | Tab::PullRequests
+                ) || (self.active_tab == Tab::Status && self.status_has_preview())
                 {
                     self.scroll_code_left();
                 }
             }
             Action::ScrollRight => {
-                if matches!(self.active_tab, Tab::Diff | Tab::Blame | Tab::Conflicts)
-                    || (self.active_tab == Tab::Status && self.status_has_preview())
+                if matches!(
+                    self.active_tab,
+                    Tab::Diff | Tab::Blame | Tab::Conflicts | Tab::PullRequests
+                ) || (self.active_tab == Tab::Status && self.status_has_preview())
                 {
                     self.scroll_code_right();
                 }
             }
             Action::ResetHScroll => {
-                if matches!(self.active_tab, Tab::Diff | Tab::Blame | Tab::Conflicts)
-                    || (self.active_tab == Tab::Status && self.status_has_preview())
+                if matches!(
+                    self.active_tab,
+                    Tab::Diff | Tab::Blame | Tab::Conflicts | Tab::PullRequests
+                ) || (self.active_tab == Tab::Status && self.status_has_preview())
                 {
                     self.reset_code_hscroll();
                 }
             }
             Action::ToggleWrap => {
-                if matches!(self.active_tab, Tab::Diff | Tab::Blame | Tab::Conflicts)
-                    || (self.active_tab == Tab::Status && self.status_has_preview())
+                if matches!(
+                    self.active_tab,
+                    Tab::Diff | Tab::Blame | Tab::Conflicts | Tab::PullRequests
+                ) || (self.active_tab == Tab::Status && self.status_has_preview())
                 {
                     self.toggle_wrap_code();
                 }
             }
             Action::ToggleDiffLayout => {
-                if matches!(self.active_tab, Tab::Diff | Tab::Conflicts) {
+                if matches!(
+                    self.active_tab,
+                    Tab::Diff | Tab::Conflicts | Tab::PullRequests
+                ) {
                     self.toggle_diff_layout();
                 }
             }
@@ -765,31 +776,18 @@ impl App {
             Action::RemotePush => self.open_push_picker(),
             Action::GitSync => self.request_git_sync(),
             Action::GitMenu => self.open_git_menu(),
-            Action::PrSync => {
-                if self.active_tab == Tab::PullRequests {
-                    self.request_pr_sync_preview();
-                }
-            }
-            Action::PrCheck => {
-                if self.active_tab == Tab::PullRequests {
-                    self.request_pr_check(true);
-                }
-            }
-            Action::PrCheckout => {
-                if self.active_tab == Tab::PullRequests {
-                    self.request_pr_checkout_preview();
-                }
-            }
-            Action::PrCreate => {
-                if self.active_tab == Tab::PullRequests {
-                    self.open_pr_create_picker();
-                }
-            }
-            Action::PrReady => {
-                if self.active_tab == Tab::PullRequests {
-                    self.request_pr_ready_preview();
-                }
-            }
+            action @ (Action::PrSync
+            | Action::PrCheck
+            | Action::PrCheckout
+            | Action::PrCreate
+            | Action::PrReady
+            | Action::PrCycleDetailView
+            | Action::PrViewDiff
+            | Action::PrViewThreads
+            | Action::PrReview
+            | Action::PrReply
+            | Action::PrResolveThread
+            | Action::PrMerge) => self.dispatch_pr_action(action),
             Action::CommandPalette => self.open_command_palette(),
             Action::AdHocCommand => self.open_adhoc_command_prompt(),
             Action::SwitchTheme => self.open_theme_picker(),

@@ -634,18 +634,17 @@ pub(crate) fn annotate_with_listing_options<S: ObjectStore>(
         range,
         blame_options,
     )?;
-    if as_json {
-        let out = json::success_stream("file annotate", 256, |w| {
-            write_annotate_json(w, &prepared);
-        });
-        return Ok(out);
-    }
-
     let buf = pqvcs_cli_runtime::run_context::OutputBuffer::new();
     let ctx = RunContext::without_directory(listing.presentation()).with_output_buffers(
         buf.clone(),
         pqvcs_cli_runtime::run_context::OutputBuffer::new(),
     );
+    if as_json {
+        json::print_success_stream(&ctx, "file annotate", |w| {
+            write_annotate_json(w, &prepared);
+        })?;
+        return Ok(String::from_utf8_lossy(&buf.take_bytes()).into_owned());
+    }
     let mut writer = ctx.paged_writer();
     stream_annotate_human(
         &prepared,

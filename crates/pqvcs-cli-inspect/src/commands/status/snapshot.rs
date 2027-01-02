@@ -123,6 +123,7 @@ struct PreEscalationStamps {
 }
 
 pub(super) struct StagedStatusScan {
+    idx: Option<OpIndex>,
     overlay: DetachedOverlay,
     scan: scan::RevisionScan,
     stamps: PreEscalationStamps,
@@ -167,7 +168,7 @@ pub(super) fn try_read_only_fast_path(
         };
         let stamps = PreEscalationStamps {
             view_id: idx.current_view().cloned(),
-            ops_len: idx.ops().len(),
+            ops_len: idx.op_count(),
             observed_wc_rev,
             wc_state_stamp: file_stamp(&crate::wc::state::path(repo)),
             wc_journal_stamp: file_stamp(&crate::wc::state::journal_path(repo)),
@@ -175,6 +176,7 @@ pub(super) fn try_read_only_fast_path(
         let overlay = overlay.into_detached();
         return Ok(ReadOnlyFastPathOutcome::Escalated(Box::new(
             StagedStatusScan {
+                idx: Some(idx),
                 overlay,
                 scan,
                 stamps,
@@ -245,11 +247,11 @@ pub(super) fn status_with_output_and_hook(
         return status_read_only(ctx, emit);
     }
     let mut checked_non_colocated = false;
-    let repo = ctx.open_repo_with_mode_selector(|primary_dir, workspace_dir| {
+    let mut repo = ctx.open_repo_with_mode_selector(|primary_dir, workspace_dir| {
         select_status_lock_mode(primary_dir, workspace_dir, &mut checked_non_colocated)
     })?;
-    let (repo, staged) = if repo.lock_mode() == LockMode::Write {
-        (repo, None)
+    let mut staged = if repo.lock_mode() == LockMode::Write {
+        None
     } else {
         let bisect = load_bisect_status(&repo)?;
         if bisect.is_some() {
@@ -260,13 +262,23 @@ pub(super) fn status_with_output_and_hook(
             ReadOnlyFastPathOutcome::Escalated(staged) => Some(staged),
             ReadOnlyFastPathOutcome::Fallback => None,
         };
-        drop(repo);
-        between_locks();
-        (ctx.open_repo(LockMode::Write)?, staged)
+        ctx.upgrade_repo_to_write_lock_with_hook(&mut repo, between_locks)?;
+        staged
     };
 
     let is_json = ctx.is_json();
-    let (mut idx, open_report) = OpIndex::open(&repo)?;
+    let (mut idx, open_report) = match staged.as_mut().and_then(|staged| {
+        let idx = staged.idx.take()?;
+        Some((idx, staged.stamps.view_id.as_ref()))
+    }) {
+        Some((read_idx, expected_view)) => match read_idx.try_upgrade_to_write(&repo)? {
+            Some((upgraded, report)) if upgraded.current_view() == expected_view => {
+                (upgraded, report)
+            }
+            _ => OpIndex::open(&repo)?,
+        },
+        None => OpIndex::open(&repo)?,
+    };
     let mut warnings = Vec::new();
     if open_report.discarded_tail_bytes != 0 {
         let warning = format!(

@@ -652,3 +652,49 @@ fn static_and_active_agent_policy_render_blast_radius_text_and_json() {
     );
     assert!(dirty_text.contains("exceeded:   true"), "{dirty_text}");
 }
+
+#[test]
+fn agent_policy_reuses_cached_layered_preferences_from_run_context() {
+    let f = fixture();
+    let repo_dir = f.repo.dir().to_path_buf();
+    let root = f.repo.root().to_path_buf();
+    let _keep_dir = f._dir;
+    drop(f.idx);
+    drop(f.repo);
+
+    let local_prefs_path = crate::prefs::local_preferences_path(&repo_dir);
+    std::fs::write(&local_prefs_path, "agent.default_max_files = 7\n").unwrap();
+
+    let stdout = OutputBuffer::new();
+    let ctx = RunContext::resolve(slice::from_ref(&root), None)
+        .unwrap()
+        .with_presentation(Presentation::plain())
+        .with_output_buffers(stdout.clone(), OutputBuffer::new());
+
+    // Populate RunContext caches just like CLI startup does.
+    let discovered = ctx.discover_repo_dir().unwrap();
+    assert_eq!(discovered.as_deref(), Some(repo_dir.as_path()));
+    let _ = ctx.layered_preferences(discovered.as_deref()).unwrap();
+
+    // Mutate disk preferences after caching; agent_policy must reuse the
+    // cached LayeredPreferences without re-reading disk.
+    std::fs::write(&local_prefs_path, "agent.default_max_files = 99\n").unwrap();
+
+    agent_policy(
+        &AgentPolicyArgs {
+            profile: None,
+            check_path: Vec::new(),
+        },
+        &ctx,
+    )
+    .unwrap();
+    let output = String::from_utf8(stdout.take_bytes()).unwrap();
+    assert!(
+        output.contains("max_files:  7  (local)"),
+        "expected cached max_files = 7, got:\n{output}"
+    );
+    assert!(
+        !output.contains("max_files:  99"),
+        "agent_policy should not reload disk preferences when RunContext has them cached:\n{output}"
+    );
+}

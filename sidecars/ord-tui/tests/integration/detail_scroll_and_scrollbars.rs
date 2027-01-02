@@ -135,6 +135,7 @@ fn pull_requests_detail_supports_jump_bottom_and_clamped_scrolling() {
             ..PrTopLevelComment::default()
         }],
         threads: vec![PrInlineThread {
+            id: None,
             path: "src/app_nav.rs".to_owned(),
             line: Some(42),
             resolved: false,
