@@ -190,3 +190,137 @@ fn from_add_paths_combines_existing_cone_and_non_cone_rules() {
     assert!(!fallback.matches(b"other/lib.rs"));
     assert!(fallback.may_match_dir(b"other"));
 }
+
+#[test]
+fn load_project_set_and_project_add_use_cached_sparse_checkout_cone_defaults() {
+    use std::fs;
+
+    use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, real_git, EnvGuard, TestDir};
+    use pqvcs_cli_git::git::binary::Git;
+    use pqvcs_cli_git::git::config::GitConfig;
+
+    let dir = TestDir::new("sparse-match-cone-defaults");
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+
+    let init = real_git(&root, &["init", "--quiet", "--template="]);
+    assert!(init.status.success(), "{init:?}");
+    let git = Git::find(&root).unwrap();
+
+    // Write valid cone patterns to `.git/info/sparse-checkout`.
+    // Note: `core.sparseCheckoutCone` is NOT set in `.git/config` at all,
+    // proving `load`/`project_set`/`project_add` read `cfg.sparse_checkout_cone`.
+    let sparse_path = git.sparse_checkout_path();
+    fs::create_dir_all(sparse_path.parent().unwrap()).unwrap();
+    fs::write(
+        &sparse_path,
+        b"/*\n!/*/\n/packages/\n!/packages/*/\n/packages/app/\n",
+    )
+    .unwrap();
+
+    // `load`: `None` defaults to non-cone (`false`), `Some(true)` uses cone, `Some(false)` uses non-cone.
+    let cfg_none = GitConfig {
+        sparse_checkout: true,
+        sparse_checkout_cone: None,
+        ..GitConfig::default()
+    };
+    let loaded_none = SparseCheckoutMatcher::load(&git, &cfg_none).unwrap();
+    assert!(
+        loaded_none.may_match_dir(b"unrelated/dir"),
+        "load with sparse_checkout_cone=None must default to non-cone (no dir pruning)"
+    );
+
+    let cfg_true = GitConfig {
+        sparse_checkout: true,
+        sparse_checkout_cone: Some(true),
+        ..GitConfig::default()
+    };
+    let loaded_true = SparseCheckoutMatcher::load(&git, &cfg_true).unwrap();
+    assert!(loaded_true.matches(b"packages/app/main.rs"));
+    assert!(loaded_true.may_match_dir(b"packages"));
+    assert!(!loaded_true.may_match_dir(b"unrelated/dir"));
+
+    let cfg_false = GitConfig {
+        sparse_checkout: true,
+        sparse_checkout_cone: Some(false),
+        ..GitConfig::default()
+    };
+    let loaded_false = SparseCheckoutMatcher::load(&git, &cfg_false).unwrap();
+    assert!(loaded_false.may_match_dir(b"unrelated/dir"));
+
+    // `project_set`: `None` defaults to cone (`true`), `Some(true)` uses cone, `Some(false)` uses non-cone.
+    let paths = [String::from("packages/app")];
+    let set_none = SparseCheckoutMatcher::project_set(&git, &cfg_none, false, &paths).unwrap();
+    assert!(set_none.matches(b"packages/app/main.rs"));
+    assert!(!set_none.may_match_dir(b"unrelated"));
+
+    let set_true = SparseCheckoutMatcher::project_set(&git, &cfg_true, false, &paths).unwrap();
+    assert!(!set_true.may_match_dir(b"unrelated"));
+
+    let set_no_cone_flag =
+        SparseCheckoutMatcher::project_set(&git, &cfg_true, true, &paths).unwrap();
+    assert!(set_no_cone_flag.may_match_dir(b"unrelated"));
+
+    let set_false = SparseCheckoutMatcher::project_set(&git, &cfg_false, false, &paths).unwrap();
+    assert!(set_false.may_match_dir(b"unrelated"));
+
+    // `project_add`: `None` defaults to cone (`true`), `Some(true)` uses cone, `Some(false)` uses non-cone.
+    let add_paths = [String::from("libs/core")];
+    let add_none = SparseCheckoutMatcher::project_add(&git, &cfg_none, &add_paths).unwrap();
+    assert!(add_none.matches(b"packages/app/main.rs"));
+    assert!(add_none.matches(b"libs/core/lib.rs"));
+    assert!(add_none.may_match_dir(b"libs"));
+    assert!(!add_none.may_match_dir(b"unrelated"));
+
+    let add_true = SparseCheckoutMatcher::project_add(&git, &cfg_true, &add_paths).unwrap();
+    assert!(!add_true.may_match_dir(b"unrelated"));
+
+    let add_false = SparseCheckoutMatcher::project_add(&git, &cfg_false, &add_paths).unwrap();
+    assert!(add_false.may_match_dir(b"unrelated"));
+}
+
+#[test]
+fn may_match_dir_handles_deep_prefixes_parent_ancestors_and_ignore_case() {
+    let patterns = b"\
+/*
+!/*/
+/A/B/C/D/
+!/X/Y/Z/*/
+";
+    for ignore_case in [false, true] {
+        let matcher = SparseCheckoutMatcher::from_bytes(patterns, true, ignore_case);
+
+        // Deep recursive cone ancestors, target, and descendants.
+        assert!(matcher.may_match_dir(b"A"));
+        assert!(matcher.may_match_dir(b"A/B"));
+        assert!(matcher.may_match_dir(b"A/B/C"));
+        assert!(matcher.may_match_dir(b"A/B/C/D"));
+        assert!(matcher.may_match_dir(b"A/B/C/D/E/F"));
+
+        // Sibling prefixes that share string prefix but not path boundary must not match.
+        assert!(!matcher.may_match_dir(b"A/B/C/D2"));
+        assert!(!matcher.may_match_dir(b"A/B/Other"));
+        assert!(!matcher.may_match_dir(b"AB"));
+
+        // Deep parent-only cone (`!/X/Y/Z/*/`) must visit ancestors and `X/Y/Z` itself,
+        // but prune subdirectories inside `X/Y/Z`.
+        assert!(matcher.may_match_dir(b"X"));
+        assert!(matcher.may_match_dir(b"X/Y"));
+        assert!(matcher.may_match_dir(b"X/Y/Z"));
+        assert!(!matcher.may_match_dir(b"X/Y/Z/child"));
+        assert!(matcher.matches(b"X/Y/Z/immediate.txt"));
+        assert!(!matcher.matches(b"X/Y/Z/child/nested.txt"));
+
+        // Case folding behavior.
+        assert_eq!(matcher.may_match_dir(b"a/b/c"), ignore_case);
+        assert_eq!(matcher.may_match_dir(b"a/b/c/d/e"), ignore_case);
+        assert_eq!(matcher.may_match_dir(b"x/y"), ignore_case);
+        assert_eq!(matcher.may_match_dir(b"x/y/z"), ignore_case);
+        assert!(!matcher.may_match_dir(b"x/y/z/child"));
+        assert_eq!(matcher.matches(b"a/b/c/d/file.rs"), ignore_case);
+        assert_eq!(matcher.matches(b"x/y/z/immediate.txt"), ignore_case);
+    }
+}

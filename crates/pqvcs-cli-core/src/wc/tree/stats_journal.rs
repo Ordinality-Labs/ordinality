@@ -3,12 +3,15 @@
 //!
 //! Layout (all multi-byte integers are little-endian to match
 //! `.ord/tree-stats.cache`):
-//! - Fixed 24-byte header bound to the current base `.ord/tree-stats.cache`
+//! - Fixed 40-byte v2 header bound to the current base `.ord/tree-stats.cache`
 //!   generation:
-//!   - 8-byte magic `b"ORDTSJ\x00\x01"`
+//!   - 8-byte magic `b"ORDTSJ\x00\x02"`
 //!   - `base_len: u64` (exact byte length of `.ord/tree-stats.cache`)
 //!   - `base_crc32c: u32` (trailing CRC32C of `.ord/tree-stats.cache`)
-//!   - `header_crc32c: u32` (CRC32C of the preceding 20 bytes)
+//!   - `frame_count: u32` (number of appended frames reflected in the header)
+//!   - `valid_end_offset: u64` (exact byte offset after the final frame)
+//!   - `last_frame_len: u32` (byte length of the final frame for O(1) tail CRC check)
+//!   - `header_crc32c: u32` (CRC32C of the preceding 36 bytes)
 //! - One or more checksummed delta frames:
 //!   - `payload_len: u32`
 //!   - `payload: [u8; payload_len]` (`count: u32` followed by `count` encoded
@@ -26,7 +29,6 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use crate::temp_name::{create_prefixed_temp_file, TREE_STATS_CACHE_JOURNAL_TEMP_PREFIX};
 
@@ -39,14 +41,18 @@ use super::TreeStats;
 /// File name of the delta journal inside `.ord/`.
 pub(crate) const TREE_STATS_CACHE_JOURNAL_FILE: &str = "tree-stats.cache.journal";
 
-/// Magic header and schema version for `.ord/tree-stats.cache.journal`.
-const STATS_JOURNAL_MAGIC: &[u8; 8] = b"ORDTSJ\x00\x01";
+/// Magic header and schema version for `.ord/tree-stats.cache.journal` (v2).
+const STATS_JOURNAL_MAGIC: &[u8; 8] = b"ORDTSJ\x00\x02";
 
-/// Fixed journal header size in bytes (`magic[8] || base_len[8] || base_crc32c[4] || header_crc32c[4]`).
-pub(super) const STATS_JOURNAL_HEADER_LEN: usize = 24;
+/// Fixed v2 journal header size in bytes
+/// (`magic[8] || base_len[8] || base_crc32c[4] || frame_count[4] || valid_end_offset[8] || last_frame_len[4] || header_crc32c[4]`).
+pub(super) const STATS_JOURNAL_HEADER_LEN: usize = 40;
 
 /// Minimum valid `.ord/tree-stats.cache` file size (`magic[8] + count[4] + crc32c[4]`).
 const BASE_SNAPSHOT_MIN_LEN: u64 = 16;
+
+/// Minimum valid journal frame size (`payload_len[4] + frame_crc32c[4]`).
+const MIN_JOURNAL_FRAME_LEN: usize = 8;
 
 /// Maximum number of frames in `.ord/tree-stats.cache.journal` before
 /// compacting into a fresh atomic `.ord/tree-stats.cache`.
@@ -63,16 +69,13 @@ pub(super) struct BaseSnapshotMeta {
     pub(super) crc32c: u32,
 }
 
-/// Outcome of inspecting an existing `.ord/tree-stats.cache.journal` before
-/// deciding whether to append another delta frame or compact.
+/// Decoded v2 `.ord/tree-stats.cache.journal` header metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum JournalInspect {
-    /// Header matches `base` and all existing frames are intact with no
-    /// trailing garbage.
-    Valid { frames: usize },
-    /// Header mismatches `base`, is corrupt/empty, has a truncated/corrupt
-    /// frame, or has already reached the frame limit.
-    NeedsCompaction,
+pub(super) struct JournalHeader {
+    pub(super) base: BaseSnapshotMeta,
+    pub(super) frame_count: u32,
+    pub(super) valid_end_offset: u64,
+    pub(super) last_frame_len: u32,
 }
 
 /// Returns the sibling `.journal` path corresponding to an explicit base
@@ -111,31 +114,45 @@ pub(super) fn probe_base_snapshot(base_path: &Path) -> Option<BaseSnapshotMeta> 
     Some(BaseSnapshotMeta { len, crc32c })
 }
 
-/// Encodes the 24-byte journal header bound to `base`.
-pub(super) fn encode_header(base: BaseSnapshotMeta) -> [u8; STATS_JOURNAL_HEADER_LEN] {
+/// Encodes the 40-byte v2 journal header.
+pub(super) fn encode_header(header: JournalHeader) -> [u8; STATS_JOURNAL_HEADER_LEN] {
     let mut hdr = [0u8; STATS_JOURNAL_HEADER_LEN];
     hdr[..8].copy_from_slice(STATS_JOURNAL_MAGIC);
-    hdr[8..16].copy_from_slice(&base.len.to_le_bytes());
-    hdr[16..20].copy_from_slice(&base.crc32c.to_le_bytes());
-    let crc = pqvcs_kernel::crc32c(&hdr[..20]);
-    hdr[20..24].copy_from_slice(&crc.to_le_bytes());
+    hdr[8..16].copy_from_slice(&header.base.len.to_le_bytes());
+    hdr[16..20].copy_from_slice(&header.base.crc32c.to_le_bytes());
+    hdr[20..24].copy_from_slice(&header.frame_count.to_le_bytes());
+    hdr[24..32].copy_from_slice(&header.valid_end_offset.to_le_bytes());
+    hdr[32..36].copy_from_slice(&header.last_frame_len.to_le_bytes());
+    let crc = pqvcs_kernel::crc32c(&hdr[..36]);
+    hdr[36..40].copy_from_slice(&crc.to_le_bytes());
     hdr
 }
 
-/// Validates and decodes the 24-byte journal header, returning the bound
-/// [`BaseSnapshotMeta`] and the remaining frame bytes.
-fn decode_header(bytes: &[u8]) -> Option<(BaseSnapshotMeta, &[u8])> {
+/// Validates and decodes the 40-byte v2 journal header, returning the decoded
+/// [`JournalHeader`] and the remaining frame bytes.
+fn decode_header(bytes: &[u8]) -> Option<(JournalHeader, &[u8])> {
     let (hdr, rest) = bytes.split_at_checked(STATS_JOURNAL_HEADER_LEN)?;
     if hdr.get(..8)? != STATS_JOURNAL_MAGIC {
         return None;
     }
-    let expected_crc = u32::from_le_bytes(hdr.get(20..24)?.try_into().ok()?);
-    if pqvcs_kernel::crc32c(hdr.get(..20)?) != expected_crc {
+    let expected_crc = u32::from_le_bytes(hdr.get(36..40)?.try_into().ok()?);
+    if pqvcs_kernel::crc32c(hdr.get(..36)?) != expected_crc {
         return None;
     }
     let len = u64::from_le_bytes(hdr.get(8..16)?.try_into().ok()?);
     let crc32c = u32::from_le_bytes(hdr.get(16..20)?.try_into().ok()?);
-    Some((BaseSnapshotMeta { len, crc32c }, rest))
+    let frame_count = u32::from_le_bytes(hdr.get(20..24)?.try_into().ok()?);
+    let valid_end_offset = u64::from_le_bytes(hdr.get(24..32)?.try_into().ok()?);
+    let last_frame_len = u32::from_le_bytes(hdr.get(32..36)?.try_into().ok()?);
+    Some((
+        JournalHeader {
+            base: BaseSnapshotMeta { len, crc32c },
+            frame_count,
+            valid_end_offset,
+            last_frame_len,
+        },
+        rest,
+    ))
 }
 
 /// Encodes one checksummed journal frame (`payload_len || payload || crc32c`)
@@ -176,35 +193,13 @@ fn split_valid_frame(rest: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((payload, next_rest))
 }
 
-/// Inspects an existing journal buffer against `base` to determine whether a
-/// new frame may be appended safely or whether full compaction is required.
-pub(super) fn inspect_journal(bytes: &[u8], base: BaseSnapshotMeta) -> JournalInspect {
-    let Some((hdr_base, mut rest)) = decode_header(bytes) else {
-        return JournalInspect::NeedsCompaction;
-    };
-    if hdr_base != base || rest.is_empty() {
-        return JournalInspect::NeedsCompaction;
-    }
-    let mut frames = 0usize;
-    while !rest.is_empty() {
-        let Some((payload, next_rest)) = split_valid_frame(rest) else {
-            return JournalInspect::NeedsCompaction;
-        };
-        if validate_records_payload(payload).is_none() {
-            return JournalInspect::NeedsCompaction;
-        }
-        frames = frames.saturating_add(1);
-        if frames >= STATS_JOURNAL_MAX_FRAMES {
-            return JournalInspect::NeedsCompaction;
-        }
-        rest = next_rest;
-    }
-    JournalInspect::Valid { frames }
-}
-
 /// Attempts to persist `records` by creating or appending a single checksummed
 /// frame to `dir/tree-stats.cache.journal` without reading or rewriting the
 /// base `dir/tree-stats.cache` snapshot.
+///
+/// On an existing v2 journal, reads only the 40-byte v2 header and verifies
+/// only the final frame's CRC32C in O(1) I/O before appending the new frame
+/// and updating the v2 header in place.
 ///
 /// Returns `true` when the delta frame was persisted, or `false` when the
 /// caller should fall back to full atomic compaction.
@@ -216,9 +211,10 @@ pub(super) fn try_append_journal(dir: &Path, records: &[(ObjectId, TreeStatsReco
     let Some(frame) = encode_frame(records) else {
         return false;
     };
-    let Ok(frame_len) = u64::try_from(frame.len()) else {
+    let Ok(frame_len_u32) = u32::try_from(frame.len()) else {
         return false;
     };
+    let frame_len = u64::from(frame_len_u32);
     let jpath = dir.join(TREE_STATS_CACHE_JOURNAL_FILE);
     match fs::metadata(&jpath) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -228,7 +224,12 @@ pub(super) fn try_append_journal(dir: &Path, records: &[(ObjectId, TreeStatsReco
             {
                 return false;
             }
-            let header = encode_header(base_meta);
+            let header = encode_header(JournalHeader {
+                base: base_meta,
+                frame_count: 1,
+                valid_end_offset: new_len,
+                last_frame_len: frame_len_u32,
+            });
             let Ok((temp_path, mut file)) =
                 create_prefixed_temp_file(dir, TREE_STATS_CACHE_JOURNAL_TEMP_PREFIX)
             else {
@@ -245,60 +246,118 @@ pub(super) fn try_append_journal(dir: &Path, records: &[(ObjectId, TreeStatsReco
             true
         }
         Ok(meta) if meta.is_file() => {
-            let new_len = meta.len().saturating_add(frame_len);
-            if new_len > STATS_JOURNAL_MAX_BYTES
+            let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&jpath) else {
+                return false;
+            };
+            let Ok(file_meta) = file.metadata() else {
+                return false;
+            };
+            if !file_meta.is_file() {
+                return false;
+            }
+            let file_len = file_meta.len();
+            let new_len = file_len.saturating_add(frame_len);
+            if file_len <= STATS_JOURNAL_HEADER_LEN as u64
+                || new_len > STATS_JOURNAL_MAX_BYTES
                 || base_meta.len.saturating_add(new_len) > MAX_STATS_INDEX_BYTES
             {
                 return false;
             }
-            let Ok(BoundedFile::Bytes(jbytes)) = read_bounded(&jpath, STATS_JOURNAL_MAX_BYTES)
+            let mut hdr_bytes = [0u8; STATS_JOURNAL_HEADER_LEN];
+            if file.read_exact(&mut hdr_bytes).is_err() {
+                return false;
+            }
+            let Some((hdr, _)) = decode_header(&hdr_bytes) else {
+                return false;
+            };
+            let Ok(frame_count_usize) = usize::try_from(hdr.frame_count) else {
+                return false;
+            };
+            if hdr.base != base_meta
+                || hdr.frame_count == 0
+                || frame_count_usize.saturating_add(1) > STATS_JOURNAL_MAX_FRAMES
+                || hdr.valid_end_offset != file_len
+            {
+                return false;
+            }
+            let Ok(last_frame_len_usize) = usize::try_from(hdr.last_frame_len) else {
+                return false;
+            };
+            let Some(last_frame_offset) = file_len.checked_sub(u64::from(hdr.last_frame_len))
             else {
                 return false;
             };
-            match inspect_journal(&jbytes, base_meta) {
-                JournalInspect::Valid { frames }
-                    if frames.saturating_add(1) <= STATS_JOURNAL_MAX_FRAMES =>
-                {
-                    let Ok(mut file) = OpenOptions::new().append(true).open(&jpath) else {
-                        return false;
-                    };
-                    file.write_all(&frame).is_ok()
-                }
-                _ => false,
+            if last_frame_offset < STATS_JOURNAL_HEADER_LEN as u64
+                || last_frame_len_usize < MIN_JOURNAL_FRAME_LEN
+            {
+                return false;
             }
+            if file.seek(SeekFrom::Start(last_frame_offset)).is_err() {
+                return false;
+            }
+            let mut tail_buf = vec![0u8; last_frame_len_usize];
+            if file.read_exact(&mut tail_buf).is_err() {
+                return false;
+            }
+            let Some((_, trailing)) = split_valid_frame(&tail_buf) else {
+                return false;
+            };
+            if !trailing.is_empty() {
+                return false;
+            }
+            if file.write_all(&frame).is_err() {
+                return false;
+            }
+            let Some(next_frame_count) = hdr.frame_count.checked_add(1) else {
+                return false;
+            };
+            let updated_header = encode_header(JournalHeader {
+                base: base_meta,
+                frame_count: next_frame_count,
+                valid_end_offset: new_len,
+                last_frame_len: frame_len_u32,
+            });
+            file.seek(SeekFrom::Start(0)).is_ok() && file.write_all(&updated_header).is_ok()
         }
         _ => false,
     }
 }
 
-/// Replays all valid leading frames of `bytes` whose header matches `base`,
+/// Replays all valid leading frames of `bytes` whose v2 header matches `base`,
 /// streaming each `(ObjectId, TreeStats, ConflictState)` to `on_record` in
 /// disk order.
 ///
-/// Stops cleanly at the first truncated or corrupted frame without returning
-/// an error, preserving all earlier valid frames.
+/// Decodes each frame in a single pass into a reusable scratch buffer and emits
+/// records only after the full frame validates with no trailing bytes. Stops
+/// cleanly at the first truncated or corrupted frame without returning an
+/// error, preserving all earlier valid frames (including frames written before
+/// a crash prior to updating the v2 header).
 pub(super) fn replay_journal_into(
     bytes: &[u8],
     base: BaseSnapshotMeta,
     mut on_record: impl FnMut(ObjectId, TreeStats, ConflictState),
 ) {
-    let Some((hdr_base, mut rest)) = decode_header(bytes) else {
+    let Some((hdr, mut rest)) = decode_header(bytes) else {
         return;
     };
-    if hdr_base != base {
+    if hdr.base != base {
         return;
     }
+    let mut scratch: Vec<(ObjectId, TreeStats, ConflictState)> = Vec::new();
     while !rest.is_empty() {
         let Some((payload, next_rest)) = split_valid_frame(rest) else {
             break;
         };
-        // Validate the entire frame payload before emitting any records so a
-        // malformed frame is never partially applied.
-        if validate_records_payload(payload).is_none() {
+        scratch.clear();
+        if decode_records_payload(payload, |id, stats, conflict| {
+            scratch.push((id, stats, conflict));
+        })
+        .is_none()
+        {
             break;
         }
-        if decode_records_payload(payload, &mut on_record).is_none() {
-            break;
+        for (id, stats, conflict) in scratch.drain(..) {
+            on_record(id, stats, conflict);
         }
         rest = next_rest;
     }
@@ -356,23 +415,10 @@ fn parse_record(rest: &[u8]) -> Option<ParsedRecord<'_>> {
     })
 }
 
-/// Validates a `count || records...` payload slice without allocating,
-/// returning `Some(count)` when every record satisfies all format and budget
-/// invariants and no trailing bytes remain.
-pub(super) fn validate_records_payload(payload: &[u8]) -> Option<usize> {
-    let (count_bytes, mut rest) = payload.split_at_checked(4)?;
-    let count = usize::try_from(u32::from_le_bytes(count_bytes.try_into().ok()?)).ok()?;
-    if count > MAX_PERSISTED_TREE_STATS_ENTRIES {
-        return None;
-    }
-    for _ in 0..count {
-        rest = parse_record(rest)?.rest;
-    }
-    rest.is_empty().then_some(count)
-}
-
-/// Decodes a `count || records...` payload slice in disk order, invoking
-/// `on_record` for each decoded entry.
+/// Decodes a `count || records...` payload slice in disk order in a single
+/// validated pass, invoking `on_record` for each decoded entry and returning
+/// `Some(())` only when all `count` records decode cleanly with no trailing
+/// bytes.
 pub(super) fn decode_records_payload(
     payload: &[u8],
     mut on_record: impl FnMut(ObjectId, TreeStats, ConflictState),
@@ -391,8 +437,9 @@ pub(super) fn decode_records_payload(
     rest.is_empty().then_some(())
 }
 
-/// Validates a full `.ord/tree-stats.cache` buffer (CRC32C, magic, and every
-/// record) without allocating, returning `(base_meta, entry_count, payload)`.
+/// Validates a full `.ord/tree-stats.cache` buffer's CRC32C, magic header, and
+/// entry-count bound without pre-scanning records, returning
+/// `(base_meta, entry_count, payload)` for single-pass decoding.
 pub(super) fn parse_base_bytes(bytes: &[u8]) -> Option<(BaseSnapshotMeta, usize, &[u8])> {
     let body_len = bytes.len().checked_sub(4)?;
     let (body, crc_bytes) = bytes.split_at_checked(body_len)?;
@@ -404,7 +451,11 @@ pub(super) fn parse_base_bytes(bytes: &[u8]) -> Option<(BaseSnapshotMeta, usize,
     if magic != STATS_INDEX_MAGIC {
         return None;
     }
-    let count = validate_records_payload(payload)?;
+    let count_bytes = payload.get(..4)?;
+    let count = usize::try_from(u32::from_le_bytes(count_bytes.try_into().ok()?)).ok()?;
+    if count > MAX_PERSISTED_TREE_STATS_ENTRIES {
+        return None;
+    }
     let len = u64::try_from(bytes.len()).ok()?;
     Some((
         BaseSnapshotMeta {

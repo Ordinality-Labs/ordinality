@@ -379,17 +379,31 @@ if (pc) {
   assert(pc.data.accepted === true && pc.data.proof_path === '.ord/proofs/p.ocp' && pc.data.durable_receipt, 'proof create missing canonical fields');
 }
 
-const rp = parseEnv(env.buildRehearsePairs({ overlay_cap_mib: 64, candidates: [{ index: 0 }], pairs: [{ class: 'clean-disjoint' }] }), 'rehearse pairs');
+const rp = parseEnv(env.buildRehearsePairs({ overlay_cap_mib: 64, candidates: [{ index: 0 }, { index: 1 }], pairs: [{ a: 0, b: 1, pair_ids: ['#1', '#2'], class: 'clean_disjoint' }, { a: 0, b: 1, class: 'clean_overlap', shared_paths: ['src/a.rs'] }] }), 'rehearse pairs');
 if (rp) {
   assert(rp.data.schema === 'pqvcs/rehearsal/v1' && rp.data.stage === 'pairs', 'rehearse pairs schema/stage mismatch');
   assert(rp.data.overlay_cap_bytes === 64 * 1024 * 1024, 'rehearse pairs overlay_cap_bytes must be bytes');
   assert(!('overlay_cap_mib' in rp.data), 'rehearse pairs must not emit overlay_cap_mib');
-  assert(rp.data.totals && rp.data.totals.clean_disjoint === 1 && rp.data.totals.pairs === 1, 'rehearse pairs missing totals');
+  assert(rp.data.pairs.length === 2 && rp.data.pairs[0].class === 'clean-disjoint' && rp.data.pairs[1].class === 'clean-overlap', 'rehearse pairs must normalize class to kebab-case');
+  assert(rp.data.pairs.every((p) => !('pair_ids' in p) && Object.keys(p).sort().join(',') === 'a,b,class,conflicts,error,shared_paths'), 'rehearse pairs must emit only the 6 Rust pair fields without pair_ids');
+  assert(rp.data.totals && rp.data.totals.clean_disjoint === 1 && rp.data.totals.clean_overlap === 1 && rp.data.totals.pairs === 2, 'rehearse pairs missing totals');
 }
 
 const rpl = parseEnv(env.buildRehearsePlan({ overlay_cap_bytes: 67108864, candidates: [], pairs: [] }), 'rehearse plan');
 if (rpl) {
   assert(rpl.data.schema === 'pqvcs/rehearsal/v1' && rpl.data.stage === 'plan', 'rehearse plan schema/stage mismatch');
+  assert(!('waves' in rpl.data), 'rehearse plan must omit waves when absent');
+}
+const rplWaves = parseEnv(env.buildRehearsePlan({
+  overlay_cap_bytes: 67108864, candidates: [{ index: 0 }, { index: 1 }], pairs: [],
+  waves: { rule: 'deterministic-greedy', note: 'The greedy wave rule is deterministic, not globally optimal.', real_conflict_waves: 1, file_overlap_waves: 1, waves: [{ wave: 1, members: [{ index: 0, explanation: 'wave 1: no real conflicts' }], verified: true, tree: 'sha384:abc' }], splits: [], excluded: [{ index: 1, state: 'unavailable', reason: 'missing head' }] }
+}), 'rehearse plan');
+if (rplWaves) {
+  const wp = rplWaves.data.waves;
+  assert(wp && typeof wp === 'object' && !Array.isArray(wp) && wp.rule === 'deterministic-greedy' && typeof wp.note === 'string', 'rehearse plan waves must be a Rust WavePlan object');
+  assert(wp.real_conflict_waves === 1 && wp.file_overlap_waves === 1 && Array.isArray(wp.waves) && Array.isArray(wp.splits) && Array.isArray(wp.excluded), 'rehearse plan WavePlan missing required fields');
+  assert(wp.waves[0].wave === 1 && wp.waves[0].members[0].index === 0 && typeof wp.waves[0].members[0].explanation === 'string' && wp.waves[0].verified === true && wp.waves[0].tree === 'sha384:abc', 'rehearse plan WaveRow schema mismatch');
+  assert(wp.excluded[0].index === 1 && wp.excluded[0].state === 'unavailable' && wp.excluded[0].reason === 'missing head', 'rehearse plan excluded schema mismatch');
 }
 
 const doc = parseEnv(env.buildDoctor({ healthy: true, checks: [] }), 'doctor');
@@ -676,31 +690,18 @@ def audit_json_envelopes(
     try:
         expected_unsupported = parse_rust_unsupported_json_commands(resolved_metadata_rs)
     except (OSError, ValueError) as exc:
-        errors.append({
-            "file": str(resolved_metadata_rs),
-            "line": 1,
-            "rule": "rust_metadata_parse",
-            "error": f"failed to parse Rust supports_json metadata: {exc}",
-        })
+        errors.append({"file": str(resolved_metadata_rs), "line": 1, "rule": "rust_metadata_parse", "error": f"failed to parse Rust supports_json metadata: {exc}"})
 
     envelope_js = prototype_dir / "cli-envelope.js"
     if not envelope_js.exists():
-        errors.append({
-            "file": "cli-envelope.js",
-            "line": 1,
-            "error": "missing shared CLI envelope builder module docs/prototypes/cli-envelope.js",
-        })
+        errors.append({"file": "cli-envelope.js", "line": 1, "error": "missing shared CLI envelope builder module docs/prototypes/cli-envelope.js"})
 
     for html_name in ("index.html", "HowItWorks.html"):
         html_path = prototype_dir / html_name
         if html_path.exists():
             html_text = html_path.read_text(encoding="utf-8")
             if "cli-envelope.js" not in html_text:
-                errors.append({
-                    "file": html_name,
-                    "line": 1,
-                    "error": f"{html_name} must load cli-envelope.js before workbench scripts",
-                })
+                errors.append({"file": html_name, "line": 1, "error": f"{html_name} must load cli-envelope.js before workbench scripts"})
 
     for path in sorted(prototype_dir.iterdir()):
         if not path.is_file() or path.suffix not in {".js", ".html"}:
@@ -713,20 +714,10 @@ def audit_json_envelopes(
                 continue
             for match in pattern.finditer(text):
                 line_no = text.count("\n", 0, match.start()) + 1
-                errors.append({
-                    "file": rel,
-                    "line": line_no,
-                    "rule": rule_name,
-                    "error": f"JSON envelope/schema drift ({rule_name}): {match.group(0)[:80]}",
-                })
+                errors.append({"file": rel, "line": line_no, "rule": rule_name, "error": f"JSON envelope/schema drift ({rule_name}): {match.group(0)[:80]}"})
         if rel != "cli-envelope.js":
             for line_no, snippet in _find_unwrapped_var_json_stringify(text):
-                errors.append({
-                    "file": rel,
-                    "line": line_no,
-                    "rule": "unwrapped_cli_json_var_missing_schema",
-                    "error": f"JSON envelope/schema drift (unwrapped_cli_json_var_missing_schema): {snippet[:80]}",
-                })
+                errors.append({"file": rel, "line": line_no, "rule": "unwrapped_cli_json_var_missing_schema", "error": f"JSON envelope/schema drift (unwrapped_cli_json_var_missing_schema): {snippet[:80]}"})
         if path.suffix == ".html":
             errors.extend(_validate_html_proof_verify_blocks(rel, text))
 
@@ -736,12 +727,7 @@ def audit_json_envelopes(
         hosted_enums = parse_rust_hosted_enums()
         hosted_schemas = parse_rust_hosted_inner_schemas()
     except (OSError, ValueError) as exc:
-        errors.append({
-            "file": "crates/pqvcs-wire/src/hosted_enrollment.rs",
-            "line": 1,
-            "rule": "rust_hosted_parse",
-            "error": f"failed to parse Rust hosted metadata: {exc}",
-        })
+        errors.append({"file": "crates/pqvcs-wire/src/hosted_enrollment.rs", "line": 1, "rule": "rust_hosted_parse", "error": f"failed to parse Rust hosted metadata: {exc}"})
 
     node_checked = False
     if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
@@ -749,28 +735,16 @@ def audit_json_envelopes(
         node_script = _NODE_CONTRACT_SCRIPT.replace("__PR_CONTRACT_CHECKS__", NODE_PR_CONTRACT_SCRIPT)
         proc = subprocess.run(
             ["node", "-e", node_script, str(envelope_js), json.dumps(expected_unsupported)],
-            capture_output=True,
-            text=True,
-            check=False,
+            capture_output=True, text=True, check=False,
         )
         if proc.returncode != 0:
             detail = (proc.stdout or proc.stderr or "node verification failed").strip()
             try:
                 parsed = json.loads(proc.stdout)
                 for err_msg in parsed.get("errors", []):
-                    errors.append({
-                        "file": "cli-envelope.js",
-                        "line": 1,
-                        "rule": "runtime_contract",
-                        "error": str(err_msg),
-                    })
+                    errors.append({"file": "cli-envelope.js", "line": 1, "rule": "runtime_contract", "error": str(err_msg)})
             except Exception:
-                errors.append({
-                    "file": "cli-envelope.js",
-                    "line": 1,
-                    "rule": "runtime_contract",
-                    "error": detail[:300],
-                })
+                errors.append({"file": "cli-envelope.js", "line": 1, "rule": "runtime_contract", "error": detail[:300]})
         if hosted_enums is not None and hosted_schemas is not None:
             errors.extend(run_hosted_node_contract_check(envelope_js, hosted_enums, hosted_schemas))
 
