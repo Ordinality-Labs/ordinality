@@ -1,11 +1,12 @@
 //! Direct borrowed archive package encoding without intermediate payload clones.
 
-use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, RecordError};
+use aws_lc_rs::digest;
+use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, RecordError, RecordErrorKind};
 use pqvcs_wire::hosted_enrollment::EvidenceClass;
 
 use super::package_codec::PreparedProofSetMetadata;
 use super::types::{ArchiveObjectKind, HostedArchiveError, ProofSetInput};
-use super::ARCHIVE_PACKAGE_TAG;
+use super::{ARCHIVE_PACKAGE_TAG, EXPORT_PACKAGE_TAG};
 
 pub(super) fn encode_borrowed_object(
     out: &mut Vec<u8>,
@@ -130,4 +131,52 @@ pub(super) fn encode_archive_package_direct(
         )?;
     }
     Ok(out)
+}
+
+/// Splices pre-validated archive `(prefix_slice, objects_slice)` pairs into a
+/// single pre-sized export package buffer while streaming the SHA-384 export
+/// digest in the same pass.
+pub(super) fn encode_export_package_from_slices(
+    revision: u64,
+    slices: &[(&[u8], &[u8])],
+) -> Result<(Vec<u8>, [u8; 48]), HostedArchiveError> {
+    let count =
+        u32::try_from(slices.len()).map_err(|_| RecordError::new(RecordErrorKind::Malformed, 0))?;
+    let mut exact_len = EXPORT_PACKAGE_TAG
+        .len()
+        .checked_add(8)
+        .and_then(|len| len.checked_add(4))
+        .ok_or(HostedArchiveError::ResourceLimit("export aggregate bytes"))?;
+    for &(prefix_slice, objects_slice) in slices {
+        exact_len = exact_len
+            .checked_add(prefix_slice.len())
+            .and_then(|len| len.checked_add(objects_slice.len()))
+            .ok_or(HostedArchiveError::ResourceLimit("export aggregate bytes"))?;
+    }
+
+    let mut out = Vec::with_capacity(exact_len);
+    let mut ctx = digest::Context::new(&digest::SHA384);
+
+    out.extend_from_slice(EXPORT_PACKAGE_TAG);
+    ctx.update(EXPORT_PACKAGE_TAG);
+
+    let revision_bytes = revision.to_be_bytes();
+    out.extend_from_slice(&revision_bytes);
+    ctx.update(&revision_bytes);
+
+    let count_bytes = count.to_be_bytes();
+    out.extend_from_slice(&count_bytes);
+    ctx.update(&count_bytes);
+
+    for &(prefix_slice, objects_slice) in slices {
+        out.extend_from_slice(prefix_slice);
+        ctx.update(prefix_slice);
+        out.extend_from_slice(objects_slice);
+        ctx.update(objects_slice);
+    }
+
+    let finished = ctx.finish();
+    let mut export_digest = [0u8; 48];
+    export_digest.copy_from_slice(finished.as_ref());
+    Ok((out, export_digest))
 }
