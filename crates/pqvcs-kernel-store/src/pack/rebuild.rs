@@ -25,7 +25,6 @@ use pqvcs_kernel::log::combine_prefix_crc;
 use pqvcs_kernel::regular_file;
 use pqvcs_kernel::store::MAX_OBJECT_LEN;
 
-#[path = "rebuild_hash.rs"]
 mod hash_batch;
 use hash_batch::{rebuild_worker_count, record_hashed_entry, HashBatch, PendingHashEntry};
 
@@ -713,5 +712,4 @@ fn reconstruct_base_at(
 }
 
 #[cfg(test)]
-#[path = "rebuild_tests.rs"]
 mod tests;
