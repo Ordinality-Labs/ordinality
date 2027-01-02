@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from scripts import stitch_loop_sync as SYNC
 from scripts.automation.stitch_loop_sync_test_support import _init_mini_git_repo, _sample_spannercg
@@ -305,6 +306,144 @@ class StitchLoopSyncAncestorParityTest(unittest.TestCase):
             self.assertEqual(tel["status"], "ok")
             self.assertEqual(tel["commit_sha"], head_sha)
             self.assertEqual(tel["indexed_commit_sha"], base_sha)
+
+    def test_ancestor_parity_shallow_clone_fast_fails_without_fetch_when_head_modifies_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            origin_work = _init_mini_git_repo(tmp_path / "origin-work")
+            base_sha = SYNC.resolve_commit_sha(origin_work)
+
+            # Add 4 non-code commits so base_sha falls outside depth=2.
+            for idx in range(4):
+                (origin_work / "README.md").write_text(f"# Docs revision {idx}\n", encoding="utf-8")
+                subprocess.run(
+                    ["git", "add", "README.md"],
+                    cwd=str(origin_work),
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                subprocess.run(
+                    ["git", "commit", "-m", f"docs: rev {idx}"],
+                    cwd=str(origin_work),
+                    env=_GIT_ENV,
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+
+            # Final HEAD commit modifies an indexed code path alongside a non-ignored file.
+            code_file = origin_work / "crates" / "pqvcs-kernel" / "lib.rs"
+            code_file.parent.mkdir(parents=True, exist_ok=True)
+            code_file.write_text("pub fn changed() {}\n", encoding="utf-8")
+            (origin_work / "README.md").write_text("# Mixed final commit\n", encoding="utf-8")
+            subprocess.run(
+                ["git", "add", "."],
+                cwd=str(origin_work),
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            subprocess.run(
+                ["git", "commit", "-m", "feat: mixed head commit"],
+                cwd=str(origin_work),
+                env=_GIT_ENV,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            head_sha = SYNC.resolve_commit_sha(origin_work)
+
+            bare_origin = tmp_path / "origin.git"
+            subprocess.run(
+                ["git", "clone", "--bare", str(origin_work), str(bare_origin)],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
+            shallow_repo = tmp_path / "shallow"
+            subprocess.run(
+                ["git", "clone", "--depth", "2", f"file://{bare_origin}", str(shallow_repo)],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
+            real_run = subprocess.run
+            git_commands: list[list[str]] = []
+
+            def spy_run(cmd, *args, **kwargs):
+                if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "git":
+                    git_commands.append(list(cmd))
+                return real_run(cmd, *args, **kwargs)
+
+            support_mod = SYNC._import_support()
+            with mock.patch("subprocess.run", side_effect=spy_run):
+                err = support_mod.check_spannercg_ancestor_parity(shallow_repo, base_sha, head_sha)
+
+            self.assertIsNotNone(err)
+            assert err is not None
+            self.assertIn("indexed code paths changed", err)
+            self.assertIn("crates/pqvcs-kernel/lib.rs", err)
+            fetch_cmds = [cmd for cmd in git_commands if len(cmd) > 1 and cmd[1] == "fetch"]
+            self.assertEqual(fetch_cmds, [], f"expected zero git fetch calls, got {fetch_cmds}")
+
+    def test_run_sync_records_snapshot_validate_s_on_validation_error(self) -> None:
+        base_env = {"PATH": os.environ.get("PATH", "")}
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = _init_mini_git_repo(tmp_path / "repo")
+            head_sha = SYNC.resolve_commit_sha(repo)
+
+            cg_file = tmp_path / "spannercg.json"
+            cg_file.write_text(
+                json.dumps(
+                    {**_sample_spannercg(), "commit_sha": "f" * 40, "indexed_commit_sha": "f" * 40}
+                ),
+                encoding="utf-8",
+            )
+            telemetry_out = tmp_path / "telemetry.json"
+            summary_out = tmp_path / "summary.md"
+
+            # Advance monotonic clock during validate_spannercg_block to verify non-zero elapsed duration.
+            from scripts.automation import stitch_snapshot
+
+            real_validate = stitch_snapshot.validate_spannercg_block
+            clock = [100.0]
+
+            def fake_monotonic() -> float:
+                return clock[0]
+
+            def timed_validate(*args, **kwargs):
+                clock[0] += 0.345
+                return real_validate(*args, **kwargs)
+
+            stderr_buf = io.StringIO()
+            with (
+                mock.patch.object(SYNC.time, "monotonic", side_effect=fake_monotonic),
+                mock.patch.object(stitch_snapshot, "validate_spannercg_block", side_effect=timed_validate),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(stderr_buf),
+            ):
+                rc, tel = SYNC.run_sync(
+                    repo_root=repo,
+                    dry_run=True,
+                    compact=True,
+                    env=base_env,
+                    spannercg_json=cg_file,
+                    commit_sha=head_sha,
+                    telemetry_out=telemetry_out,
+                    step_summary=summary_out,
+                )
+
+            self.assertEqual(rc, 1)
+            self.assertEqual(tel["status"], "error")
+            self.assertAlmostEqual(tel["snapshot_validate_s"], 0.345, places=4)
+            emitted = json.loads(telemetry_out.read_text(encoding="utf-8").strip())
+            self.assertAlmostEqual(emitted["snapshot_validate_s"], 0.345, places=4)
+            summary_md = summary_out.read_text(encoding="utf-8")
+            self.assertIn("validate=`0.345s`", summary_md)
 
     def test_fast_parse_args_supports_allow_ancestor_commit(self) -> None:
         parsed = SYNC._fast_parse_args(["--dry-run", "--allow-ancestor-commit"])

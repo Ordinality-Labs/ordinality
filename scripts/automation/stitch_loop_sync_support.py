@@ -728,8 +728,32 @@ def check_spannercg_ancestor_parity(
         proc = _run_git("rev-parse", "--is-shallow-repository")
         return proc is not None and proc.returncode == 0 and proc.stdout.strip() == "true"
 
+    patterns = tuple(indexed_paths) if indexed_paths is not None else load_indexed_code_paths(root)
+    compiled = tuple(_github_path_pattern_to_regex(pat) for pat in patterns)
+
+    def _find_changed_code(diff_range: str) -> list[str] | None:
+        proc = _run_git("diff", "--name-only", "--no-renames", "-z", diff_range)
+        if proc is None or proc.returncode != 0:
+            return None
+        return [
+            cleaned
+            for raw_path in proc.stdout.split("\0")
+            if raw_path and (cleaned := raw_path.replace("\\", "/").lstrip("./"))
+            and any(rx.match(cleaned) for rx in compiled)
+        ]
+
+    def _format_changed_code_error(changed_code: Sequence[str]) -> str:
+        sample = ", ".join(changed_code[:5])
+        extra = f" (+{len(changed_code) - 5} more)" if len(changed_code) > 5 else ""
+        return f"indexed code paths changed since {indexed_sha[:8]}: {sample}{extra}"
+
     if not _is_ancestor():
         if _is_shallow():
+            parent_proc = _run_git("rev-parse", "--verify", "--quiet", f"{target_sha}^1")
+            if parent_proc is not None and parent_proc.returncode == 0:
+                head_changed_code = _find_changed_code(f"{target_sha}^1..{target_sha}")
+                if head_changed_code:
+                    return _format_changed_code_error(head_changed_code)
             _run_git("fetch", "--no-tags", "--filter=blob:none", "--deepen=50", "origin", target_sha)
             if not _is_ancestor() and _is_shallow():
                 unshallow = _run_git("fetch", "--no-tags", "--filter=blob:none", "--unshallow", "origin")
@@ -741,20 +765,10 @@ def check_spannercg_ancestor_parity(
                 return "indexed commit is not present in local git history"
             return "indexed commit is not an ancestor of target commit"
 
-    diff_proc = _run_git("diff", "--name-only", "--no-renames", "-z", f"{indexed_sha}..{target_sha}")
-    if diff_proc is None or diff_proc.returncode != 0:
+    changed_code = _find_changed_code(f"{indexed_sha}..{target_sha}")
+    if changed_code is None:
         return "failed to diff indexed commit against target commit"
 
-    patterns = tuple(indexed_paths) if indexed_paths is not None else load_indexed_code_paths(root)
-    compiled = tuple(_github_path_pattern_to_regex(pat) for pat in patterns)
-    changed_code = [
-        cleaned
-        for raw_path in diff_proc.stdout.split("\0")
-        if raw_path and (cleaned := raw_path.replace("\\", "/").lstrip("./"))
-        and any(rx.match(cleaned) for rx in compiled)
-    ]
     if changed_code:
-        sample = ", ".join(changed_code[:5])
-        extra = f" (+{len(changed_code) - 5} more)" if len(changed_code) > 5 else ""
-        return f"indexed code paths changed since {indexed_sha[:8]}: {sample}{extra}"
+        return _format_changed_code_error(changed_code)
     return None

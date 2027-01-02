@@ -529,24 +529,26 @@ def run_sync(
         support_mod.apply_spannercg_telemetry(telemetry, spannercg_data)
 
         t_validate_start = time.monotonic()
-        cg_errors = stitch_snapshot.validate_spannercg_block(
-            spannercg_data,
-            expected_commit_sha=resolved_sha,
-            allow_ancestor_fn=allow_ancestor_fn,
-        )
-        if cg_errors:
-            if effective_wait_for_index_seconds > 0 and support_mod.is_pollable_spannercg_errors(
-                cg_errors, spannercg_data
-            ):
-                raise SyncError(
-                    f"SpannerCG index did not become ready within {effective_wait_for_index_seconds:.1f}s "
-                    f"({telemetry['spannercg_poll_attempts']} attempts): " + "; ".join(cg_errors)
-                )
-            raise SyncError(
-                "SpannerCG status validation failed: " + "; ".join(cg_errors)
+        try:
+            cg_errors = stitch_snapshot.validate_spannercg_block(
+                spannercg_data,
+                expected_commit_sha=resolved_sha,
+                allow_ancestor_fn=allow_ancestor_fn,
             )
-        payload["spannercg"] = spannercg_data
-        telemetry["snapshot_validate_s"] = round(time.monotonic() - t_validate_start, 4)
+            if cg_errors:
+                if effective_wait_for_index_seconds > 0 and support_mod.is_pollable_spannercg_errors(
+                    cg_errors, spannercg_data
+                ):
+                    raise SyncError(
+                        f"SpannerCG index did not become ready within {effective_wait_for_index_seconds:.1f}s "
+                        f"({telemetry['spannercg_poll_attempts']} attempts): " + "; ".join(cg_errors)
+                    )
+                raise SyncError(
+                    "SpannerCG status validation failed: " + "; ".join(cg_errors)
+                )
+            payload["spannercg"] = spannercg_data
+        finally:
+            telemetry["snapshot_validate_s"] = round(time.monotonic() - t_validate_start, 4)
 
         snapshot_bytes = support_mod.serialize_and_write_snapshot(
             payload, compact=compact, snapshot_out=snapshot_out

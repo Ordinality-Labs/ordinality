@@ -153,6 +153,7 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
         wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertEqual(wf_text.count("google-github-actions/auth@"), 1)
         self.assertIn("actions/cache@", wf_text)
+        self.assertIn("save-always: true", wf_text)
         self.assertIn("hashFiles('.github/npm-tools/package-lock.json')", wf_text)
         self.assertIn("npm --prefix .github/npm-tools ci --ignore-scripts", wf_text)
         self.assertIn('status_source="cli"', wf_text)
@@ -210,17 +211,17 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
         )
 
     @staticmethod
-    def _extract_gate_bash_script() -> str:
+    def _extract_step_bash_script(step_name: str) -> str:
         wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
         lines = wf_text.splitlines()
-        in_gate = False
+        in_step = False
         in_run = False
         script_lines: list[str] = []
         run_indent = 0
         for line in lines:
-            if not in_gate:
-                if line.strip() == "- name: Check live sync credentials":
-                    in_gate = True
+            if not in_step:
+                if line.strip() == f"- name: {step_name}":
+                    in_step = True
                 continue
             if not in_run:
                 if line.strip() == "run: |":
@@ -234,8 +235,12 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
             if indent <= run_indent:
                 break
             script_lines.append(line[run_indent + 2 :])
-        assert script_lines, "failed to extract Check live sync credentials bash script"
+        assert script_lines, f"failed to extract {step_name} bash script"
         return "\n".join(script_lines) + "\n"
+
+    @classmethod
+    def _extract_gate_bash_script(cls) -> str:
+        return cls._extract_step_bash_script("Check live sync credentials")
 
     def test_workflow_gate_splits_spannercg_and_stitch_capabilities_and_fails_closed(self) -> None:
         if os.name == "nt":
@@ -554,6 +559,109 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
                     self.assertIn("::error::", proc.stdout)
                 if expected_annotation is not None:
                     self.assertIn(expected_annotation, proc.stdout)
+
+    def test_workflow_push_diff_gate_ordering_cache_save_always_and_behavior(self) -> None:
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+
+        preflight_pos = wf_text.find("- name: Run offline snapshot and doc-drift checks")
+        push_gate_pos = wf_text.find("- name: Gate push sync on indexed code path diffs")
+        cred_gate_pos = wf_text.find("- name: Check live sync credentials")
+        node_pos = wf_text.find("- name: Set up Node.js for SpannerCG CLI")
+        cache_pos = wf_text.find("- name: Cache SpannerCG CLI")
+        auth_pos = wf_text.find("- name: Authenticate to Google Cloud for SpannerCG CLI")
+        sync_pos = wf_text.find("- name: Run Stitch Loop sync")
+        self.assertGreater(push_gate_pos, preflight_pos)
+        self.assertLess(push_gate_pos, cred_gate_pos)
+        self.assertLess(cred_gate_pos, node_pos)
+        self.assertLess(node_pos, cache_pos)
+        self.assertLess(cache_pos, auth_pos)
+        self.assertLess(auth_pos, sync_pos)
+
+        self.assertIn("id: push_diff_gate", wf_text)
+        self.assertIn("if: github.event_name == 'push'", wf_text)
+        self.assertGreaterEqual(
+            wf_text.count("steps.push_diff_gate.outputs.skip_for_scip != 'true'"),
+            7,
+            "all downstream steps after push_diff_gate must honor skip_for_scip",
+        )
+        # Ensure save-always: true is attached specifically to Cache SpannerCG CLI.
+        cache_block = wf_text[cache_pos:wf_text.find("- name: Install SpannerCG CLI")]
+        self.assertIn("save-always: true", cache_block)
+
+        if os.name == "nt":
+            self.skipTest("bash push-diff gate execution test is POSIX-only")
+
+        gate_script = self._extract_step_bash_script("Gate push sync on indexed code path diffs")
+        git_env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "Test Bot",
+            "GIT_AUTHOR_EMAIL": "test-bot@users.noreply.github.com",
+            "GIT_COMMITTER_NAME": "Test Bot",
+            "GIT_COMMITTER_EMAIL": "test-bot@users.noreply.github.com",
+        }
+
+        def _commit_files(repo_dir: Path, files: dict[str, str], msg: str) -> str:
+            for rel, content in files.items():
+                path = repo_dir / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            subprocess.run(["git", "commit", "-m", msg], cwd=str(repo_dir), env=git_env, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(repo_dir), text=True).strip()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = tmp_path / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            base_sha = _commit_files(repo, {"README.md": "# Initial\n"}, "chore: init")
+            docs_sha = _commit_files(repo, {"README.md": "# Docs only\n", ".github/workflows/other.yml": "name: other\n"}, "docs: update readme")
+            mixed_sha = _commit_files(
+                repo,
+                {"scripts/automation/sample.py": "x = 1\n", ".github/workflows/other.yml": "name: mixed\n"},
+                "feat: mixed commit",
+            )
+
+            cases = (
+                ("non_code_push_proceeds", "push", base_sha, docs_sha, "skip_for_scip=false", False),
+                ("mixed_push_skips_for_scip", "push", docs_sha, mixed_sha, "skip_for_scip=true", True),
+                ("shallow_or_forced_fallback_uses_head_parent", "push", "a" * 40, mixed_sha, "skip_for_scip=true", True),
+                ("workflow_run_never_skips", "workflow_run", docs_sha, mixed_sha, "skip_for_scip=false", False),
+                ("schedule_never_skips", "schedule", docs_sha, mixed_sha, "skip_for_scip=false", False),
+                ("workflow_dispatch_never_skips", "workflow_dispatch", docs_sha, mixed_sha, "skip_for_scip=false", False),
+            )
+            for label, event_name, before_sha, head_sha, expected_out, expect_summary in cases:
+                with self.subTest(case=label):
+                    subprocess.run(["git", "checkout", "--quiet", head_sha], cwd=str(repo), check=True)
+                    gh_out = tmp_path / f"out-{label}.txt"
+                    gh_sum = tmp_path / f"sum-{label}.md"
+                    gh_out.write_text("", encoding="utf-8")
+                    gh_sum.write_text("", encoding="utf-8")
+                    proc = subprocess.run(
+                        ["bash", "-c", gate_script],
+                        cwd=str(repo),
+                        env={
+                            "PATH": os.environ.get("PATH", ""),
+                            "PYTHONPATH": str(ROOT),
+                            "GITHUB_OUTPUT": str(gh_out),
+                            "GITHUB_STEP_SUMMARY": str(gh_sum),
+                            "EVENT_NAME": event_name,
+                            "BEFORE_SHA": before_sha,
+                            "HEAD_SHA": head_sha,
+                        },
+                        check=False,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn(expected_out, gh_out.read_text(encoding="utf-8"))
+                    summary_text = gh_sum.read_text(encoding="utf-8")
+                    if expect_summary:
+                        self.assertIn("SKIPPED", summary_text)
+                        self.assertIn("scripts/automation/sample.py", summary_text)
+                    else:
+                        self.assertEqual(summary_text, "")
 
 
 if __name__ == "__main__":
