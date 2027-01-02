@@ -910,10 +910,8 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     body,
                 )
 
-                self.assertIn("if: steps.sidecar_target_cache.outputs.cache-matched-key != ''", body)
-                self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'", body)
-                self.assertIn("--restore-mtimes --target sidecars/sentry-telemetry/target --repo .", body)
-                self.assertIn("--prepare --target sidecars/sentry-telemetry/target --marker", body)
+                for tok in ("if: steps.sidecar_target_cache.outputs.cache-matched-key != ''", "if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')", "--restore-mtimes --target sidecars/sentry-telemetry/target --repo .", "--prepare --skip-atime-rewind --target sidecars/sentry-telemetry/target --marker", "--active-units", "--strip-test-artifacts"):
+                    self.assertIn(tok, body)
                 if job_name == "windows_sentry_sidecar":
                     self.assertEqual(steps[0].name, "Disable Defender real-time scanning")
                     self.assertIn("--max-age-days 1", body)

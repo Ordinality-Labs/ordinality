@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from scripts import prune_target_cache as _prune_target_cache
@@ -318,3 +321,132 @@ class PruneTargetCacheInputsMixin:
             "Compile-time include_str!/include_bytes! inputs missing from CARGO_INPUT_PATHSPECS:\n"
             + "\n".join(sorted(uncovered)),
         )
+
+    def test_strip_test_artifacts_removes_test_exes_and_debug_info_while_preserving_reusable_units(self) -> None:
+        mod = _prune_target_cache
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "target"
+            debug = target / "debug"
+            deps = debug / "deps"
+            fp_dir = debug / ".fingerprint"
+            build_dir = debug / "build"
+            deps.mkdir(parents=True)
+            fp_dir.mkdir(parents=True)
+            build_dir.mkdir(parents=True)
+            marker = root / "marker.json"
+            mod.prepare(target, marker, skip_atime_rewind=True)
+
+            active_hash = "0123456789abcdef"
+            test_hash = "fedcba9876543210"
+            proc_hash = "1122334455667788"
+            build_hash = "8877665544332211"
+
+            # Reusable artifacts that MUST be preserved
+            rlib = deps / f"libserde-{active_hash}.rlib"
+            rmeta = deps / f"libserde-{active_hash}.rmeta"
+            dep_info = deps / f"libserde-{active_hash}.d"
+            proc_so = deps / f"libserde_derive-{proc_hash}.so"
+            proc_dylib = deps / f"libserde_derive-{proc_hash}.dylib"
+            proc_dll = deps / f"serde_derive-{proc_hash}.dll"
+            proc_dll_lib = deps / f"serde_derive-{proc_hash}.dll.lib"
+            proc_dll_exp = deps / f"serde_derive-{proc_hash}.dll.exp"
+            static_a = deps / f"libaws_lc_sys-{active_hash}.a"
+            static_lib = deps / f"aws_lc_sys-{active_hash}.lib"
+            fp_entry = fp_dir / f"serde-{active_hash}" / "lib-serde"
+            fp_entry.parent.mkdir(parents=True)
+            build_out = build_dir / "aws-lc-sys" / build_hash / "out" / "libcrypto.a"
+            build_out.parent.mkdir(parents=True)
+
+            reusable = [
+                rlib, rmeta, dep_info, proc_so, proc_dylib, proc_dll,
+                proc_dll_lib, proc_dll_exp, static_a, static_lib, fp_entry, build_out,
+            ]
+            for path in reusable:
+                path.write_bytes(b"reusable-artifact")
+
+            # Non-reusable test executables & debug artifacts that MUST be stripped
+            win_test_exe = deps / f"cli_core_integration-{test_hash}.exe"
+            win_test_pdb = deps / f"cli_core_integration-{test_hash}.pdb"
+            unix_test_bin = deps / f"cli_core_integration-{test_hash}"
+            linux_dwp = deps / f"cli_core_integration-{test_hash}.dwp"
+            macos_dsym = deps / f"cli_core_integration-{test_hash}.dSYM" / "Contents" / "Info.plist"
+            macos_dsym.parent.mkdir(parents=True)
+            top_pdb = debug / "ord.pdb"
+            top_dsym = debug / "ord.dSYM" / "Contents" / "Info.plist"
+            top_dsym.parent.mkdir(parents=True)
+            unhashed_pdb = deps / "extra_symbols.pdb"
+
+            strippable = [
+                win_test_exe, win_test_pdb, unix_test_bin, linux_dwp,
+                macos_dsym, top_pdb, top_dsym, unhashed_pdb,
+            ]
+            for path in strippable:
+                path.write_bytes(b"x" * 4096)
+
+            active_units = root / "active-units.jsonl"
+            active_units.write_text(
+                "\n".join([active_hash, test_hash, proc_hash, build_hash]) + "\n",
+                encoding="utf-8",
+            )
+
+            # Default mode (strip_test_artifacts=False) retains active test executables and .pdb
+            rc_default = mod.prune(
+                target, marker, max_age_days=7.0, repo=root,
+                active_units_paths=[active_units], strip_test_artifacts=False,
+            )
+            self.assertEqual(rc_default, 0)
+            self.assertTrue(win_test_exe.exists())
+            self.assertTrue(win_test_pdb.exists())
+            self.assertTrue(unix_test_bin.exists())
+            self.assertTrue(macos_dsym.exists())
+
+            # Dry-run with --strip-test-artifacts reports mode=cargo-units without deleting
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc_dry = mod.main([
+                    "--target", str(target),
+                    "--repo", str(root),
+                    "--marker", str(marker),
+                    "--active-units", str(active_units),
+                    "--strip-test-artifacts",
+                    "--dry-run",
+                ])
+            self.assertEqual(rc_dry, 0)
+            self.assertIn("mode=cargo-units", buf.getvalue())
+            self.assertIn("[dry-run] would remove", buf.getvalue())
+            for path in strippable:
+                self.assertTrue(path.exists(), f"dry-run must not delete {path}")
+
+            # Live run with --strip-test-artifacts strips test exes & debug artifacts while keeping reusable files
+            live_buf = io.StringIO()
+            with redirect_stdout(live_buf):
+                rc_live = mod.main([
+                    "--target", str(target),
+                    "--repo", str(root),
+                    "--marker", str(marker),
+                    "--active-units", str(active_units),
+                    "--strip-test-artifacts",
+                ])
+            self.assertEqual(rc_live, 0)
+            self.assertIn("mode=cargo-units", live_buf.getvalue())
+            for path in reusable:
+                self.assertTrue(path.exists(), f"expected reusable artifact preserved: {path}")
+            for path in strippable:
+                self.assertFalse(path.exists(), f"expected test/debug artifact stripped: {path}")
+            self.assertFalse((deps / f"cli_core_integration-{test_hash}.dSYM").exists())
+            self.assertFalse((debug / "ord.dSYM").exists())
+
+    def test_strip_test_artifacts_cli_rejects_prepare_and_restore_combinations(self) -> None:
+        mod = _prune_target_cache
+        for bad_argv in (
+            ["--prepare", "--marker", "/tmp/m.json", "--strip-test-artifacts"],
+            ["--restore-mtimes", "--strip-test-artifacts"],
+            ["--check-duration", "--marker", "/tmp/m.json", "--min-duration-seconds", "10", "--strip-test-artifacts"],
+        ):
+            with self.subTest(argv=bad_argv):
+                err = io.StringIO()
+                with self.assertRaises(SystemExit) as ctx, redirect_stderr(err):
+                    mod.main(bad_argv)
+                self.assertEqual(ctx.exception.code, 2)
+                self.assertIn("--strip-test-artifacts", err.getvalue())

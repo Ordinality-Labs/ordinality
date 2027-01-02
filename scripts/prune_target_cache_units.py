@@ -376,6 +376,30 @@ def _entry_timestamps(entry: Path, *, is_dir: bool) -> tuple[float, float] | Non
     return st.st_mtime, max(st.st_atime, st.st_mtime)
 
 
+def is_debug_artifact(name: str, *, is_dir: bool) -> bool:
+    """Return True for `.pdb`/`.dwp` debug files or `.dSYM` debug directories."""
+    lowered = name.lower()
+    if is_dir:
+        return lowered.endswith(".dsym")
+    return lowered.endswith((".pdb", ".dwp"))
+
+
+def is_strippable_deps_artifact(entry: Path, *, is_dir: bool) -> bool:
+    """Return True for non-reusable linked test/bin executables and debug artifacts in `deps/`.
+
+    Preserves `.rlib`, `.rmeta`, proc-macro dynamic libraries (`.so`, `.dylib`, `.dll`,
+    `.dll.lib`, `.dll.exp`), static libraries (`.a`, `.lib`), and `.d` dep-info files.
+    """
+    if is_debug_artifact(entry.name, is_dir=is_dir):
+        return True
+    if is_dir:
+        return False
+    lowered = entry.name.lower()
+    if lowered.endswith(".exe"):
+        return True
+    return bool(_TRAILING_HASH_RE.search(lowered))
+
+
 def prune_profile_top_level_artifacts(
     profile_dir: Path,
     *,
@@ -386,6 +410,7 @@ def prune_profile_top_level_artifacts(
     stats: Any,
     remove_file_fn: Callable[..., None],
     remove_tree_fn: Callable[..., None],
+    strip_test_artifacts: bool = False,
     dry_run: bool = False,
 ) -> None:
     """Prune stale top-level binaries, `.dSYM` bundles, `.d` files, and `examples/` artifacts."""
@@ -413,6 +438,10 @@ def prune_profile_top_level_artifacts(
                 if not entry.name.lower().endswith(".dsym"):
                     continue
             elif not entry.is_file():
+                continue
+
+            if strip_test_artifacts and is_debug_artifact(entry.name, is_dir=is_dir):
+                (remove_tree_fn if is_dir else remove_file_fn)(entry, stats, dry_run=dry_run)
                 continue
 
             if use_cargo_units:
@@ -600,6 +629,8 @@ def validate_cli_args(parser: Any, args: Any) -> None:
         parser.error("--skip-atime-rewind requires --prepare")
     if args.dry_run and (args.prepare or args.restore_mtimes or args.check_duration):
         parser.error("--dry-run cannot be combined with --prepare, --restore-mtimes, or --check-duration")
+    if getattr(args, "strip_test_artifacts", False) and (args.prepare or args.restore_mtimes or args.check_duration):
+        parser.error("--strip-test-artifacts cannot be combined with --prepare, --restore-mtimes, or --check-duration")
     if args.check_duration and (args.prepare or args.restore_mtimes):
         parser.error("--check-duration cannot be combined with --prepare or --restore-mtimes")
     if args.check_duration and args.marker is None:

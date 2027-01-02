@@ -22,8 +22,10 @@ class PruneGhaUnclassifiedFamiliesMixin:
             self.assertNotIn(family, mod.AGE_ONLY_FAMILIES)
         for pinned_family in ("rust-toolchain", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash"):
             self.assertIn(pinned_family, mod.SUPERSEDED_ONLY_FAMILIES)
-        for standard_family in ("appliance-builder-base", "node-cache"):
+        for standard_family in ("node-cache",):
             self.assertNotIn(standard_family, mod.SUPERSEDED_ONLY_FAMILIES)
+        self.assertIn("appliance-builder-base", mod.RETIRED_FAMILIES)
+        self.assertIn("appliance-builder-base-", mod.PR_IMMEDIATE_PURGE_PREFIXES)
 
         h1 = "a" * 64
         h2 = "b" * 64
@@ -80,7 +82,7 @@ class PruneGhaUnclassifiedFamiliesMixin:
         now_iso = "2027-01-01T12:00:00Z"
         h1, h2 = "1" * 64, "2" * 64
         caches = [
-            # appliance-builder-base: keep newest (10102), delete superseded (10101); stale single entry (10103) expires
+            # appliance-builder-base: retired family -> all entries purged regardless of age or keep
             self._cache_entry(10101, "refs/heads/main", f"appliance-builder-base-Linux-X64-{h1}", "2026-12-31T01:00:00Z", "2026-12-31T01:00:00Z", 637 * mib),
             self._cache_entry(10102, "refs/heads/main", f"appliance-builder-base-Linux-X64-{h2}", "2027-01-01T01:00:00Z", "2027-01-01T01:00:00Z", 637 * mib),
             self._cache_entry(10103, "refs/heads/main", f"appliance-builder-base-Linux-ARM64-{h1}", "2026-12-20T01:00:00Z", "2026-12-20T01:00:00Z", 600 * mib),
@@ -118,15 +120,15 @@ class PruneGhaUnclassifiedFamiliesMixin:
         )
         self.assertEqual(
             {e["id"] for e in plan.kept},
-            {10102, 10202, 10204, 10302, 10304, 10402, 10502, 10602, 10702},
+            {10202, 10204, 10302, 10304, 10402, 10502, 10602, 10702},
         )
         self.assertEqual(
             {a.entry["id"] for a in plan.to_delete},
-            {10101, 10103, 10201, 10203, 10205, 10301, 10303, 10401, 10501, 10601, 10701},
+            {10101, 10102, 10103, 10201, 10203, 10205, 10301, 10303, 10401, 10501, 10601, 10701},
         )
         reasons = {a.entry["id"]: a.reason for a in plan.to_delete}
-        self.assertEqual(reasons[10101], "superseded in appliance-builder-base-Linux-X64")
-        self.assertIn("stale main cache in appliance-builder-base-Linux-ARM64", reasons[10103])
+        for retired_id in (10101, 10102, 10103):
+            self.assertIn("retired appliance-builder-base cache family", reasons[retired_id])
         self.assertEqual(reasons[10201], "superseded in node-cache-Linux-X64-npm")
         self.assertEqual(reasons[10203], "superseded in node-cache-Linux-X64-vscode-npm")
         self.assertIn("stale main cache in node-cache-Windows-X64-npm", reasons[10205])
@@ -140,7 +142,7 @@ class PruneGhaUnclassifiedFamiliesMixin:
         dry = self.run_script(cfg, "--ref", "refs/heads/main", "--keep", "1", "--dry-run", "--now", now_iso)
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
         for token in (
-            "family=appliance-builder-base: keeping 1 (",
+            "family=appliance-builder-base: keeping 0 (0.0 MiB), pruning 3 (",
             "family=node-cache: keeping 2 (",
             "family=rust-toolchain: keeping 2 (",
             "family=playwright-chromium: keeping 1 (",
@@ -188,10 +190,12 @@ class PruneGhaUnclassifiedFamiliesMixin:
         dry = self.run_script(cfg, "--ref", "refs/heads/main", "--keep", "1", "--dry-run", "--now", now_iso)
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
         self.assertIn("unclassified on refs/heads/main: 0 (0.0 MiB)", dry.stdout)
+        self.assertIn("family=appliance-builder-base: keeping 0 (0.0 MiB), pruning 1 (637.3 MiB)", dry.stdout)
         self.assertIn("family=node-cache: keeping 3 (74.5 MiB), pruning 2 (50.8 MiB)", dry.stdout)
+        self.assertIn("[dry-run] would delete id=20001", dry.stdout)
         self.assertIn("[dry-run] would delete id=20012", dry.stdout)
         self.assertIn("[dry-run] would delete id=20014", dry.stdout)
-        for kept_id in (20001, 20002, 20003, 20004, 20005, 20006, 20007, 20008, 20009, 20010, 20011, 20013, 20015):
+        for kept_id in (20002, 20003, 20004, 20005, 20006, 20007, 20008, 20009, 20010, 20011, 20013, 20015):
             self.assertNotIn(f"id={kept_id}", dry.stdout)
         self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "")
 
@@ -200,9 +204,9 @@ class PruneGhaUnclassifiedFamiliesMixin:
         now_iso = "2027-01-01T12:00:00Z"
         mib = 1024 * 1024
         caches = [
-            # Recent superseded appliance-builder-base (3m old -> protected inside 10m grace window)
-            self._cache_entry(21001, "refs/heads/main", f"appliance-builder-base-Linux-X64-{'1' * 64}", "2027-01-01T11:57:00Z", "2027-01-01T11:57:00Z", 637 * mib),
-            self._cache_entry(21002, "refs/heads/main", f"appliance-builder-base-Linux-X64-{'2' * 64}", "2027-01-01T11:59:00Z", "2027-01-01T11:59:00Z", 637 * mib),
+            # Recent superseded node-cache (3m old -> protected inside 10m grace window)
+            self._cache_entry(21001, "refs/heads/main", f"node-cache-Linux-X64-vscode-npm-{'1' * 64}", "2027-01-01T11:57:00Z", "2027-01-01T11:57:00Z", 637 * mib),
+            self._cache_entry(21002, "refs/heads/main", f"node-cache-Linux-X64-vscode-npm-{'2' * 64}", "2027-01-01T11:59:00Z", "2027-01-01T11:59:00Z", 637 * mib),
             # Unclassified excluded cache -> count preserved through stale-head filter
             self._cache_entry(21003, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc1", "2026-11-01T00:00:00Z", "2026-11-01T00:00:00Z", 200 * mib),
         ]
