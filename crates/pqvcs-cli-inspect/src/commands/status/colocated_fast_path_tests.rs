@@ -175,6 +175,21 @@ fn colocated_status_escalates_on_git_drift_stale_cache_export_pending_marks_and_
         "write-mode fallback must rebuild ref-state-cache"
     );
 
+    // 1b. Missing `.ord/git/mapping-cache` escalates to LockMode::Write and rebuilds it.
+    let mapping_cache_path = root.join(".ord").join("git").join("mapping-cache");
+    std::fs::remove_file(&mapping_cache_path).unwrap();
+    let _ = std::fs::remove_file(&lock_info);
+    let mut out = Vec::new();
+    status_to_writer(&StatusArgs::default(), &ctx, &mut out).unwrap();
+    assert!(
+        lock_info.exists(),
+        "missing mapping-cache must escalate to LockMode::Write"
+    );
+    assert!(
+        mapping_cache_path.exists(),
+        "write-mode fallback must rebuild mapping-cache"
+    );
+
     // 2. External Git ref drift escalates to LockMode::Write and imports the new commit.
     std::fs::write(root.join("hello.txt"), b"from-git\n").unwrap();
     run_git(root, &["add", "hello.txt"]);

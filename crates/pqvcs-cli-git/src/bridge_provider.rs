@@ -451,13 +451,10 @@ impl BridgeProvider for GitBridgeProvider {
         ) else {
             return Ok(false);
         };
-        let sync_point = match mapping::load_cached_sync_point_with_format(
-            repo,
-            idx,
-            Some(bridge_cfg.object_format),
-        )? {
-            Some(sync) => sync,
-            None => load_object::<GitSyncRecord>(repo, latest_sync_id)?,
+        let Some(sync_point) =
+            mapping::load_cached_sync_point_with_format(repo, idx, Some(bridge_cfg.object_format))?
+        else {
+            return Ok(false);
         };
         if sync_point.format != bridge_cfg.object_format {
             return Ok(false);
