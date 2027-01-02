@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::Write as _;
 
+use pqvcs_cli_core::commit_graph::{AncestorFrontier, CommitGraphCache};
 use pqvcs_cli_git::git::remotes::{
     collect_trunk_revs, is_excluded_trunk, observe_all_upstreams, resolve_remote_trunk,
     BranchUpstream,
@@ -35,7 +36,6 @@ use crate::helpers::load_view;
 use crate::keys::LazySigner;
 use crate::ops::{record, PendingOp};
 use crate::repo::{LockMode, Repo};
-use crate::revset;
 use crate::term::Style;
 use crate::wc::checkout::{self, CheckoutTx};
 use crate::CliError;
@@ -99,8 +99,10 @@ fn partition_prunable_branches(
     upstreams: &HashMap<Vec<u8>, BranchUpstream>,
     trunk_branch: &str,
     upstream_rev: &ObjectId,
+    commit_graph: CommitGraphCache,
 ) -> Result<(Vec<String>, Vec<String>), CliError> {
-    let trunk_ancestors = revset::ancestors_of(repo, [upstream_rev.clone()])?;
+    let mut trunk_frontier =
+        AncestorFrontier::new(commit_graph, repo.store(), [upstream_rev.clone()], None)?;
     let upstream_change = load_change(repo.store(), upstream_rev)?;
     let mut prunable = Vec::new();
     let mut skipped = Vec::new();
@@ -120,7 +122,7 @@ fn partition_prunable_branches(
         if !up.gone {
             continue;
         }
-        let is_merged = if trunk_ancestors.contains(rev) {
+        let is_merged = if trunk_frontier.contains(rev) {
             true
         } else {
             let change = load_change(repo.store(), rev)?;
@@ -352,20 +354,32 @@ pub(super) fn pull_stack(
         },
     )?;
     let stack_names: Vec<String> = stack_entries.iter().map(|(n, _)| n.clone()).collect();
-    let upstream_ancestors = revset::ancestors_of(repo, [upstream_rev.clone()])?;
+    let mut commit_graph = CommitGraphCache::load(repo);
 
     let mut stack_tips: Vec<ObjectId> = stack_entries.iter().map(|(_, rev)| rev.clone()).collect();
     let wc_parent = current_wc.parents.first().cloned();
-    let wc_above_trunk = wc_parent
-        .as_ref()
-        .is_some_and(|parent| !upstream_ancestors.contains(parent));
+    let wc_parent_in_upstream = match wc_parent.as_ref() {
+        Some(parent) => {
+            commit_graph.is_ancestor_of_any(repo.store(), parent, [upstream_rev], None)?
+        }
+        None => false,
+    };
+    let wc_above_trunk = wc_parent.is_some() && !wc_parent_in_upstream;
     if wc_above_trunk {
         stack_tips.push(active_wc.clone());
     }
 
     let local_trunk_rev = view.branch(trunk_branch.as_bytes());
     let trunk_ff = match local_trunk_rev {
-        Some(local_rev) if local_rev != upstream_rev && upstream_ancestors.contains(local_rev) => {
+        Some(local_rev)
+            if local_rev != upstream_rev
+                && commit_graph.is_ancestor_of_any(
+                    repo.store(),
+                    local_rev,
+                    [upstream_rev],
+                    None,
+                )? =>
+        {
             Some((trunk_branch.as_bytes(), upstream_rev))
         }
         _ => None,
@@ -373,7 +387,7 @@ pub(super) fn pull_stack(
     let advance_wc_to_dest = !wc_above_trunk
         && wc_parent
             .as_ref()
-            .is_some_and(|p| p != upstream_rev && upstream_ancestors.contains(p));
+            .is_some_and(|p| p != upstream_rev && wc_parent_in_upstream);
 
     let outcome = rebase::execute_stack_rebase(
         repo,
@@ -402,6 +416,7 @@ pub(super) fn pull_stack(
             &upstreams_after_fetch,
             trunk_branch,
             upstream_rev,
+            commit_graph,
         )?;
         for skipped_branch in &skipped {
             ctx.write_warning(&format!(
@@ -557,6 +572,7 @@ pub(super) fn pull_detached(
                 upstreams_after_fetch,
                 upstream_branch,
                 upstream_rev,
+                CommitGraphCache::load(repo),
             )?;
             for skipped_branch in &skipped {
                 ctx.write_warning(&format!(
@@ -597,34 +613,35 @@ pub(super) fn pull_detached(
         }));
     }
 
-    let upstream_ancestors = revset::ancestors_of(repo, [upstream_rev.clone()])?;
+    let mut commit_graph = CommitGraphCache::load(repo);
     let can_ff = match &wc_parent {
         None => true,
-        Some(local) => upstream_ancestors.contains(local),
-    };
-    if let Some(local) = &wc_parent {
-        let local_ancestors = revset::ancestors_of(repo, [local.clone()])?;
-        if local_ancestors.contains(upstream_rev) {
-            let out = if ctx.is_json() {
-                let rev_str = local.render();
-                json_output::format_pull_json(
-                    json_cmd,
-                    "up_to_date",
-                    false,
-                    remote,
-                    "HEAD",
-                    upstream_ref,
-                    Some(&rev_str),
-                )
-            } else {
-                "Already up to date.\n".to_owned()
-            };
-            return Ok(DetachedPullResult::Completed(PullOutcome {
-                output: Some(out),
-                changed: false,
-                recorded_op: None,
-            }));
+        Some(local) => {
+            commit_graph.is_ancestor_of_any(repo.store(), local, [upstream_rev], None)?
         }
+    };
+    if let Some(local) = &wc_parent
+        && commit_graph.is_ancestor_of_any(repo.store(), upstream_rev, [local], None)?
+    {
+        let out = if ctx.is_json() {
+            let rev_str = local.render();
+            json_output::format_pull_json(
+                json_cmd,
+                "up_to_date",
+                false,
+                remote,
+                "HEAD",
+                upstream_ref,
+                Some(&rev_str),
+            )
+        } else {
+            "Already up to date.\n".to_owned()
+        };
+        return Ok(DetachedPullResult::Completed(PullOutcome {
+            output: Some(out),
+            changed: false,
+            recorded_op: None,
+        }));
     }
 
     if can_ff {
