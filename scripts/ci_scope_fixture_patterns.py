@@ -46,7 +46,8 @@ CRATE_FIXTURE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("docs/m5/demo_contract.py", ("pqvcs-server-sim",)),
     ("docs/harness_common.py", ("pqvcs-server-sim",)),
     ("docs/m6/local_baseline.py", ("pqvcs-server-sim",)),
-    ("docs/m7/wire-tables.json", ("pqvcs-server-proofs",)),
+    ("docs/m7/candidate-wire-table.json", ("pqvcs-server-proofs",)),
+    ("docs/m7/roster-transition-wire-table.json", ("pqvcs-server-proofs",)),
     ("docs/m7/wire-vectors/*", ("pqvcs-wire-proofs", "pqvcs-server-proofs-witness")),
     (
         "docs/m7/roster-transition-vectors/*",

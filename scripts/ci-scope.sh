@@ -104,7 +104,7 @@ classify_paths() {
             scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-feature-parity.py|scripts/check_feature_parity.py|scripts/test_check_feature_parity.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check_archive_bin_allowlist.py|scripts/check-test-target-hygiene.py|scripts/check_test_target_hygiene.py|scripts/test_check_test_target_hygiene.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/clap_manual_parser.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/cli_docs_hosted_checks.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/doc_honesty_appliance_cli.py|scripts/doc_honesty_appliance_flags.py|scripts/doc_honesty_billing.py|scripts/doc_honesty_homebrew.py|scripts/doc_honesty_onboarding.py) static_scripts=true; path_static_script=true ;;
         esac
         case "$path" in
-            docs/m8/test_qualification_cases.py|docs/m7/protected_journey_evidence.py|scripts/m8-check.py|scripts/m8_check.py|scripts/m8_replay.py) ;;
+            docs/m8/test_qualification_cases.py|scripts/m8-check.py|scripts/m8_check.py|scripts/m8_replay.py) ;;
             docs/wire_cursor_common.py|docs/harness_common.py|docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*|docs/m9/*|docs/prototypes/*|scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py) conformance_static=true ;;
         esac
         case "$path" in
@@ -148,7 +148,7 @@ classify_paths() {
                     linux_rust=true; path_rust=true; rust_compile=true ;;
                 .cargo/linux-x86_64-linker.sh|scripts/check.sh|scripts/check_sh/*)
                     linux_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
-                docs/onramp/format.md|docs/onramp/schemas/*|docs/format-spec/*|docs/m2/format.md|docs/m3/format.md|docs/m4/approved-wire-table.json|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py|docs/m7/wire-tables.json|docs/m7/wire-vectors/*|docs/m7/roster-transition-vectors/*|docs/m9/schemas/*)
+                docs/onramp/format.md|docs/onramp/schemas/*|docs/format-spec/*|docs/m2/format.md|docs/m3/format.md|docs/m4/approved-wire-table.json|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py|docs/m7/candidate-wire-table.json|docs/m7/roster-transition-wire-table.json|docs/m7/wire-vectors/*|docs/m7/roster-transition-vectors/*|docs/m9/schemas/*)
                     linux_rust=true; path_rust=true; path_local_rust=true ;;
                 scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/zstd-prefix.py|scripts/zstd_prefix.py|.config/nextest-archive-bins.txt)
                     linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; path_rust=true; rust_compile=true ;;
@@ -211,7 +211,7 @@ classify_paths() {
                 docs/format-spec/*|docs/m3/format.md) crate_names="pqvcs-kernel" ;;
                 docs/m4/approved-wire-table.json|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py) crate_names="pqvcs-server-sim" ;;
                 docs/m4/operations-guide.md) crate_names="pqvcs-server-hosted-lifecycle" ;;
-                docs/m7/wire-tables.json) crate_names="pqvcs-server-proofs" ;;
+                docs/m7/candidate-wire-table.json|docs/m7/roster-transition-wire-table.json) crate_names="pqvcs-server-proofs" ;;
                 docs/m7/wire-vectors/README.md|docs/format-spec/README.md) ;;
                 docs/m7/wire-vectors/*) crate_names="pqvcs-wire-proofs pqvcs-server-proofs-witness" ;;
                 docs/m7/roster-transition-vectors/*) crate_names="pqvcs-wire pqvcs-server-proofs-witness pqvcs-hosted-service" ;;

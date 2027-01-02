@@ -307,18 +307,18 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "docs/m5/demo_contract.py",
             "docs/harness_common.py",
             "docs/m6/local_baseline.py",
-            "docs/m7/wire-tables.json",
+            "docs/m7/candidate-wire-table.json", "docs/m7/roster-transition-wire-table.json",
             "docs/m7/wire-vectors/manifest.json",
             "docs/m7/roster-transition-vectors/manifest.json",
             "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
             "docs/m9/schemas/rehearsal-v1.schema.json",
         ):
             with self.subTest(promoted_conformance_path=promoted_conformance_path):
-                out_check = self.run_classify_stdin(
-                    f"{promoted_conformance_path}\n", mode="check", include_metadata=True
-                )
+                out_check = self.run_classify_stdin(f"{promoted_conformance_path}\n", mode="check", include_metadata=True)
                 self.assertEqual(out_check["conformance_static"], "true")
                 self.assertEqual(out_check["macos_rust"], "true" if promoted_conformance_path == "docs/m4/operations-guide.md" else "false")
+                if promoted_conformance_path in ("docs/m7/candidate-wire-table.json", "docs/m7/roster-transition-wire-table.json"):
+                    self.assertEqual(out_check["affected_crates"], "pqvcs-server-proofs")
                 self.assertEqual(
                     self.run_classify_stdin(f"{promoted_conformance_path}\n", mode="check"),
                     {
@@ -361,11 +361,11 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             )
         ):
             with self.subTest(binary_replay_path=binary_replay_path):
-                out_check = self.run_classify_stdin(
-                    f"{binary_replay_path}\n", mode="check", include_metadata=True
-                )
+                expected_conformance = "true" if binary_replay_path == "docs/m7/protected_journey_evidence.py" else "false"
+                out_check = self.run_classify_stdin(f"{binary_replay_path}\n", mode="check", include_metadata=True)
                 self.assertEqual(out_check["binary_replay"], "true")
-                self.assertEqual(out_check["conformance_static"], "false")
+                self.assertEqual(out_check["conformance_static"], expected_conformance)
+                self.assertEqual(out_check["local_rust"], "false")
                 self.assertEqual(out_check["tier"], "milestone-python")
                 self.assertEqual(
                     self.run_classify_stdin(f"{binary_replay_path}\n", mode="check"),
@@ -429,7 +429,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 self.assertEqual(gha_out["linux_rust"], "false")
                 self.assertEqual(gha_out["windows_rust"], "false")
                 self.assertEqual(gha_out["macos_rust"], "false")
-                self.assertEqual(gha_out["conformance_static"], "false")
+                self.assertEqual(gha_out["conformance_static"], expected_conformance)
                 self.assertEqual(gha_out["tier"], "milestone-python")
                 self.assertEqual(gha_out["e5"], "false")
                 self.assertEqual(gha_out["fault"], "false")
