@@ -564,22 +564,30 @@ impl App {
             Action::OpenDiff => self.open_diff_for_active_tab(),
             Action::OpenEvolog => self.open_evolog_for_selected_log(),
             Action::ScrollLeft => {
-                if matches!(self.active_tab, Tab::Diff | Tab::Blame) {
+                if matches!(self.active_tab, Tab::Diff | Tab::Blame)
+                    || (self.active_tab == Tab::Status && self.status_has_preview())
+                {
                     self.scroll_code_left();
                 }
             }
             Action::ScrollRight => {
-                if matches!(self.active_tab, Tab::Diff | Tab::Blame) {
+                if matches!(self.active_tab, Tab::Diff | Tab::Blame)
+                    || (self.active_tab == Tab::Status && self.status_has_preview())
+                {
                     self.scroll_code_right();
                 }
             }
             Action::ResetHScroll => {
-                if matches!(self.active_tab, Tab::Diff | Tab::Blame) {
+                if matches!(self.active_tab, Tab::Diff | Tab::Blame)
+                    || (self.active_tab == Tab::Status && self.status_has_preview())
+                {
                     self.reset_code_hscroll();
                 }
             }
             Action::ToggleWrap => {
-                if matches!(self.active_tab, Tab::Diff | Tab::Blame) {
+                if matches!(self.active_tab, Tab::Diff | Tab::Blame)
+                    || (self.active_tab == Tab::Status && self.status_has_preview())
+                {
                     self.toggle_wrap_code();
                 }
             }

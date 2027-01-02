@@ -266,6 +266,7 @@ impl App {
         self.clear_cached_pane_scroll_bounds();
         self.mouse.list_scroll_offsets[tab.index()].set(0);
         match tab {
+            Tab::Status => self.sync_status_preview_after_filter(),
             Tab::Log => self.log_scroll = 0,
             Tab::Diff => {
                 self.diff_scroll = 0;
@@ -357,14 +358,18 @@ impl App {
     pub(crate) fn detail_content_lines(&self, pane: PaneFocus) -> usize {
         match (self.active_tab, pane) {
             (Tab::Status, _) => {
-                let mut count = 4;
-                if self.status.git.is_some() {
-                    count += 1;
+                if self.status_has_preview() {
+                    self.status_preview_rendered_line_count()
+                } else {
+                    let mut count = 4;
+                    if self.status.git.is_some() {
+                        count += 1;
+                    }
+                    if !self.status.warnings.is_empty() {
+                        count += 2 + self.status.warnings.len();
+                    }
+                    count
                 }
-                if !self.status.warnings.is_empty() {
-                    count += 2 + self.status.warnings.len();
-                }
-                count
             }
             (Tab::Log, _) => match self.selected_log_revision() {
                 Some(rev) => {
@@ -544,7 +549,10 @@ impl App {
             Tab::Status => {
                 if next != self.status_selected {
                     self.status_selected = next;
+                    self.status_scroll = 0;
+                    self.status_hscroll = 0;
                     self.clear_cached_pane_scroll_bounds();
+                    self.schedule_status_preview_debounce();
                 }
             }
             Tab::Log => {

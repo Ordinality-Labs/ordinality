@@ -18,6 +18,7 @@ mod app_overlays;
 mod app_picker;
 mod app_remote;
 mod app_remote_worker;
+mod app_status_preview;
 mod app_worker;
 pub mod cli;
 pub mod client;
@@ -54,6 +55,8 @@ pub mod pane_search;
 pub mod sanitize;
 #[cfg(test)]
 mod sanitize_tests;
+#[cfg(test)]
+mod status_preview_tests;
 pub mod terminal;
 pub mod theme;
 mod toml_parse;
@@ -71,6 +74,7 @@ mod ui_modal_picker;
 mod ui_modals;
 mod ui_oplog;
 mod ui_pr;
+mod ui_status_preview;
 mod ui_syntax;
 mod ui_views;
 mod ui_workspaces;

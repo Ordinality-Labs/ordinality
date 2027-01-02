@@ -210,6 +210,17 @@ impl App {
             } else {
                 (m.line, projected.lines.len(), is_split)
             }
+        } else if tab == Tab::Status && self.status_has_preview() && self.wrap_code {
+            let width = self.diff_right_pane_inner_width();
+            let lines =
+                crate::ui_status_preview::build_status_preview_lines(self, &self.theme, width);
+            let prefix = m.line.min(lines.len());
+            let row = crate::ui_modals::wrapped_lines_rows(&lines[..prefix], width);
+            let total = row.saturating_add(crate::ui_modals::wrapped_lines_rows(
+                &lines[prefix..],
+                width,
+            ));
+            (row, total, false)
         } else {
             (m.line, line_count, false)
         };
@@ -229,7 +240,11 @@ impl App {
             self.blame_line_selected = m.line.min(self.blame.lines.len().saturating_sub(1));
         }
 
-        if !self.wrap_code && !is_split_diff && matches!(tab, Tab::Diff | Tab::Blame) {
+        if !self.wrap_code
+            && !is_split_diff
+            && (matches!(tab, Tab::Diff | Tab::Blame)
+                || (tab == Tab::Status && self.status_has_preview()))
+        {
             let pane_width = self
                 .mouse
                 .layout
@@ -237,6 +252,7 @@ impl App {
                 .right_pane
                 .map_or(80usize, |r| usize::from(r.width.saturating_sub(2).max(1)));
             let hscroll_slot = match tab {
+                Tab::Status => &mut self.status_hscroll,
                 Tab::Diff => &mut self.diff_hscroll,
                 Tab::Blame => &mut self.blame_hscroll,
                 _ => return,
@@ -260,6 +276,7 @@ impl App {
 
     fn active_hscroll_mut(&mut self) -> Option<&mut u16> {
         match self.active_tab {
+            Tab::Status if self.status_has_preview() => Some(&mut self.status_hscroll),
             Tab::Diff => Some(&mut self.diff_hscroll),
             Tab::Blame => Some(&mut self.blame_hscroll),
             _ => None,
@@ -308,6 +325,8 @@ impl App {
         self.resync_diff_scroll_after_wrap_toggle();
         if self.active_tab == Tab::Diff {
             self.refresh_pane_search_on_content_change(Tab::Diff);
+        } else if self.active_tab == Tab::Status && self.status_has_preview() {
+            self.refresh_pane_search_on_content_change(Tab::Status);
         } else if self.active_tab == Tab::Blame {
             self.ensure_blame_line_visible();
         }
