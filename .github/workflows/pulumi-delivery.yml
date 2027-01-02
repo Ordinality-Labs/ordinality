@@ -1,0 +1,258 @@
+name: Pulumi Infrastructure Delivery
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'infra/pulumi/**'
+      - '.github/workflows/pulumi-delivery.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'infra/pulumi/**'
+      - '.github/workflows/pulumi-delivery.yml'
+  workflow_dispatch:
+    inputs:
+      preview_only:
+        description: 'Run pulumi preview only instead of pulumi up'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pulumi-delivery-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  preview:
+    name: Pulumi preview (dev)
+    if: >-
+      github.repository == 'Ordinality-Labs/ordinality'
+      && (
+        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+        || (github.event_name == 'workflow_dispatch' && inputs.preview_only)
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Restore npm cache
+        id: npm_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-npm-${{ hashFiles('infra/pulumi/package-lock.json', 'infra/pulumi/policy/package-lock.json') }}
+          restore-keys: |
+            node-cache-${{ runner.os }}-${{ runner.arch }}-npm-
+      - name: Validate Pulumi infra package
+        working-directory: infra/pulumi
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm test
+      - name: Validate Pulumi policy package
+        working-directory: infra/pulumi/policy
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Check Pulumi preview credentials
+        id: creds
+        shell: bash
+        env:
+          HAS_PULUMI_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN != '' }}
+          HAS_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER != '' }}
+          HAS_WIF_PULUMI_SA: ${{ vars.GCP_WIF_PULUMI_SERVICE_ACCOUNT != '' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          if [[ "$HAS_PULUMI_TOKEN" != "true" ]]; then
+            missing+=("PULUMI_ACCESS_TOKEN (secret)")
+          fi
+          if [[ "$HAS_WIF_PROVIDER" != "true" ]]; then
+            missing+=("GCP_WIF_PROVIDER (variable)")
+          fi
+          if [[ "$HAS_WIF_PULUMI_SA" != "true" ]]; then
+            missing+=("GCP_WIF_PULUMI_SERVICE_ACCOUNT (variable)")
+          fi
+          if (( ${#missing[@]} > 0 )); then
+            missing_csv=$(IFS=', '; echo "${missing[*]}")
+            echo "::error::Pulumi preview failed closed; missing required configuration: ${missing_csv}."
+            {
+              echo "## Pulumi Preview (FAILED — Missing Credentials)"
+              echo ""
+              echo "Missing required configuration for \`pulumi preview --policy-pack policy\`:"
+              for item in "${missing[@]}"; do
+                echo "- \`${item}\`"
+              done
+            } >> "${GITHUB_STEP_SUMMARY}"
+            exit 1
+          fi
+      - name: Install Pulumi CLI
+        shell: bash
+        env:
+          PULUMI_VERSION: "3.150.0"
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://get.pulumi.com/releases/sdk/pulumi-v${PULUMI_VERSION}-linux-x64.tar.gz" \
+            -o "${RUNNER_TEMP}/pulumi.tar.gz"
+          mkdir -p "${HOME}/.pulumi"
+          tar -xzf "${RUNNER_TEMP}/pulumi.tar.gz" -C "${HOME}/.pulumi" --strip-components=1
+          rm -f "${RUNNER_TEMP}/pulumi.tar.gz"
+          echo "${HOME}/.pulumi" >> "${GITHUB_PATH}"
+          "${HOME}/.pulumi/pulumi" version
+      - name: Authenticate to Google Cloud via WIF
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_WIF_PULUMI_SERVICE_ACCOUNT }}
+      - name: Run Pulumi preview with baseline policy pack
+        working-directory: infra/pulumi
+        shell: bash
+        env:
+          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.PULUMI_GITHUB_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f "${GOOGLE_GHA_CREDS_PATH:-}"' EXIT
+          pulumi stack select dev
+          pulumi preview --policy-pack policy --diff --non-interactive
+
+  apply:
+    name: Pulumi up (dev)
+    if: >-
+      github.repository == 'Ordinality-Labs/ordinality'
+      && (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        || (github.event_name == 'workflow_dispatch' && !inputs.preview_only)
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: pulumi-dev
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Restore npm cache
+        id: npm_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-npm-${{ hashFiles('infra/pulumi/package-lock.json', 'infra/pulumi/policy/package-lock.json') }}
+          restore-keys: |
+            node-cache-${{ runner.os }}-${{ runner.arch }}-npm-
+      - name: Validate Pulumi infra package
+        working-directory: infra/pulumi
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm test
+      - name: Validate Pulumi policy package
+        working-directory: infra/pulumi/policy
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Check Pulumi apply credentials
+        id: creds
+        shell: bash
+        env:
+          HAS_PULUMI_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN != '' }}
+          HAS_PULUMI_GITHUB_TOKEN: ${{ secrets.PULUMI_GITHUB_TOKEN != '' }}
+          HAS_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER != '' }}
+          HAS_WIF_PULUMI_SA: ${{ vars.GCP_WIF_PULUMI_SERVICE_ACCOUNT != '' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          if [[ "$HAS_PULUMI_TOKEN" != "true" ]]; then
+            missing+=("PULUMI_ACCESS_TOKEN (secret)")
+          fi
+          if [[ "$HAS_PULUMI_GITHUB_TOKEN" != "true" ]]; then
+            missing+=("PULUMI_GITHUB_TOKEN (secret)")
+          fi
+          if [[ "$HAS_WIF_PROVIDER" != "true" ]]; then
+            missing+=("GCP_WIF_PROVIDER (variable)")
+          fi
+          if [[ "$HAS_WIF_PULUMI_SA" != "true" ]]; then
+            missing+=("GCP_WIF_PULUMI_SERVICE_ACCOUNT (variable)")
+          fi
+          if (( ${#missing[@]} > 0 )); then
+            missing_csv=$(IFS=', '; echo "${missing[*]}")
+            echo "::error::Pulumi apply failed closed; missing required configuration in environment 'pulumi-dev': ${missing_csv}."
+            {
+              echo "## Pulumi Apply (FAILED — Missing Credentials)"
+              echo ""
+              echo "Missing required configuration in GitHub Environment \`pulumi-dev\`:"
+              for item in "${missing[@]}"; do
+                echo "- \`${item}\`"
+              done
+            } >> "${GITHUB_STEP_SUMMARY}"
+            exit 1
+          fi
+      - name: Install Pulumi CLI
+        shell: bash
+        env:
+          PULUMI_VERSION: "3.150.0"
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://get.pulumi.com/releases/sdk/pulumi-v${PULUMI_VERSION}-linux-x64.tar.gz" \
+            -o "${RUNNER_TEMP}/pulumi.tar.gz"
+          mkdir -p "${HOME}/.pulumi"
+          tar -xzf "${RUNNER_TEMP}/pulumi.tar.gz" -C "${HOME}/.pulumi" --strip-components=1
+          rm -f "${RUNNER_TEMP}/pulumi.tar.gz"
+          echo "${HOME}/.pulumi" >> "${GITHUB_PATH}"
+          "${HOME}/.pulumi/pulumi" version
+      - name: Authenticate to Google Cloud via WIF
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_WIF_PULUMI_SERVICE_ACCOUNT }}
+      - name: Run Pulumi up with baseline policy pack
+        working-directory: infra/pulumi
+        shell: bash
+        env:
+          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.PULUMI_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f "${GOOGLE_GHA_CREDS_PATH:-}"' EXIT
+          pulumi stack select dev
+          pulumi up --yes --policy-pack policy --diff --non-interactive
+      - name: Verify post-apply WIF GitHub Actions variables
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.PULUMI_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/automation/verify_wif_github_vars.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --json-report pulumi-apply-audit/wif-vars-audit.json
+      - name: Upload post-apply WIF variable verification report
+        if: always() && hashFiles('pulumi-apply-audit/wif-vars-audit.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pulumi-apply-wif-vars-audit
+          path: pulumi-apply-audit/wif-vars-audit.json
+          if-no-files-found: ignore
+          retention-days: 7

@@ -46,13 +46,10 @@ function validateGithubRef(raw: string): string {
     return value;
 }
 
-function requireStitchApiUrl(raw: string | undefined): string {
+function validateOptionalStitchApiUrl(raw: string | undefined): string | undefined {
     const value = raw?.trim() ?? "";
     if (!value) {
-        throw new Error(
-            "Missing required Pulumi config `stitchApiUrl`. Set it with:\n" +
-                "  pulumi config set stitchApiUrl https://<YOUR_STITCH_INGESTION_HOST>/v1/snapshots",
-        );
+        return undefined;
     }
     let parsed: URL;
     try {
@@ -134,7 +131,7 @@ const spannercgIndexSaId = cfg.get("spannercgIndexServiceAccountId") ?? "spanner
 const spannercgIndexSpannerRole = cfg.get("spannercgIndexSpannerRole") ?? "roles/spanner.databaseUser";
 const wifPoolName = requireWifPoolName(cfg.get("wifPoolName"));
 const wifIndexPrincipal = `principal://iam.googleapis.com/${wifPoolName}/subject/repo:${githubRepo.fullName}:ref:${githubRef}`;
-const stitchApiUrl = requireStitchApiUrl(cfg.get("stitchApiUrl"));
+const stitchApiUrl = validateOptionalStitchApiUrl(cfg.get("stitchApiUrl"));
 
 const spannercgIndexServiceAccount = new gcp.serviceaccount.Account(
     "spannercg-index-writer",
@@ -191,17 +188,19 @@ new github.ActionsVariable(
     },
 );
 
-new github.ActionsVariable(
-    "github-var-stitch-api-url",
-    {
-        repository: githubRepo.repo,
-        variableName: "STITCH_API_URL",
-        value: stitchApiUrl,
-    },
-    {
-        provider: githubProvider,
-    },
-);
+if (stitchApiUrl) {
+    new github.ActionsVariable(
+        "github-var-stitch-api-url",
+        {
+            repository: githubRepo.repo,
+            variableName: "STITCH_API_URL",
+            value: stitchApiUrl,
+        },
+        {
+            provider: githubProvider,
+        },
+    );
+}
 
 // Optional billing budget alert (set `billingAccountId` in Pulumi config when ready).
 const billingAccountId = cfg.get("billingAccountId");

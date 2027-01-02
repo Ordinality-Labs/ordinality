@@ -96,7 +96,7 @@ test("fails with clear error when wifPoolName is malformed or uses placeholders"
     }
 });
 
-test("fails with clear error when stitchApiUrl is missing or blank", async () => {
+test("provisions WIF index writer and GCP_WIF_INDEX_SERVICE_ACCOUNT without STITCH_API_URL when stitchApiUrl is unset or blank", async () => {
     for (const configMap of [
         {
             "gcp:project": "ordinality-spannercg",
@@ -108,9 +108,27 @@ test("fails with clear error when stitchApiUrl is missing or blank", async () =>
             "ordinality-infra:stitchApiUrl": "   ",
         },
     ]) {
-        await assert.rejects(
-            () => loadStackWithConfig(configMap),
-            /Missing required Pulumi config `stitchApiUrl`/,
+        const { exportsObj, createdResources } = await loadStackWithConfig(configMap);
+
+        const saEmail = await resolveOutput(exportsObj.outSpannercgIndexServiceAccountEmail);
+        assert.equal(saEmail, "spannercg-index-writer@ordinality-spannercg.iam.gserviceaccount.com");
+        assert.equal(exportsObj.outStitchApiUrlConfigured, false);
+        assert.equal(exportsObj.outManageBillingService, false);
+
+        const wifBinding = createdResources.find(
+            (r) => r.type === "gcp:serviceaccount/iAMMember:IAMMember" && r.name === "spannercg-index-writer-wif-main",
+        );
+        assert.ok(wifBinding, "expected WIF IAMMember binding when stitchApiUrl is unset");
+
+        const githubVars = createdResources.filter(
+            (r) => r.type === "github:index/actionsVariable:ActionsVariable",
+        );
+        assert.equal(githubVars.length, 1);
+        assert.equal(githubVars[0].inputs.variableName, "GCP_WIF_INDEX_SERVICE_ACCOUNT");
+        assert.equal(githubVars[0].inputs.value, saEmail);
+        assert.equal(
+            githubVars.find((r) => r.inputs.variableName === "STITCH_API_URL"),
+            undefined,
         );
     }
 });
@@ -238,13 +256,17 @@ test("registers zero pqvcs-billing-service resources when manageBillingService i
     assert.ok(spannerInstance, "expected protected spannercg-free Spanner instance");
 });
 
-test("Pulumi.dev.yaml keeps manageBillingService false and documents required non-secret WIF and Stitch keys", () => {
+test("Pulumi.dev.yaml keeps manageBillingService false, commits live wifPoolName, and keeps secrets out of YAML", () => {
     const devYaml = fs.readFileSync(devStackConfigPath, "utf8");
     assert.match(devYaml, /^\s*ordinality-infra:manageBillingService:\s*"false"\s*$/m);
-    assert.match(devYaml, /pulumi config set wifPoolName /);
+    assert.match(
+        devYaml,
+        /^\s*ordinality-infra:wifPoolName:\s*projects\/326379771857\/locations\/global\/workloadIdentityPools\/github-actions\s*$/m,
+    );
     assert.match(devYaml, /pulumi config set stitchApiUrl /);
     assert.doesNotMatch(devYaml, /^\s*github:token:/m);
     assert.doesNotMatch(devYaml, /^\s*ordinality-infra:stitchApiKey:/m);
+    assert.doesNotMatch(devYaml, /^\s*ordinality-infra:stitchApiUrl:/m);
 });
 
 test("provisions pqvcs-billing-service on Cloud Run with Secret Manager mounts, GCS state bucket, and domain mapping when manageBillingService is true", async () => {

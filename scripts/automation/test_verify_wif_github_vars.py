@@ -37,6 +37,7 @@ except ModuleNotFoundError:
 
 ROOT = Path(__file__).resolve().parents[2]
 WIF_VARS_DRIFT_WORKFLOW = ROOT / ".github" / "workflows" / "wif-vars-drift.yml"
+PULUMI_DELIVERY_WORKFLOW = ROOT / ".github" / "workflows" / "pulumi-delivery.yml"
 
 VALID_VARS = {
     "GCP_WIF_PROVIDER": (
@@ -60,7 +61,7 @@ class VerifyWifGithubVarsTest(unittest.TestCase):
             self.assertTrue(item.valid, item)
             self.assertIsNone(item.reason, item)
 
-    def test_evaluate_variables_detects_missing_vars(self) -> None:
+    def test_evaluate_variables_detects_missing_vars_and_optional_stitch_url(self) -> None:
         partial = {
             "GCP_WIF_PROVIDER": VALID_VARS["GCP_WIF_PROVIDER"],
             "GCP_WIF_SERVICE_ACCOUNT": VALID_VARS["GCP_WIF_SERVICE_ACCOUNT"],
@@ -69,7 +70,32 @@ class VerifyWifGithubVarsTest(unittest.TestCase):
         self.assertTrue(results["GCP_WIF_PROVIDER"].valid)
         self.assertTrue(results["GCP_WIF_SERVICE_ACCOUNT"].valid)
         self.assertFalse(results["GCP_WIF_INDEX_SERVICE_ACCOUNT"].present)
+        self.assertFalse(results["GCP_WIF_INDEX_SERVICE_ACCOUNT"].valid)
         self.assertFalse(results["STITCH_API_URL"].present)
+        self.assertTrue(results["STITCH_API_URL"].valid)
+        self.assertFalse(results["STITCH_API_URL"].required)
+
+        strict_results = {
+            r.name: r for r in mod.evaluate_variables(partial, require_stitch_url=True)
+        }
+        self.assertFalse(strict_results["STITCH_API_URL"].present)
+        self.assertFalse(strict_results["STITCH_API_URL"].valid)
+        self.assertTrue(strict_results["STITCH_API_URL"].required)
+
+    def test_evaluate_variables_passes_wif_only_without_stitch_url_by_default(self) -> None:
+        wif_only = {
+            "GCP_WIF_PROVIDER": VALID_VARS["GCP_WIF_PROVIDER"],
+            "GCP_WIF_SERVICE_ACCOUNT": VALID_VARS["GCP_WIF_SERVICE_ACCOUNT"],
+            "GCP_WIF_INDEX_SERVICE_ACCOUNT": VALID_VARS["GCP_WIF_INDEX_SERVICE_ACCOUNT"],
+            "STITCH_API_URL": "",
+        }
+        results = {r.name: r for r in mod.evaluate_variables(wif_only)}
+        self.assertTrue(results["GCP_WIF_PROVIDER"].valid)
+        self.assertTrue(results["GCP_WIF_SERVICE_ACCOUNT"].valid)
+        self.assertTrue(results["GCP_WIF_INDEX_SERVICE_ACCOUNT"].valid)
+        self.assertFalse(results["STITCH_API_URL"].present)
+        self.assertTrue(results["STITCH_API_URL"].valid)
+        self.assertFalse(results["STITCH_API_URL"].required)
 
     def test_evaluate_variables_enforces_read_write_sa_separation(self) -> None:
         same_sa = {
@@ -89,13 +115,21 @@ class VerifyWifGithubVarsTest(unittest.TestCase):
             "STITCH_API_URL": "https://stitch.example/v1/snapshots",
         }
         results = {r.name: r for r in mod.evaluate_variables(bad)}
-        for name in mod.REQUIRED_VARIABLES:
+        for name in mod.ALL_VARIABLES:
             self.assertTrue(results[name].present)
             self.assertFalse(results[name].valid, f"{name} should fail validation")
 
         http_url = {**VALID_VARS, "STITCH_API_URL": "http://stitch.ordinality.dev/v1/snapshots"}
         http_results = {r.name: r for r in mod.evaluate_variables(http_url)}
         self.assertFalse(http_results["STITCH_API_URL"].valid)
+
+        creds_url = {
+            **VALID_VARS,
+            "STITCH_API_URL": "https://user:pass@stitch.ordinality.dev/v1/snapshots",
+        }
+        creds_results = {r.name: r for r in mod.evaluate_variables(creds_url)}
+        self.assertFalse(creds_results["STITCH_API_URL"].valid)
+        self.assertIn("credentials", creds_results["STITCH_API_URL"].reason or "")
 
     def test_fetch_repo_actions_variables_handles_pagination(self) -> None:
         page1 = (
@@ -201,6 +235,37 @@ class VerifyWifGithubVarsTest(unittest.TestCase):
             self.assertEqual(len(payload["variables"]), 4)
             self.assertTrue(all(v["present"] and v["valid"] for v in payload["variables"]))
 
+    def test_main_from_env_passes_without_stitch_url_and_fails_with_require_stitch_url(self) -> None:
+        wif_only_env = {
+            "GCP_WIF_PROVIDER": VALID_VARS["GCP_WIF_PROVIDER"],
+            "GCP_WIF_SERVICE_ACCOUNT": VALID_VARS["GCP_WIF_SERVICE_ACCOUNT"],
+            "GCP_WIF_INDEX_SERVICE_ACCOUNT": VALID_VARS["GCP_WIF_INDEX_SERVICE_ACCOUNT"],
+            "STITCH_API_URL": "",
+        }
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, wif_only_env, clear=True),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            rc = mod.main(["--from-env", "--repo", "Ordinality-Labs/ordinality"])
+        self.assertEqual(rc, 0, stderr.getvalue())
+        self.assertIn("[SKIP] STITCH_API_URL", stdout.getvalue())
+
+        stdout_strict = io.StringIO()
+        stderr_strict = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, wif_only_env, clear=True),
+            redirect_stdout(stdout_strict),
+            redirect_stderr(stderr_strict),
+        ):
+            rc_strict = mod.main(
+                ["--from-env", "--repo", "Ordinality-Labs/ordinality", "--require-stitch-url"]
+            )
+        self.assertEqual(rc_strict, 1)
+        self.assertIn("[FAIL] STITCH_API_URL", stdout_strict.getvalue())
+
     def test_main_from_env_and_json_report_fail_on_missing_or_shared_sa(self) -> None:
         stdout = io.StringIO()
         stderr = io.StringIO()
@@ -221,6 +286,7 @@ class VerifyWifGithubVarsTest(unittest.TestCase):
                         "--from-env",
                         "--repo",
                         "Ordinality-Labs/ordinality",
+                        "--require-stitch-url",
                         "--json-report",
                         str(report_path),
                     ]
@@ -230,6 +296,7 @@ class VerifyWifGithubVarsTest(unittest.TestCase):
             self.assertTrue(report_path.is_file())
             payload = json.loads(report_path.read_text(encoding="utf-8"))
             self.assertFalse(payload["ok"])
+            self.assertTrue(payload["require_stitch_url"])
             by_name = {entry["name"]: entry for entry in payload["variables"]}
             self.assertTrue(by_name["GCP_WIF_PROVIDER"]["valid"])
             self.assertTrue(by_name["GCP_WIF_SERVICE_ACCOUNT"]["valid"])
@@ -319,16 +386,60 @@ class WifVarsDriftWorkflowContractTest(unittest.TestCase):
         self.assertIn("if: github.repository == 'Ordinality-Labs/ordinality'", job_text)
         self.assertRegex(job_text, r"uses:\s*actions/checkout@[0-9a-f]{40}")
         self.assertRegex(job_text, r"uses:\s*actions/upload-artifact@[0-9a-f]{40}")
-        for var_name in mod.REQUIRED_VARIABLES:
+        for var_name in mod.ALL_VARIABLES:
             self.assertIn(f"{var_name}: ${{{{ vars.{var_name} }}}}", job_text)
-        self.assertIn("python3 scripts/automation/verify_wif_github_vars.py", job_text)
-        self.assertIn("--from-env", job_text)
-        self.assertIn("--json-report wif-vars-audit-result/audit-result.json", job_text)
+        verify_step = job_text.split("id: verify-wif-vars", 1)[1].split(
+            "- name: Upload read-only WIF variable drift JSON report", 1
+        )[0]
+        self.assertIn("python3 scripts/automation/verify_wif_github_vars.py", verify_step)
+        self.assertNotIn("--require-stitch-url", verify_step)
+        self.assertIn("--from-env", verify_step)
+        self.assertIn("--json-report wif-vars-audit-result/audit-result.json", verify_step)
         self.assertIn("if: failure() && steps.verify-wif-vars.outcome == 'failure'", job_text)
         self.assertIn("GITHUB_STEP_SUMMARY", job_text)
         self.assertIn("infra/pulumi/README.md", job_text)
         self.assertIn("GCP_WIF_SERVICE_ACCOUNT", job_text)
         self.assertIn("GCP_WIF_INDEX_SERVICE_ACCOUNT", job_text)
+
+
+class PulumiDeliveryWorkflowContractTest(unittest.TestCase):
+    def test_pulumi_delivery_workflow_preview_apply_policy_and_guardrails(self) -> None:
+        text = PULUMI_DELIVERY_WORKFLOW.read_text(encoding="utf-8")
+
+        pr_block = extract_trigger_block(text, "pull_request")
+        self.assertEqual(extract_trigger_branches(pr_block), ["main"])
+        self.assertIn("infra/pulumi/**", extract_trigger_paths(pr_block))
+
+        push_block = extract_trigger_block(text, "push")
+        self.assertEqual(extract_trigger_branches(push_block), ["main"])
+        self.assertIn("infra/pulumi/**", extract_trigger_paths(push_block))
+        self.assertIn("workflow_dispatch:", text)
+
+        self.assertEqual(
+            wf_permissions.check_workflow_top_level_permissions("pulumi-delivery.yml", text),
+            [],
+        )
+        self.assertEqual(
+            wf_permissions.check_workflow_no_secrets_in_if("pulumi-delivery.yml", text),
+            [],
+        )
+        self.assertEqual(
+            wf_concurrency.check_workflow_main_push_safety("pulumi-delivery.yml", text),
+            [],
+        )
+
+        self.assertEqual(extract_workflow_job_ids(text), ["preview", "apply"])
+
+        preview_text = "\n".join(extract_workflow_job_block(text, "preview"))
+        self.assertIn("pulumi preview --policy-pack policy", preview_text)
+        self.assertRegex(preview_text, r"uses:\s*google-github-actions/auth@[0-9a-f]{40}")
+
+        apply_text = "\n".join(extract_workflow_job_block(text, "apply"))
+        self.assertIn("environment: pulumi-dev", apply_text)
+        self.assertIn("pulumi up --yes --policy-pack policy", apply_text)
+        self.assertIn("python3 scripts/automation/verify_wif_github_vars.py", apply_text)
+        self.assertRegex(apply_text, r"uses:\s*google-github-actions/auth@[0-9a-f]{40}")
+        self.assertRegex(apply_text, r"uses:\s*actions/upload-artifact@[0-9a-f]{40}")
 
 
 if __name__ == "__main__":
