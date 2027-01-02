@@ -285,6 +285,7 @@
 }
 
 .code-line {
+  position: relative;
   display: flex;
   align-items: flex-start;
   white-space: pre;
@@ -659,7 +660,7 @@ textarea.hunk-card-editor:focus-visible {
 
 .attestation-card {
   margin-top: var(--space-1-5);
-  padding: var(--space-1-5) var(--space-2);
+  padding: var(--space-1);
   background: var(--surface-low);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -667,17 +668,46 @@ textarea.hunk-card-editor:focus-visible {
   font-size: var(--text-xs);
   line-height: 16px;
   color: var(--ink-muted);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
 }
 
 .attestation-row {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
+}
+
+.attestation-row-btn {
+  width: 100%;
+  min-height: var(--target-size-min, 24px);
+  padding: var(--space-0-5) var(--space-1-5);
+  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 16px;
+  color: var(--ink-muted);
+  text-align: left;
+  cursor: pointer;
+}
+
+.attestation-row-btn:hover {
+  background: var(--control-hover-bg);
+  border-color: var(--control-border-hover);
+  color: var(--ink);
 }
 
 .attestation-row strong {
   font-weight: 500;
   color: var(--ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .resolver-right-footer {

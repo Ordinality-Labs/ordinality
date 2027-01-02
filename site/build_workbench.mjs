@@ -40,7 +40,7 @@ export const workbenchLazyCssChunks = {
 
 export const workbenchCoreJsFiles = [
   'live-announcer.js', 'aria-state.js', 'keyboard-widgets.js', 'home-fixtures.js',
-  'hunk-selection.js', 'workbench-controls.js', 'home-workbench.js', 'fixtures.js',
+  'hunk-selection.js', 'interactive-diff-surface.js', 'workbench-controls.js', 'home-workbench.js', 'fixtures.js',
   'repo-fixtures.js', 'shell-bus.js', 'workbench-mobile-chrome.js', 'app.js'
 ];
 
