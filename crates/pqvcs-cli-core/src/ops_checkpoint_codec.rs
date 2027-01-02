@@ -1,10 +1,10 @@
-//! Compact compressed v6 codec with an independently checksummed fixed-size
+//! Compact compressed v7 codec with an independently checksummed fixed-size
 //! header and a bounded recent-ops tail window for lazy read-only `OpIndex`
 //! loading at `.ord/opindex.cache`.
 //!
 //! Layout (all multi-byte integers little-endian):
 //! - Uncompressed fixed-size header:
-//!   - `magic`: `ORDIDX\x00\x06` (8 bytes)
+//!   - `magic`: `ORDIDX\x00\x07` (8 bytes)
 //!   - `repository`: 16-byte repository UUID
 //!   - `alg`: 1-byte hash algorithm tag (`0 = Sha384`, `1 = Sha512`)
 //!   - `oplog_offset`: `u64`
@@ -22,7 +22,7 @@
 //!   - `last_git_sync`: `present: u8` + `alg_tag: u8` + `alg.len()` bytes
 //!   - `git_sync_count`: `u64`
 //!   - `rescue_count`: `u64`
-//!   - `last_op_unique_creator`: `u8`
+//!   - `recent_window_unique_mask`: `u32`
 //!   - `has_open_agent_run`: `u8`
 //!   - `compressed_body_len`: `u64`
 //!   - `recent_window_count`: `u64`
@@ -69,25 +69,18 @@ use crate::temp_name::{create_prefixed_temp_file, OPINDEX_CACHE_TEMP_PREFIX};
 pub(crate) const CHECKPOINT_FILE: &str = "opindex.cache";
 
 /// Magic header and schema version for `.ord/opindex.cache`.
-pub(crate) const CHECKPOINT_MAGIC: &[u8; 8] = b"ORDIDX\x00\x06";
+pub(crate) const CHECKPOINT_MAGIC: &[u8; 8] = b"ORDIDX\x00\x07";
 
-/// Compression codec tag for Zstandard-compressed v4 bodies.
+/// Compression codec tag for Zstandard-compressed bodies.
 const CODEC_ZSTD: u8 = 1;
-
-/// Fast Zstandard compression level balancing high ratio with sub-millisecond
-/// write latency on everyday CLI mutations.
+/// Fast Zstandard compression level for everyday CLI mutations.
 const CHECKPOINT_ZSTD_LEVEL: i32 = 1;
-
-/// Maximum number of trailing operations duplicated in the uncompressed
-/// recent-ops tail window for O(limit) lazy `recent_ops()` reads.
+/// Maximum trailing ops duplicated in the uncompressed recent-ops tail window.
 pub(crate) const RECENT_OPS_WINDOW: usize = 32;
-
 /// Upper bound on compressed checkpoint file size read or written (64 MiB).
 pub(crate) const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024 * 1024;
-
-/// Upper bound on uncompressed v4 checkpoint body size (256 MiB).
+/// Upper bound on uncompressed checkpoint body size (256 MiB).
 pub(crate) const MAX_CHECKPOINT_UNCOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
-
 /// Byte length of the CRC32C checksum fields.
 pub(crate) const CRC_TRAILER_LEN: usize = 4;
 
@@ -98,7 +91,7 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
-/// Verified fixed-size header of a v6 `.ord/opindex.cache` file.
+/// Verified fixed-size header of a v7 `.ord/opindex.cache` file.
 #[derive(Debug, Clone)]
 pub(crate) struct CheckpointHeader {
     pub(crate) oplog_offset: u64,
@@ -115,7 +108,7 @@ pub(crate) struct CheckpointHeader {
     pub(crate) last_git_sync: Option<ObjectId>,
     pub(crate) git_sync_count: u64,
     pub(crate) rescue_count: u64,
-    pub(crate) last_op_unique_creator: bool,
+    pub(crate) recent_window_unique_mask: u32,
     pub(crate) has_open_agent_run: bool,
     pub(crate) header_len: u64,
     pub(crate) compressed_body_len: u64,
@@ -138,10 +131,10 @@ pub(crate) struct LoadedCheckpoint {
     pub(crate) index: IndexData,
 }
 
-/// Fixed byte length of the v6 checkpoint header (including `header_crc32c`).
+/// Fixed byte length of the v7 checkpoint header (including `header_crc32c`).
 pub(crate) fn header_size(alg: HashAlgorithm) -> usize {
-    // base (106 + 2*H) + lazy extension (62 + 3*H, incl. git_sync_count, has_open_agent_run & header_crc32c)
-    168usize.saturating_add(alg.len().saturating_mul(5))
+    // base (106 + 2*H) + lazy extension (65 + 3*H, incl. git_sync_count, recent_window_unique_mask, has_open_agent_run & header_crc32c)
+    171usize.saturating_add(alg.len().saturating_mul(5))
 }
 
 /// Path to `.ord/opindex.cache` for `repo`.
@@ -448,7 +441,7 @@ pub(crate) fn encode_checkpoint_with_limits(
     }
     out.extend_from_slice(&summary.git_sync_count.to_le_bytes());
     out.extend_from_slice(&summary.rescue_count.to_le_bytes());
-    out.push(u8::from(summary.last_op_unique_creator));
+    out.extend_from_slice(&summary.recent_window_unique_mask.to_le_bytes());
     out.push(u8::from(summary.has_open_agent_run));
     out.extend_from_slice(&compressed_body_len.to_le_bytes());
     out.extend_from_slice(&recent_window_count_u64.to_le_bytes());
@@ -557,7 +550,7 @@ fn parse_header(
         return None;
     }
     let rescue_count = take_u64(&mut cursor)?;
-    let last_op_unique_creator = take_bool(&mut cursor)?;
+    let recent_window_unique_mask = take_u32(&mut cursor)?;
     let has_open_agent_run = take_bool(&mut cursor)?;
     let compressed_body_len = take_u64(&mut cursor)?;
     let recent_window_count = usize::try_from(take_u64(&mut cursor)?).ok()?;
@@ -565,6 +558,11 @@ fn parse_header(
     if !cursor.is_empty()
         || recent_window_count > op_count
         || recent_window_count > RECENT_OPS_WINDOW
+        || (recent_window_count < 32
+            && u32::try_from(recent_window_count)
+                .ok()
+                .and_then(|shift| recent_window_unique_mask.checked_shr(shift))
+                != Some(0))
     {
         return None;
     }
@@ -592,7 +590,7 @@ fn parse_header(
         last_git_sync,
         git_sync_count,
         rescue_count,
-        last_op_unique_creator,
+        recent_window_unique_mask,
         has_open_agent_run,
         header_len,
         compressed_body_len,
