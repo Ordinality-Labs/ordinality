@@ -340,6 +340,7 @@ class PartitionNextestArchiveTests(unittest.TestCase):
                 "fake_git",
                 "filter_process",
                 "ord",
+                "pqvcs-appliance",
                 "pqvcs-hosted-service",
                 "pqvcs-sign",
                 "probe_git",
@@ -463,9 +464,9 @@ class PartitionNextestArchiveTests(unittest.TestCase):
             self.assertEqual(len(hosted_shards), 1)
             hosted_shard_id, hosted_info = hosted_shards[0]
             expected_bins = (
-                ["ord", "pqvcs-hosted-service", "pqvcs-sign"]
+                ["ord", "pqvcs-appliance", "pqvcs-hosted-service", "pqvcs-sign"]
                 if hosted_shard_id == "4"
-                else ["ord", "pqvcs-hosted-service"]
+                else ["ord", "pqvcs-appliance", "pqvcs-hosted-service"]
             )
             self.assertEqual(hosted_info["packaged_bins"], expected_bins)
             self.assertGreater(int(hosted_info["dropped_file_count"]), 0)

@@ -207,7 +207,8 @@ pub(crate) fn inflate_zlib_prefix(compressed: &[u8], max_out: usize) -> Option<V
 
 /// Reads and validates only the `<type> <size>\0` header of a loose Git object
 /// without inflating its full body.
-pub(super) fn read_loose_header(path: &Path) -> io::Result<GitObjectType> {
+#[doc(hidden)]
+pub fn read_loose_header(path: &Path) -> io::Result<GitObjectType> {
     const MAX_HEADER_COMPRESSED_BYTES: u64 = 1024;
     const MAX_HEADER_UNCOMPRESSED_BYTES: usize = 64;
 

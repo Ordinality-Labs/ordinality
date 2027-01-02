@@ -25,10 +25,8 @@ pub fn run_license_install_cli(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "pqvcs-appliance license-install --license-file <FILE> \
-                     (--admin-endpoint <HTTPS_URL> [--credentials <FILE>] [--ca-cert <FILE>] \
-                     [--admin-token-env <ENV>] [--server-name <HOST>] | --appliance-dir <DIR>) \
-                     [--promote-production] [--json]"
+                    "pqvcs-appliance license-install (--license-file <FILE> | --license <FILE>) ({} | --appliance-dir <DIR>) [--promote-production] [--json]",
+                    RemoteFlags::usage()
                 );
                 return Ok(());
             }
