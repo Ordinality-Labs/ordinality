@@ -347,9 +347,9 @@ pub(crate) fn reachable_children_cached(
 mod descendants;
 use self::descendants::descendants_of_any_cached;
 pub use self::descendants::{
-    children_above_min_generation_in_repo_cached, descendants_of_any_in_repo_cached,
-    descendants_of_target_cached, descendants_of_target_in_repo_cached,
-    is_revision_reachable_in_repo,
+    ancestors_excluding_in_repo_cached, children_above_min_generation_in_repo_cached,
+    descendants_of_any_in_repo_cached, descendants_of_target_cached,
+    descendants_of_target_in_repo_cached, is_ancestor_in_repo, is_revision_reachable_in_repo,
 };
 
 /// Returns all strict descendants of `seeds` within `children`.
