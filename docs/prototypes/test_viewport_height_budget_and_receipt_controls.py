@@ -66,49 +66,105 @@ def run_suite() -> None:
                 )
                 assert metrics["workingCopyLinks"] <= 1, f"#{view} duplicate #working-copy footer links: {metrics}"
 
-            # 2. In #conflict-resolver at 1280x800, .attestation-box and all three rows sit unclipped above .resolver-right-footer,
-            #    proof action buttons share one row, and #mark-resolved-save-btn sits cleanly above footer.
+            # 2. In #conflict-resolver at 1024x768, 1280x800, and 1440x900, proof action buttons stack
+            #    without text clipping or overlap, .attestation-box and all three rows sit unclipped
+            #    above .resolver-right-footer, and #mark-resolved-save-btn sits cleanly above footer.
+            for vp_width, vp_height in ((1024, 768), (1280, 800), (1440, 900)):
+                vp_page = browser.new_page(viewport={"width": vp_width, "height": vp_height})
+                vp_page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
+                save_geom = vp_page.evaluate(
+                    """() => {
+                        const btn = document.getElementById('mark-resolved-save-btn');
+                        const footer = document.querySelector('footer.shell-footer-disclosure');
+                        const rightFooter = document.querySelector('.resolver-right-footer');
+                        const attBox = document.querySelector('.attestation-box');
+                        const attRows = Array.from(document.querySelectorAll('.attestation-row'));
+                        const reverify = document.getElementById('resolver-reverify-proof-btn');
+                        const openProofs = document.getElementById('resolver-open-proofs-btn');
+                        const br = btn.getBoundingClientRect();
+                        const fr = footer.getBoundingClientRect();
+                        const rfr = rightFooter.getBoundingClientRect();
+                        const ar = attBox.getBoundingClientRect();
+                        const rr = reverify.getBoundingClientRect();
+                        const opr = openProofs.getBoundingClientRect();
+                        return {
+                            scrollWidth: document.documentElement.scrollWidth,
+                            btnTop: Math.floor(br.top),
+                            btnBottom: Math.ceil(br.bottom),
+                            footerTop: Math.floor(fr.top),
+                            footerBottom: Math.ceil(fr.bottom),
+                            attBottom: Math.ceil(ar.bottom),
+                            rightFooterTop: Math.floor(rfr.top),
+                            attRowCount: attRows.length,
+                            attRowBottoms: attRows.map(r => Math.ceil(r.getBoundingClientRect().bottom)),
+                            reverifyTop: Math.round(rr.top),
+                            reverifyBottom: Math.ceil(rr.bottom),
+                            reverifyScrollWidth: reverify.scrollWidth,
+                            reverifyClientWidth: reverify.clientWidth,
+                            openProofsTop: Math.floor(opr.top),
+                            openProofsBottom: Math.ceil(opr.bottom),
+                            openProofsScrollWidth: openProofs.scrollWidth,
+                            openProofsClientWidth: openProofs.clientWidth,
+                        };
+                    }"""
+                )
+                assert save_geom["scrollWidth"] <= vp_width, (
+                    f"#conflict-resolver horizontal overflow at {vp_width}x{vp_height}: {save_geom}"
+                )
+                assert save_geom["btnBottom"] <= save_geom["footerTop"] + 1, (
+                    f"#mark-resolved-save-btn overlaps footer at {vp_width}x{vp_height}: {save_geom}"
+                )
+                assert save_geom["attRowCount"] == 3, (
+                    f"Expected 3 attestation rows at {vp_width}x{vp_height}: {save_geom}"
+                )
+                assert save_geom["attBottom"] <= save_geom["rightFooterTop"], (
+                    f".attestation-box clipped behind .resolver-right-footer at {vp_width}x{vp_height}: {save_geom}"
+                )
+                assert all(b <= save_geom["rightFooterTop"] for b in save_geom["attRowBottoms"]), (
+                    f".attestation-row clipped behind .resolver-right-footer at {vp_width}x{vp_height}: {save_geom}"
+                )
+                assert save_geom["reverifyScrollWidth"] <= save_geom["reverifyClientWidth"], (
+                    f"#resolver-reverify-proof-btn clipped at {vp_width}x{vp_height}: {save_geom}"
+                )
+                assert save_geom["openProofsScrollWidth"] <= save_geom["openProofsClientWidth"], (
+                    f"#resolver-open-proofs-btn clipped at {vp_width}x{vp_height}: {save_geom}"
+                )
+                assert save_geom["reverifyBottom"] <= save_geom["openProofsTop"], (
+                    f"Proof rail action buttons overlap or are not stacked at {vp_width}x{vp_height}: {save_geom}"
+                )
+
+                # Expanding proof command, signature detail, and hash detail must keep .resolver-proof-body
+                # bounded above .resolver-right-footer (with .attestation-box scrollable into view) and cause
+                # zero horizontal overflow.
+                vp_page.click("#resolver-toggle-cmd-btn")
+                vp_page.click("#resolver-proof-sig-btn")
+                vp_page.click("#resolver-proof-hash-btn")
+                expanded_geom = vp_page.evaluate(
+                    """() => {
+                        const proofBody = document.querySelector('.resolver-proof-body');
+                        const rightFooter = document.querySelector('.resolver-right-footer');
+                        const attBox = document.querySelector('.attestation-box');
+                        proofBody.scrollTop = proofBody.scrollHeight;
+                        return {
+                            scrollWidth: document.documentElement.scrollWidth,
+                            proofBodyBottom: Math.ceil(proofBody.getBoundingClientRect().bottom),
+                            attBottomAfterScroll: Math.ceil(attBox.getBoundingClientRect().bottom),
+                            rightFooterTop: Math.floor(rightFooter.getBoundingClientRect().top),
+                        };
+                    }"""
+                )
+                assert expanded_geom["scrollWidth"] <= vp_width, (
+                    f"Expanded proof rail horizontal overflow at {vp_width}x{vp_height}: {expanded_geom}"
+                )
+                assert expanded_geom["proofBodyBottom"] <= expanded_geom["rightFooterTop"], (
+                    f"Expanded .resolver-proof-body overlaps .resolver-right-footer at {vp_width}x{vp_height}: {expanded_geom}"
+                )
+                assert expanded_geom["attBottomAfterScroll"] <= expanded_geom["rightFooterTop"], (
+                    f"Expanded .attestation-box clipped behind .resolver-right-footer at {vp_width}x{vp_height}: {expanded_geom}"
+                )
+                vp_page.close()
+
             page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
-            save_geom = page.evaluate(
-                """() => {
-                    const btn = document.getElementById('mark-resolved-save-btn');
-                    const footer = document.querySelector('footer.shell-footer-disclosure');
-                    const rightFooter = document.querySelector('.resolver-right-footer');
-                    const attBox = document.querySelector('.attestation-box');
-                    const attRows = Array.from(document.querySelectorAll('.attestation-row'));
-                    const reverify = document.getElementById('resolver-reverify-proof-btn');
-                    const openProofs = document.getElementById('resolver-open-proofs-btn');
-                    const br = btn.getBoundingClientRect();
-                    const fr = footer.getBoundingClientRect();
-                    const rfr = rightFooter.getBoundingClientRect();
-                    const ar = attBox.getBoundingClientRect();
-                    return {
-                        btnTop: Math.floor(br.top),
-                        btnBottom: Math.ceil(br.bottom),
-                        footerTop: Math.floor(fr.top),
-                        footerBottom: Math.ceil(fr.bottom),
-                        attBottom: Math.ceil(ar.bottom),
-                        rightFooterTop: Math.floor(rfr.top),
-                        attRowCount: attRows.length,
-                        attRowBottoms: attRows.map(r => Math.ceil(r.getBoundingClientRect().bottom)),
-                        reverifyTop: Math.round(reverify.getBoundingClientRect().top),
-                        openProofsTop: Math.round(openProofs.getBoundingClientRect().top),
-                    };
-                }"""
-            )
-            assert save_geom["btnBottom"] <= save_geom["footerTop"] + 1, (
-                f"#mark-resolved-save-btn overlaps footer: {save_geom}"
-            )
-            assert save_geom["attRowCount"] == 3, f"Expected 3 attestation rows: {save_geom}"
-            assert save_geom["attBottom"] <= save_geom["rightFooterTop"], (
-                f".attestation-box clipped behind .resolver-right-footer: {save_geom}"
-            )
-            assert all(b <= save_geom["rightFooterTop"] for b in save_geom["attRowBottoms"]), (
-                f".attestation-row clipped behind .resolver-right-footer: {save_geom}"
-            )
-            assert abs(save_geom["reverifyTop"] - save_geom["openProofsTop"]) <= 2, (
-                f"Proof rail action buttons not side-by-side: {save_geom}"
-            )
 
             # 3. All four interactive receipt controls in #resolver-proof-rail work and update accessible state.
             # Row 1: Copy PCC Bundle ID (awaits clipboard write before reporting Copied)
