@@ -519,7 +519,7 @@ def partition_tests_lpt(
             for s in aff:
                 planned_load[s] += bin_weight // k
             units.extend((item[0], item[1], item[2], [item], aff) for item in items)
-    units.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    units.sort(key=lambda item: (len(item[4]), -item[0], -item[1], item[2]))
 
     binary_shards: dict[tuple[str, str], set[int]] = {}
     for _unit_weight, _unit_threads, _unit_key, unit_items, unit_affinity in units:

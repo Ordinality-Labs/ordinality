@@ -86,3 +86,76 @@ def assert_windows_and_macos_ui_cache_and_sccache_parity(
                 body,
             )
             test_case.assertIn("cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml", body)
+
+
+def assert_ord_upload_guards_and_adapter_dedupe(test_case: unittest.TestCase) -> None:
+    """Verify ord binary upload guards, compressionLevel 0, adapter dedupe, and check.yml 512 KiB budget."""
+    workflow_bytes = CHECK_WORKFLOW.read_bytes()
+    test_case.assertLessEqual(
+        len(workflow_bytes),
+        512 * 1024,
+        f".github/workflows/check.yml exceeds 512 KiB GitHub Actions limit ({len(workflow_bytes)} bytes)",
+    )
+    workflow_text = workflow_bytes.decode("utf-8")
+
+    windows_build = test_case._extract_check_workflow_job_body(workflow_text, "windows_build")
+    win_ord_match = re.search(
+        r'\{\s*"name": "windows-ord-binary",.*?\n\s*\}',
+        windows_build,
+        flags=re.DOTALL,
+    )
+    test_case.assertIsNotNone(win_ord_match, "missing windows-ord-binary entry in windows_build")
+    assert win_ord_match is not None
+    win_ord_block = win_ord_match.group(0)
+    test_case.assertIn(
+        "\"enabled\": ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' || needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true' }}",
+        win_ord_block,
+    )
+    test_case.assertIn('"compressionLevel": 0', win_ord_block)
+
+    macos_build = test_case._extract_check_workflow_job_body(workflow_text, "macos_build")
+    mac_ord_match = re.search(
+        r'\{\s*"name": "macos-ord-binary",.*?\n\s*\}',
+        macos_build,
+        flags=re.DOTALL,
+    )
+    test_case.assertIsNotNone(mac_ord_match, "missing macos-ord-binary entry in macos_build")
+    assert mac_ord_match is not None
+    mac_ord_block = mac_ord_match.group(0)
+    test_case.assertIn(
+        "\"enabled\": ${{ needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true' }}",
+        mac_ord_block,
+    )
+    test_case.assertIn('"compressionLevel": 0', mac_ord_block)
+
+    macos_pr_core = test_case._extract_check_workflow_job_body(workflow_text, "macos_pr_core_build")
+    test_case.assertIn(
+        "INCLUDE_ORD_BINARY: ${{ (needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true') && 'true' || 'false' }}",
+        macos_pr_core,
+    )
+    test_case.assertIn("run: bash scripts/macos-pr-core-build.sh", macos_pr_core)
+    test_case.assertIn("uses: ./actions/batch-upload-artifacts", macos_pr_core)
+    test_case.assertIn("manifest-file: ${{ runner.temp }}/macos-pr-core-upload-manifest.json", macos_pr_core)
+
+    test_case.assertNotIn("linux-qualification-adapter", workflow_text)
+    linux_build = test_case._extract_check_workflow_job_body(workflow_text, "linux_build")
+    helpers_match = re.search(
+        r'\{\s*"name": "linux-nextest-helpers",.*?\n\s*\}',
+        linux_build,
+        flags=re.DOTALL,
+    )
+    test_case.assertIsNotNone(helpers_match, "missing linux-nextest-helpers entry in linux_build")
+    assert helpers_match is not None
+    test_case.assertIn("pqvcs-feature-qualification-adapter", helpers_match.group(0))
+
+    linux_body = test_case._extract_check_workflow_job_body(workflow_text, "linux")
+    dl_match = re.search(
+        r"      - name: Download Linux qualification adapter\n(.*?)(?=      - |\Z)",
+        linux_body,
+        flags=re.DOTALL,
+    )
+    test_case.assertIsNotNone(dl_match, "missing Download Linux qualification adapter step in linux")
+    assert dl_match is not None
+    dl_step = dl_match.group(1)
+    test_case.assertIn("name: linux-nextest-helpers", dl_step)
+    test_case.assertIn("path: ${{ runner.temp }}/adapter", dl_step)

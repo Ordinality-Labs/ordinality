@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import tomllib
 from collections.abc import Iterable
 from pathlib import Path
@@ -241,6 +242,29 @@ class PrCoreTestPlan(NamedTuple):
     shard_matrix: str
 
 
+def _accumulate_package_weights(
+    raw_map: object,
+    *,
+    skip_packages: set[str] | None = None,
+) -> dict[str, float]:
+    if not isinstance(raw_map, dict):
+        return {}
+    totals: dict[str, float] = {}
+    for key, val in raw_map.items():
+        if (
+            isinstance(key, str)
+            and isinstance(val, (int, float))
+            and not isinstance(val, bool)
+            and math.isfinite(val)
+            and val > 0
+        ):
+            pkg = key.split("::", 1)[0]
+            if not pkg or (skip_packages is not None and pkg in skip_packages):
+                continue
+            totals[pkg] = totals.get(pkg, 0.0) + float(val)
+    return totals
+
+
 def load_shard_package_weights(weights_path: Path | None) -> dict[str, float]:
     if weights_path is None or not weights_path.is_file():
         return {}
@@ -248,14 +272,14 @@ def load_shard_package_weights(weights_path: Path | None) -> dict[str, float]:
         raw = json.loads(weights_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    mod_weights = raw.get("module_weights_secs") if isinstance(raw, dict) else None
-    if not isinstance(mod_weights, dict):
+    if not isinstance(raw, dict):
         return {}
-    totals: dict[str, float] = {}
-    for key, val in mod_weights.items():
-        if isinstance(key, str) and isinstance(val, (int, float)) and val > 0:
-            pkg = key.split("::", 1)[0]
-            totals[pkg] = totals.get(pkg, 0.0) + float(val)
+    totals = _accumulate_package_weights(raw.get("test_weights_secs"))
+    fallback = _accumulate_package_weights(
+        raw.get("module_weights_secs"),
+        skip_packages=set(totals),
+    )
+    totals.update(fallback)
     return totals
 
 

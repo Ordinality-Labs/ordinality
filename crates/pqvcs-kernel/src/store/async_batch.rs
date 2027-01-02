@@ -1,23 +1,33 @@
-//! Non-blocking owned batch submission for [`StoreBatchPool`].
+//! Non-blocking owned and scoped batch submission for [`StoreBatchPool`].
 //!
-//! Allows the calling thread to submit an owned window of work to the
-//! persistent background worker pool and immediately regain control to overlap
-//! I/O, chunking, or store flushes with background SHA-384 hashing.
+//! Allows the calling thread to submit an owned or scope-borrowed window of
+//! work to the persistent background worker pool and immediately regain control
+//! to overlap I/O, chunking, or store flushes with background SHA-384 hashing.
 //!
 //! # Safety
 //!
 //! `OwnedTypedBatch<S, U, F>` is heap-allocated via `Box::into_raw` so moving
-//! [`AsyncBatchHandle`] never moves or retags the allocation pointed to by
-//! `RawBatch::ctx`. `slots_ptr` is initialized in place after `Box::into_raw`
-//! and before the batch is published to the worker queue.
+//! [`AsyncBatchHandle`] or [`ScopedBatchHandle`] never moves or retags the
+//! allocation pointed to by `RawBatch::ctx`. `slots_ptr` is initialized in
+//! place after `Box::into_raw` and before the batch is published to the worker
+//! queue.
 //!
-//! [`AsyncBatchHandle::drop`] always calls `raw.close_and_wait()` before
-//! reclaiming `Box::from_raw(ctx)`, guaranteeing that no background worker can
-//! access `state`, `f`, or `slots` after the handle drops or finishes.
+//! [`AsyncBatchHandle::drop`] and [`ScopedBatchHandle::drop`] always call
+//! `raw.close_and_wait()` before reclaiming `Box::from_raw(ctx)`, guaranteeing
+//! that no background worker can access `state`, `f`, or `slots` after the
+//! handle drops or finishes.
+//!
+//! For [`BatchScope`], every parallel `Arc<RawBatch>` is registered in the
+//! scope's active list before being enqueued. Even if a caller leaks a
+//! [`ScopedBatchHandle`] via `std::mem::forget`, the scope's drop guard calls
+//! `RawBatch::close_and_wait()` on every remaining active batch before
+//! [`StoreBatchPool::scope`] returns or unwinds, keeping borrowed `'env` data
+//! sound.
 
 #![allow(unsafe_code)]
 
 use std::io;
+use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -39,9 +49,9 @@ struct OwnedTypedBatch<S, U, F> {
 
 impl<S, U, F> OwnedTypedBatch<S, U, F>
 where
-    S: Send + Sync + 'static,
-    U: Send + 'static,
-    F: Fn(&S, usize) -> Result<U, KernelError> + Send + Sync + 'static,
+    S: Send + Sync,
+    U: Send,
+    F: Fn(&S, usize) -> Result<U, KernelError> + Send + Sync,
 {
     fn execute_index(&self, raw: &RawBatch, idx: usize) {
         if idx >= self.len {
@@ -80,7 +90,7 @@ where
 }
 
 /// Monomorphized trampoline function invoked by background workers for owned
-/// asynchronous batches.
+/// and scoped asynchronous batches.
 ///
 /// # Safety
 ///
@@ -88,12 +98,12 @@ where
 /// `Box::into_raw` and `idx` must have been uniquely claimed from `raw`.
 unsafe fn exec_owned_typed_batch<S, U, F>(raw: &RawBatch, ctx: *const (), idx: usize)
 where
-    S: Send + Sync + 'static,
-    U: Send + 'static,
-    F: Fn(&S, usize) -> Result<U, KernelError> + Send + Sync + 'static,
+    S: Send + Sync,
+    U: Send,
+    F: Fn(&S, usize) -> Result<U, KernelError> + Send + Sync,
 {
     // SAFETY: Caller guarantees `ctx` points to a live `OwnedTypedBatch`
-    // protected by `InFlightGuard` and `AsyncBatchHandle`'s `close_and_wait`.
+    // protected by `InFlightGuard` and `close_and_wait`.
     let typed = unsafe { &*ctx.cast::<OwnedTypedBatch<S, U, F>>() };
     typed.execute_index(raw, idx);
 }
@@ -112,6 +122,13 @@ where
     match outcome {
         Ok(res) => res,
         Err(_) => Err(worker_panicked_error()),
+    }
+}
+
+fn remove_active(active: &Mutex<Vec<Arc<RawBatch>>>, raw: &Arc<RawBatch>) {
+    let mut guard = active.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(pos) = guard.iter().position(|entry| Arc::ptr_eq(entry, raw)) {
+        let _ = guard.swap_remove(pos);
     }
 }
 
@@ -144,9 +161,9 @@ pub(crate) struct AsyncBatchHandle<S, U, F> {
 
 impl<S, U, F> AsyncBatchHandle<S, U, F>
 where
-    S: Send + Sync + 'static,
-    U: Send + 'static,
-    F: Fn(&S, usize) -> Result<U, KernelError> + Send + Sync + 'static,
+    S: Send + Sync,
+    U: Send,
+    F: Fn(&S, usize) -> Result<U, KernelError> + Send + Sync,
 {
     /// Helps drain any remaining unclaimed items on the calling thread, waits
     /// for all in-flight background workers to finish, and returns the owned
@@ -213,7 +230,146 @@ impl<S, U, F> Drop for AsyncBatchHandle<S, U, F> {
     }
 }
 
+/// RAII guard that closes and joins any active batches left in a [`BatchScope`]
+/// (including handles leaked via `std::mem::forget`) before the scope exits.
+struct ScopeActiveGuard<'a> {
+    active: &'a Mutex<Vec<Arc<RawBatch>>>,
+}
+
+impl Drop for ScopeActiveGuard<'_> {
+    fn drop(&mut self) {
+        let remaining =
+            std::mem::take(&mut *self.active.lock().unwrap_or_else(PoisonError::into_inner));
+        for raw in remaining {
+            raw.close_and_wait();
+        }
+    }
+}
+
+/// Scope for submitting non-blocking batches that borrow `'env` state and
+/// closures on [`StoreBatchPool`].
+///
+/// Created by [`StoreBatchPool::scope`]. Every parallel batch submitted through
+/// this scope is guaranteed to complete `RawBatch::close_and_wait` before the
+/// enclosing `scope` call returns or unwinds, even if a returned
+/// [`ScopedBatchHandle`] is leaked.
+#[allow(missing_debug_implementations)]
+pub(crate) struct BatchScope<'scope, 'env: 'scope> {
+    pool: &'scope StoreBatchPool,
+    active: &'scope Mutex<Vec<Arc<RawBatch>>>,
+    _scope: PhantomData<&'scope mut &'scope ()>,
+    _env: PhantomData<&'env mut &'env ()>,
+}
+
+/// Handle to a borrowed batch submitted via [`BatchScope::submit`].
+///
+/// Calling [`Self::finish`] or dropping the handle closes and joins any
+/// in-flight background workers and unregisters the batch from the enclosing
+/// [`BatchScope`].
+#[allow(missing_debug_implementations)]
+pub(crate) struct ScopedBatchHandle<'scope, S, U, F> {
+    inner: Option<AsyncBatchHandle<S, U, F>>,
+    scope_active: Option<&'scope Mutex<Vec<Arc<RawBatch>>>>,
+    raw: Option<Arc<RawBatch>>,
+}
+
+impl<S, U, F> ScopedBatchHandle<'_, S, U, F>
+where
+    S: Send + Sync,
+    U: Send,
+    F: Fn(&S, usize) -> Result<U, KernelError> + Send + Sync,
+{
+    /// Helps drain any remaining unclaimed items on the calling thread, waits
+    /// for all in-flight background workers to finish, unregisters the batch
+    /// from the enclosing scope, and returns `state` paired with the ordered
+    /// outputs.
+    pub(crate) fn finish(mut self) -> Result<(S, Vec<U>), KernelError> {
+        let res = match self.inner.take() {
+            Some(inner) => inner.finish(),
+            None => Err(KernelError::Io(io::Error::other(
+                "scoped batch handle already finished",
+            ))),
+        };
+        if let (Some(active), Some(raw)) = (self.scope_active.take(), self.raw.take()) {
+            remove_active(active, &raw);
+        }
+        res
+    }
+}
+
+impl<S, U, F> Drop for ScopedBatchHandle<'_, S, U, F> {
+    fn drop(&mut self) {
+        // Drop `inner` first so `raw.close_and_wait()` completes and `ctx` is
+        // reclaimed before unregistering from the scope.
+        drop(self.inner.take());
+        if let (Some(active), Some(raw)) = (self.scope_active.take(), self.raw.take()) {
+            remove_active(active, &raw);
+        }
+    }
+}
+
+impl<'scope, 'env: 'scope> BatchScope<'scope, 'env> {
+    /// Submits a scope-borrowed batch of `len` indexed tasks for non-blocking
+    /// parallel execution on background workers, returning a
+    /// [`ScopedBatchHandle`] immediately.
+    ///
+    /// Falls back to deferred inline execution when `len == 0`,
+    /// `total_bytes < PARALLEL_MIN_BYTES`, or `self.pool.max_workers() <= 1`.
+    pub(crate) fn submit<S, U, F>(
+        &'scope self,
+        state: S,
+        len: usize,
+        total_bytes: usize,
+        f: F,
+    ) -> ScopedBatchHandle<'scope, S, U, F>
+    where
+        S: Send + Sync + 'scope,
+        U: Send + 'scope,
+        F: Fn(&S, usize) -> Result<U, KernelError> + Send + Sync + 'scope,
+    {
+        // SAFETY: `submit_unchecked` registers `raw` in `self.active` before
+        // enqueueing, and `ScopeActiveGuard` calls `raw.close_and_wait()` on
+        // every remaining active batch before `StoreBatchPool::scope` returns
+        // or unwinds, so workers cannot access `'scope`/`'env` borrows after
+        // the scope ends even if the returned handle is forgotten.
+        let (inner, raw) = unsafe {
+            self.pool
+                .submit_unchecked(state, len, total_bytes, f, Some(self.active))
+        };
+        let scope_active = raw.as_ref().map(|_| self.active);
+        ScopedBatchHandle {
+            inner: Some(inner),
+            scope_active,
+            raw,
+        }
+    }
+}
+
 impl StoreBatchPool {
+    /// Runs `f` with a [`BatchScope`] that allows submitting non-blocking
+    /// batches borrowing `'env` data and closures.
+    ///
+    /// Blocks until every batch submitted within `f` has completed
+    /// `RawBatch::close_and_wait` before returning or unwinding, even if a
+    /// [`ScopedBatchHandle`] is leaked.
+    pub(crate) fn scope<'env, F, R>(&self, f: F) -> R
+    where
+        F: for<'scope> FnOnce(&'scope BatchScope<'scope, 'env>) -> R,
+    {
+        // Declaration order is critical: `_guard` drops after `f(&scope)`
+        // returns or unwinds (and after `scope` ends), closing and joining any
+        // remaining active batches before `'env` borrows can expire.
+        let active = Mutex::new(Vec::new());
+        let _guard = ScopeActiveGuard { active: &active };
+        let scope = BatchScope {
+            pool: self,
+            active: &active,
+            _scope: PhantomData,
+            _env: PhantomData,
+        };
+        f(&scope)
+    }
+
     /// Submits an owned batch of `len` indexed tasks for non-blocking parallel
     /// execution on background workers, returning an [`AsyncBatchHandle`]
     /// immediately.
@@ -232,16 +388,49 @@ impl StoreBatchPool {
         U: Send + 'static,
         F: Fn(&S, usize) -> Result<U, KernelError> + Send + Sync + 'static,
     {
+        // SAFETY: `S`, `U`, and `F` are `'static`, so even if the caller leaks
+        // `AsyncBatchHandle`, no borrowed references can dangle.
+        let (handle, _) = unsafe { self.submit_unchecked(state, len, total_bytes, f, None) };
+        handle
+    }
+
+    /// Shared submission path for owned (`'static`) and scoped (`'env`) batches.
+    ///
+    /// # Safety
+    ///
+    /// The caller must guarantee that either `S`, `U`, and `F` are `'static`,
+    /// or `scope_active` is guarded by a [`ScopeActiveGuard`] that calls
+    /// `RawBatch::close_and_wait()` on all registered batches before any
+    /// borrowed lifetimes in `S`, `U`, or `F` end.
+    unsafe fn submit_unchecked<S, U, F>(
+        &self,
+        state: S,
+        len: usize,
+        total_bytes: usize,
+        f: F,
+        scope_active: Option<&Mutex<Vec<Arc<RawBatch>>>>,
+    ) -> (AsyncBatchHandle<S, U, F>, Option<Arc<RawBatch>>)
+    where
+        S: Send + Sync,
+        U: Send,
+        F: Fn(&S, usize) -> Result<U, KernelError> + Send + Sync,
+    {
         if len == 0 || total_bytes < PARALLEL_MIN_BYTES || self.max_workers() <= 1 {
-            return AsyncBatchHandle {
-                inner: Some(AsyncBatchInner::Inline { state, len, f }),
-            };
+            return (
+                AsyncBatchHandle {
+                    inner: Some(AsyncBatchInner::Inline { state, len, f }),
+                },
+                None,
+            );
         }
         let bg_workers = self.ensure_workers(len);
         if bg_workers == 0 {
-            return AsyncBatchHandle {
-                inner: Some(AsyncBatchInner::Inline { state, len, f }),
-            };
+            return (
+                AsyncBatchHandle {
+                    inner: Some(AsyncBatchInner::Inline { state, len, f }),
+                },
+                None,
+            );
         }
 
         let boxed = Box::new(OwnedTypedBatch {
@@ -272,10 +461,23 @@ impl StoreBatchPool {
             done_cv: Condvar::new(),
         });
 
+        // Register in `scope_active` BEFORE enqueueing so every published
+        // batch is tracked even if enqueueing or subsequent code unwinds.
+        if let Some(active) = scope_active {
+            active
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Arc::clone(&raw));
+        }
+
         self.enqueue_raw(Arc::clone(&raw), len);
 
-        AsyncBatchHandle {
-            inner: Some(AsyncBatchInner::Parallel { raw, ctx }),
-        }
+        let raw_out = scope_active.map(|_| Arc::clone(&raw));
+        (
+            AsyncBatchHandle {
+                inner: Some(AsyncBatchInner::Parallel { raw, ctx }),
+            },
+            raw_out,
+        )
     }
 }

@@ -604,6 +604,8 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
             ])
             self.assertEqual(loaded[1]["compressionLevel"], 0)
             self.assertEqual(loaded[1]["retentionDays"], 1)
+            self.assertEqual(loaded[3]["compressionLevel"], 0)
+            self.assertEqual(loaded[3]["retentionDays"], 1)
             self.assertEqual(pna.parse_upload_extra_artifacts(["a=b/c"]), [("a", "b/c")])
             with self.assertRaises(pna.PartitionArchiveError):
                 pna.parse_upload_extra_artifacts(["missing_equals"])

@@ -899,9 +899,10 @@ jobs:
         id: build_archive
         env:
           SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
-          LINUX_TEST_PACKAGES: ${{ (github.event_name == 'pull_request' && !(startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.e5 != 'true' && needs.scope.outputs.binary_replay != 'true') && needs.scope.outputs.linux_test_packages || 'workspace' }}
+          BUILD_ORD: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' || needs.scope.outputs.verify_proof_action == 'true' || needs.scope.outputs.verify_provenance_action == 'true' || needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.ord_mcp == 'true' || needs.scope.outputs.vscode_extension == 'true' || needs.scope.outputs.neovim_plugin == 'true' }}
+          LINUX_TEST_PACKAGES: ${{ (github.event_name == 'pull_request' && !(startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.linux_test_packages || 'workspace' }}
         run: |
-          scripts/check.sh --ci-build --scope-e5 "${SCOPE_E5}" --packages "${LINUX_TEST_PACKAGES}" --binaries-metadata-json "${RUNNER_TEMP}/linux-binaries-metadata.json" --cargo-metadata-json "${RUNNER_TEMP}/linux-cargo-metadata.json" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
+          scripts/check.sh --ci-build --scope-e5 "${SCOPE_E5}" --build-ord "${BUILD_ORD}" --packages "${LINUX_TEST_PACKAGES}" --binaries-metadata-json "${RUNNER_TEMP}/linux-binaries-metadata.json" --cargo-metadata-json "${RUNNER_TEMP}/linux-cargo-metadata.json" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
           python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/target-cache-marker.json" --min-duration-seconds 150
       - name: Stage cargo-nextest and qualification adapter for archive artifact
         run: |
@@ -912,11 +913,12 @@ jobs:
         env:
           SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
           LINUX_SHARD_COUNT: ${{ needs.scope.outputs.linux_shard_count || '4' }}
-          LINUX_TEST_PACKAGES: ${{ (github.event_name == 'pull_request' && !(startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.e5 != 'true' && needs.scope.outputs.binary_replay != 'true') && needs.scope.outputs.linux_test_packages || 'workspace' }}
+          LINUX_TEST_PACKAGES: ${{ (github.event_name == 'pull_request' && !(startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.linux_test_packages || 'workspace' }}
         run: |
           plan_args=(
             --dump-shard-plan
             --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json"
+            --binaries-metadata-json "${RUNNER_TEMP}/linux-binaries-metadata.json"
             --shard-count "${LINUX_SHARD_COUNT}"
             --shard-weights .config/linux-shard-weights.json
             --output "${RUNNER_TEMP}/linux-shard-plan.json"
@@ -994,12 +996,6 @@ jobs:
                 "retentionDays": 1
               },
               {
-                "name": "linux-qualification-adapter",
-                "enabled": ${{ needs.scope.outputs.linux_fault == 'true' && needs.scope.outputs.linux_no_default == 'true' }},
-                "paths": ["target/debug/pqvcs-feature-qualification-adapter"],
-                "retentionDays": 1
-              },
-              {
                 "name": "linux-e5-test-adapter",
                 "enabled": ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }},
                 "paths": ["target/debug/pqvcs-e5-test-adapter"],
@@ -1007,7 +1003,7 @@ jobs:
               },
               {
                 "name": "linux-ord-binary",
-                "enabled": ${{ needs.scope.outputs.linux_test_packages == 'workspace' || contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,') }},
+                "enabled": ${{ needs.scope.outputs.linux_test_packages == 'workspace' || contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,') || needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' || needs.scope.outputs.verify_proof_action == 'true' || needs.scope.outputs.verify_provenance_action == 'true' || needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.ord_mcp == 'true' || needs.scope.outputs.vscode_extension == 'true' || needs.scope.outputs.neovim_plugin == 'true' }},
                 "paths": ["target/debug/ord"],
                 "retentionDays": 1
               }
@@ -3931,7 +3927,7 @@ jobs:
         if: steps.gate.outputs.verify == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-qualification-adapter
+          name: linux-nextest-helpers
           path: ${{ runner.temp }}/adapter
       - name: Verify merged feature qualification evidence
         if: steps.gate.outputs.verify == 'true'
@@ -4173,7 +4169,9 @@ jobs:
               },
               {
                 "name": "windows-ord-binary",
+                "enabled": ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' || needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true' }},
                 "paths": ["target/debug/ord.exe"],
+                "compressionLevel": 0,
                 "retentionDays": 1
               }
             ]
@@ -6346,7 +6344,9 @@ jobs:
               },
               {
                 "name": "macos-ord-binary",
+                "enabled": ${{ needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true' }},
                 "paths": ["target/debug/ord"],
+                "compressionLevel": 0,
                 "retentionDays": 1
               }
             ]

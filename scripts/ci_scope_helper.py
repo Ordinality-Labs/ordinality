@@ -311,7 +311,6 @@ class HelperDispatcher:
             check_workflow_scoped=scoped,
             cargo_lock_internal_only=lock_internal_only,
             cargo_lock_crates=lock_crates,
-            e5_active=bool(lanes["e5"]),
             weights_path=Path(repo_root) / ".config" / "linux-shard-weights.json",
         )
         linux_pkgs = (
@@ -557,7 +556,6 @@ def format_worker_plan_stdout(
         graph,
         raw_paths,
         **kw,
-        e5_active=bool(lanes["e5"]),
         weights_path=repo_root / ".config" / "linux-shard-weights.json",
     )
     linux_pkgs = (

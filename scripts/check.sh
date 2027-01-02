@@ -4,7 +4,7 @@
 # in step. Usage (from anywhere):
 #   scripts/check.sh [--with-debuginfo] [--compile-only] [features]
 #   scripts/check.sh [--with-debuginfo] --worker <nextest args...>
-#   scripts/check.sh --ci-build (--archive-file <path> | --binaries-metadata-json <path> --cargo-metadata-json <path>) [--packages <csv|workspace>] [--scope-e5 <true|false>] [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
+#   scripts/check.sh --ci-build (--archive-file <path> | --binaries-metadata-json <path> --cargo-metadata-json <path>) [--packages <csv|workspace>] [--scope-e5 <true|false>] [--build-ord <true|false>] [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-static [--scope-linux-rust <true|false>] [--scope-fault <true|false>] [--scope-no-default <true|false>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-doctests [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals|E5> [--archive-file <path>] [--test-list-json <path>] [--evidence-dir <dir>] [--active-units-file <path>] [features]
@@ -24,7 +24,8 @@
 #   --test-list-json path to the precomputed nextest list JSON for --ci-build, --ci-shard, or --ci-lane ProductionRefusals
 #   --firewall-graph-json path to the precomputed Cargo.lock-bound firewall graph JSON for --ci-build or --ci-shard
 #   --evidence-dir   directory for serialized qualification lane evidence JSON files
-#   --scope-e5       whether to build pqvcs-e5-test-adapter in --ci-build (default: true; fails closed on omitted/invalid values)
+#   --scope-e5       whether to build pqvcs-e5-test-adapter and E5 test binaries in --ci-build (default: true; fails closed on omitted/invalid values)
+#   --build-ord      whether to build pqvcs-cli's ord binary selectively in --ci-build (default: false; fails closed when set to any value other than false)
 #   --scope-linux-rust whether to run Rust static checks in --ci-static (default: true; exits non-zero on omitted/invalid values)
 #   --scope-fault    whether to run cargo clippy (fault-injection) in --ci-static (default: true; fails closed on omitted/invalid values)
 #   --scope-no-default whether to run cargo clippy (no default features) in --ci-static (default: true; fails closed on omitted/invalid values)
@@ -58,6 +59,7 @@ evidence_dir=
 active_units_file=
 active_units_file_set=0; refusals_archive_file=""
 ci_build_scope_e5="true"; ci_build_scope_e5_set=0
+ci_build_ord="false"; ci_build_ord_set=0
 ci_packages="workspace"; ci_packages_set=0
 ci_static_scope_linux_rust="true"; ci_static_scope_linux_rust_set=0
 ci_static_scope_fault="true"; ci_static_scope_fault_set=0
@@ -174,6 +176,8 @@ else
                 ;;
             --scope-e5) [[ $# -lt 2 ]] && { echo "--scope-e5 requires a value argument." >&2; exit 2; }; ci_build_scope_e5_set=1; ci_build_scope_e5="${2:-}"; shift 2 ;;
             --scope-e5=*) ci_build_scope_e5_set=1; ci_build_scope_e5="${1#--scope-e5=}"; shift ;;
+            --build-ord) [[ $# -lt 2 ]] && { echo "--build-ord requires a value argument." >&2; exit 2; }; ci_build_ord_set=1; ci_build_ord="${2:-}"; shift 2 ;;
+            --build-ord=*) ci_build_ord_set=1; ci_build_ord="${1#--build-ord=}"; shift ;;
             --packages) [[ $# -lt 2 || -z "${2:-}" ]] && { echo "--packages requires a comma-separated crate list or 'workspace'." >&2; exit 2; }; ci_packages_set=1; ci_packages="$2"; shift 2 ;;
             --packages=*) val="${1#--packages=}"; [[ -z "$val" ]] && { echo "--packages requires a comma-separated crate list or 'workspace'." >&2; exit 2; }; ci_packages_set=1; ci_packages="$val"; shift ;;
             --scope-linux-rust) [[ $# -lt 2 ]] && { echo "--scope-linux-rust requires true or false." >&2; exit 2; }; ci_static_scope_linux_rust_set=1; ci_static_scope_linux_rust="${2:-}"; shift 2 ;;
@@ -277,6 +281,7 @@ if [[ -n "$ci_build" && -z "$archive_file" && -z "$binaries_metadata_json" ]]; t
     exit 2
 fi
 if [[ "$ci_build_scope_e5_set" -eq 1 && -z "$ci_build" ]]; then echo "--scope-e5 requires --ci-build." >&2; exit 2; fi
+if [[ "$ci_build_ord_set" -eq 1 && -z "$ci_build" ]]; then echo "--build-ord requires --ci-build." >&2; exit 2; fi
 if [[ "$ci_packages_set" -eq 1 && -z "$ci_build" && -z "$ci_shard" ]]; then echo "--packages requires --ci-build or --ci-shard." >&2; exit 2; fi
 if [[ ( "$ci_static_scope_linux_rust_set" -eq 1 || "$ci_static_scope_fault_set" -eq 1 || "$ci_static_scope_no_default_set" -eq 1 || "$ci_static_scope_sign_https_set" -eq 1 || "$ci_static_scope_firewall_provenance_set" -eq 1 || "$ci_static_scope_clippy_packages_set" -eq 1 ) && -z "$ci_static" ]]; then
     echo "--scope-linux-rust, --scope-fault, --scope-no-default, --scope-sign-https, --scope-firewall-provenance, and --scope-clippy-packages require --ci-static." >&2

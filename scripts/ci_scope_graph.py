@@ -689,8 +689,7 @@ def compute_static_clippy_plan_for_graph(graph: WorkspaceGraph, paths: Iterable[
     return StaticClippyPlan(False, packages, flags["no_default_clippy"], flags["sign_https_clippy"], flags["firewall_provenance_clippy"])
 
 
-def compute_linux_test_plan_for_graph(graph: WorkspaceGraph, paths: Iterable[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = (), e5_active: bool = False, weights_path: Path | None = None) -> LinuxTestPlan:
-    if e5_active: return LinuxTestPlan(True, (), 4, "[1,2,3,4]")
+def compute_linux_test_plan_for_graph(graph: WorkspaceGraph, paths: Iterable[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = (), weights_path: Path | None = None) -> LinuxTestPlan:
     fail_closed, packages, _ = _collect_scoped_reverse_closure(graph, paths, check_workflow_scoped=check_workflow_scoped, include_runtime_fixtures=True, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
     if fail_closed or not packages: return LinuxTestPlan(True, (), 4, "[1,2,3,4]")
     shard_count = compute_linux_shard_count(packages, weights_path=weights_path)
@@ -700,8 +699,7 @@ def compute_linux_test_plan_for_graph(graph: WorkspaceGraph, paths: Iterable[str
 def compute_linux_test_plan(repo_root: Path, paths: Iterable[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> LinuxTestPlan:
     resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
     path_list = list(paths)
-    lanes = classify_secondary_lanes_for_graph(resolved_graph, path_list, check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
-    return compute_linux_test_plan_for_graph(resolved_graph, path_list, check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates, e5_active=bool(lanes["e5"]), weights_path=repo_root / ".config" / "linux-shard-weights.json")
+    return compute_linux_test_plan_for_graph(resolved_graph, path_list, check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates, weights_path=repo_root / ".config" / "linux-shard-weights.json")
 
 
 def _compute_pr_core_plan_for_graph(graph: WorkspaceGraph, paths: Iterable[str], *, roots: frozenset[str], max_shards: int, shard_counter, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = (), ensure_cli: bool = False, weights_path: Path | None = None) -> PrCoreTestPlan:
@@ -830,7 +828,7 @@ def main(argv: list[str] | None = None) -> int:
     static_clippy = compute_static_clippy_plan_for_graph(graph, raw_paths, **kw)
     static_pkgs = "workspace" if (static_clippy.fail_closed or not static_clippy.packages) else ",".join(static_clippy.packages)
     print(f"static_clippy_packages={static_pkgs}\nno_default_clippy={'true' if static_clippy.no_default_clippy else 'false'}\nsign_https_clippy={'true' if static_clippy.sign_https_clippy else 'false'}\nfirewall_provenance_clippy={'true' if static_clippy.firewall_provenance_clippy else 'false'}")
-    linux_test = compute_linux_test_plan_for_graph(graph, raw_paths, **kw, e5_active=bool(lanes["e5"]), weights_path=repo_root / ".config" / "linux-shard-weights.json")
+    linux_test = compute_linux_test_plan_for_graph(graph, raw_paths, **kw, weights_path=repo_root / ".config" / "linux-shard-weights.json")
     linux_pkgs = "workspace" if (linux_test.fail_closed or not linux_test.packages) else ",".join(linux_test.packages)
     print(f"linux_test_packages={linux_pkgs}\nlinux_shard_matrix={linux_test.shard_matrix}\nlinux_shard_count={linux_test.shard_count}")
     win_pr = compute_windows_pr_core_plan_for_graph(graph, raw_paths, **kw, weights_path=repo_root / ".config" / "windows-shard-weights.json")

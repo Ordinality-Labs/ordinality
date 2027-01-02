@@ -356,6 +356,7 @@ function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$sha
     }
     $scheduleUnits.Sort([System.Comparison[object]]{
         param($a, $b)
+        $cmp = $a.AffinityShards.Count.CompareTo($b.AffinityShards.Count); if ($cmp -ne 0) { return $cmp }
         $cmp = $b.WeightMs.CompareTo($a.WeightMs); if ($cmp -ne 0) { return $cmp }
         $cmp = $a.GroupLimit.CompareTo($b.GroupLimit); if ($cmp -ne 0) { return $cmp }
         $cmp = [System.StringComparer]::Ordinal.Compare($a.TieHex, $b.TieHex); if ($cmp -ne 0) { return $cmp }
@@ -422,9 +423,10 @@ function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$sha
 
             $candWorkMakespan = $simGlobalMax
             foreach ($gName in $groupNames) { if ($simGroupMax[$gName] -gt $candWorkMakespan) { $candWorkMakespan = $simGroupMax[$gName] } }
-            $candMakespan = $shardOverheads[$s] + $(if ($simM7) { $m7ProbeOverheadMs } else { [long]0 }) + $candWorkMakespan
+            $candOverheadMs = $shardOverheads[$s] + $(if ($simM7) { $m7ProbeOverheadMs } else { [long]0 })
+            $candMakespan = $candOverheadMs + $candWorkMakespan
             $candPeak = if ($candMakespan -gt $globalMaxMakespan) { $candMakespan } else { $globalMaxMakespan }
-            $candTotalWork = $shardTotalWork[$s] + $unit.WeightMs
+            $candTotalWork = $shardTotalWork[$s] + $unit.WeightMs + ($candOverheadMs * [long]$effectiveRunnerThreads)
             $candDist = ($s - $unit.PreferredShard + $shardCount) % $shardCount
 
             $isBetter = ($candPeak -lt $bestPeak) -or ($candPeak -eq $bestPeak -and (($candGroupWork -lt $bestGroupWork) -or ($candGroupWork -eq $bestGroupWork -and (($candTotalWork -lt $bestTotalWork) -or ($candTotalWork -eq $bestTotalWork -and (($candMakespan -lt $bestMakespan) -or ($candMakespan -eq $bestMakespan -and $candDist -lt $bestDist)))))))
