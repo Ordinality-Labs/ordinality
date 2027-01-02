@@ -117,7 +117,7 @@ fn execute_fast_path_in_process(
         Presentation::resolve_with_tty_probes_and_prefs(
             fast.color,
             fast.no_pager,
-            None,
+            fast.time,
             false,
             fast.verbosity(),
             &startup.ui_prefs,
