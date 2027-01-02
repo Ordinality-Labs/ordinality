@@ -316,7 +316,9 @@ impl RootsManager {
     ///
     /// Precedence:
     /// 1. Explicit `--repo` CLI flag (`explicit_repo`)
-    /// 2. Explicit per-call `root` argument (`per_call_root`, validated `file://` URI)
+    /// 2. Explicit per-call `root` argument (`per_call_root`, validated `file://` URI
+    ///    confined to discovered MCP roots when roots are supported/present, or to
+    ///    canonicalized `fallback_dir` otherwise)
     /// 3. Single discovered MCP root
     /// 4. Current working directory fallback (`fallback_dir`)
     ///
@@ -343,6 +345,14 @@ impl RootsManager {
                     Some(json!({ "root": root_uri })),
                 )
             })?;
+            let roots = self.snapshot_roots();
+            self.verify_per_call_root_containment(
+                root_uri,
+                &canonical,
+                &roots,
+                fallback_dir,
+                command,
+            )?;
             return Ok(canonical);
         }
 
@@ -367,5 +377,86 @@ impl RootsManager {
                 ))
             }
         }
+    }
+
+    fn verify_per_call_root_containment(
+        &self,
+        root_uri: &str,
+        canonical: &Path,
+        roots: &[DiscoveredRoot],
+        fallback_dir: &Path,
+        command: &str,
+    ) -> Result<(), ClientError> {
+        if self.client_supports_roots() || !roots.is_empty() {
+            if roots
+                .iter()
+                .any(|root| canonical.starts_with(&root.canonical_path))
+            {
+                return Ok(());
+            }
+            let uris: Vec<String> = roots.iter().map(|r| r.uri.clone()).collect();
+            let (message, hint) = if uris.is_empty() {
+                (
+                    format!(
+                        "requested root `{root_uri}` is not allowed because no MCP roots are currently authorized"
+                    ),
+                    "ensure the MCP client exposes at least one allowed root via `roots/list`, or omit `root`"
+                        .to_owned(),
+                )
+            } else {
+                let listed = uris.join(", ");
+                (
+                    format!(
+                        "requested root `{root_uri}` is outside the allowed MCP roots ({listed})"
+                    ),
+                    format!(
+                        "pass `root` set to one of the allowed MCP root URIs (or a subdirectory): {listed}"
+                    ),
+                )
+            };
+            return Err(ClientError::root_error(
+                command,
+                "root_not_allowed",
+                message,
+                hint,
+                Some(json!({
+                    "root": root_uri,
+                    "allowed_roots": uris,
+                })),
+            ));
+        }
+
+        let canonical_fallback = fs::canonicalize(fallback_dir).map_err(|err| {
+            ClientError::root_error(
+                command,
+                "root_not_allowed",
+                format!(
+                    "requested root `{root_uri}` cannot be verified because the server fallback directory cannot be resolved: {err}"
+                ),
+                "omit `root` or start `ord-mcp` in an existing repository directory",
+                Some(json!({
+                    "root": root_uri,
+                    "allowed_roots": [],
+                })),
+            )
+        })?;
+
+        if canonical.starts_with(&canonical_fallback) {
+            return Ok(());
+        }
+
+        let fallback_uri = path_to_file_uri(&canonical_fallback);
+        Err(ClientError::root_error(
+            command,
+            "root_not_allowed",
+            format!(
+                "requested root `{root_uri}` is outside the allowed server root ({fallback_uri})"
+            ),
+            format!("pass `root` set to `{fallback_uri}` (or a subdirectory), or omit `root`"),
+            Some(json!({
+                "root": root_uri,
+                "allowed_roots": [fallback_uri],
+            })),
+        ))
     }
 }
