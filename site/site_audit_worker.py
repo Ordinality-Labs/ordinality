@@ -597,6 +597,9 @@ for (const [alias, needle] of [
   if (res.status !== 200 || res.cc !== IMMUTABLE_CC) errors.push(`GET ${fp}: expected 200 immutable, got ${res.status} cc=${res.cc}`);
   if (res.text.includes('schema_version')) errors.push(`GET ${fp}: contains legacy schema_version`);
   if (!res.text.includes(needle)) errors.push(`GET ${fp}: missing expected content ${needle}`);
+  if (alias === '/assets/site-try.js' && res.text.includes('OrdCliEnvelope')) {
+    errors.push(`GET ${fp}: must not bundle unused OrdCliEnvelope`);
+  }
 }
 
 const method405 = await check('/', 'POST');

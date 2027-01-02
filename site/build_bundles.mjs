@@ -126,7 +126,6 @@ export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtur
   const siteTryEngineRaw = read('site-try-engine.js');
   const siteTryRaw = read('site-try.js');
   const sitePagesRaw = read('site-pages.js');
-  const cliEnvelopeRaw = read('../docs/prototypes/cli-envelope.js');
   const siteBillingRaw = read('site-billing.js');
 
   const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
@@ -140,7 +139,7 @@ export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtur
 
   const coreSiteJs = `${stripTaggedSections(siteJsRaw, 'workflow-only').replace(fixturesMarker, '{}')}\n${stripTaggedSections(siteWidgetsRaw, 'workflow-only')}`;
   const workflowJs = `${extractTaggedSections(siteWidgetsRaw, 'workflow-only', 'site/site-widgets.js')}\n${extractTaggedSections(siteJsRaw, 'workflow-only', 'site/site.js').replace(wfFixturesMarker, () => JSON.stringify(workflowProofFixtures))}`;
-  const tryJs = `${cliEnvelopeRaw}\n;\n${siteTryEngineRaw}\n${siteTryRaw}`;
+  const tryJs = `${siteTryEngineRaw}\n${siteTryRaw}`;
   const docsJs = stripTaggedSections(sitePagesRaw, 'status-only');
   const statusJs = stripTaggedSections(sitePagesRaw, 'docs-only');
   const cliFixturesJs = `window.__ORD_CLI_FIXTURES__=${JSON.stringify(tryFixtures)};`;
