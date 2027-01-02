@@ -8,30 +8,20 @@ import unittest
 from pathlib import Path
 
 try:
+    from scripts.automation.ci_scope_automation_head_test import CiScopeAutomationHeadMixin
     from scripts.automation.ci_scope_test_support import (
-        CHECK_WORKFLOW,
-        CiScopeTestBase,
-        ROOT,
-        SCRIPT,
-        ZERO_OID,
-        extract_referenced_repo_paths,
-        git,
+        CHECK_WORKFLOW, CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, extract_referenced_repo_paths, git,
     )
     from scripts.automation import path_maps
 except ModuleNotFoundError:
+    from ci_scope_automation_head_test import CiScopeAutomationHeadMixin
     from ci_scope_test_support import (
-        CHECK_WORKFLOW,
-        CiScopeTestBase,
-        ROOT,
-        SCRIPT,
-        ZERO_OID,
-        extract_referenced_repo_paths,
-        git,
+        CHECK_WORKFLOW, CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, extract_referenced_repo_paths, git,
     )
     import path_maps
 
 
-class CiScopeAutomationRunnerTest(CiScopeTestBase):
+class CiScopeAutomationRunnerTest(CiScopeAutomationHeadMixin, CiScopeTestBase):
     _bindings_cache: dict[Path, dict[str, frozenset[str]]] = {}
     _resolved_automation_dir: Path = (ROOT / "scripts" / "automation").resolve()
     def test_classify_stdin_newly_classified_automation_paths(self) -> None:
@@ -499,7 +489,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [".github/workflows/check.yml"],
                 [
                     "test_aws_lc_prefix", "test_batch_upload_artifacts", "test_cancel_closed_pr_runs",
-                    "test_check_archive_bin_allowlist", "test_check_workflow_runner_guard",
+                    "test_check_archive_bin_allowlist", "test_check_workflow_modularization", "test_check_workflow_runner_guard",
                     "test_ci_scope_action_cold", "test_ci_scope_automation_runner", "test_ci_scope_cross_os_pr_lanes", "test_ci_scope_linux_pr",
                     "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes", "test_ci_scope_sentry_sidecar", "test_ci_scope_static_clippy",

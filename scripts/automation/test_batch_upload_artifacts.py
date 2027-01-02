@@ -14,14 +14,20 @@ ACTION_DIR = ROOT / "actions" / "batch-upload-artifacts"
 
 
 def _extract_job_body(workflow_text: str, job_name: str) -> str:
-    match = re.search(
-        rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-        workflow_text,
-        flags=re.MULTILINE | re.DOTALL,
-    )
-    if match is None:
-        raise AssertionError(f"missing job '{job_name}' in {CHECK_WORKFLOW}")
-    return match.group(1)
+    suite_texts = [workflow_text]
+    for name in ("windows-checks.yml", "macos-checks.yml", "linux-action-tests.yml", "linux-satellites.yml"):
+        p = CHECK_WORKFLOW.parent / name
+        if p.is_file():
+            suite_texts.append(p.read_text(encoding="utf-8"))
+    for text in suite_texts:
+        match = re.search(
+            rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        if match is not None:
+            return match.group(1)
+    raise AssertionError(f"missing job '{job_name}' in check workflow suite")
 
 
 def _extract_batch_manifest(job_body: str) -> str:
