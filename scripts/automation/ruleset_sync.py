@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify or synchronize GitHub repository ruleset 29454572 on main.
 
-Shared contract and CLI for enforcing the five unconditional GitHub Actions
+Shared contract and CLI for enforcing the six unconditional GitHub Actions
 required status checks bound to integration_id 15368 with
 strict_required_status_checks_policy disabled (the Mergify merge queue
 handles freshness/ordering without forcing every open PR to rebase and

@@ -107,8 +107,7 @@ pub(super) fn emit_dry_run(
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     if ctx.is_json() {
-        let rendered = encode_archive_dry_run_json(summary);
-        return print(&rendered, ctx);
+        return print_archive_dry_run_json(ctx, summary);
     }
     if !ctx.presentation().is_quiet() {
         let entry_word = if summary.entry_count == 1 {
@@ -158,8 +157,7 @@ pub(super) fn emit_written_summary(
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     if ctx.is_json() {
-        let rendered = encode_archive_json(summary);
-        return print(&rendered, ctx);
+        return print_archive_json(ctx, summary);
     }
     if !ctx.presentation().is_quiet() {
         let line = format!(
@@ -181,11 +179,8 @@ pub(super) fn emit_written_summary(
     Ok(())
 }
 
-fn encode_archive_json(summary: &ArchiveSummary) -> String {
-    let capacity = 256usize
-        .saturating_add(summary.output_display.len())
-        .saturating_add(summary.submodules.len().saturating_mul(32));
-    json::success_stream("archive", capacity, |w| {
+fn print_archive_json(ctx: &RunContext, summary: &ArchiveSummary) -> Result<(), CliError> {
+    json::print_success_stream(ctx, "archive", |w| {
         w.object(|data| {
             data.field_str("revision", &summary.revision_hex);
             data.field_str("format", summary.format.as_str());
@@ -202,11 +197,11 @@ fn encode_archive_json(summary: &ArchiveSummary) -> String {
     })
 }
 
-pub(super) fn encode_archive_dry_run_json(summary: &ArchiveDryRunSummary) -> String {
-    let capacity = 256usize
-        .saturating_add(summary.output_display.len())
-        .saturating_add(summary.submodules.len().saturating_mul(32));
-    json::success_stream("archive", capacity, |w| {
+pub(super) fn print_archive_dry_run_json(
+    ctx: &RunContext,
+    summary: &ArchiveDryRunSummary,
+) -> Result<(), CliError> {
+    json::print_success_stream(ctx, "archive", |w| {
         w.object(|data| {
             data.field_bool("dry_run", true);
             data.field_str("revision", &summary.revision_hex);

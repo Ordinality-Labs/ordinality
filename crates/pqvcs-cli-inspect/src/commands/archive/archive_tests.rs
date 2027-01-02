@@ -9,7 +9,7 @@ use super::crc32::Crc32;
 use super::deflate::DeflateWriter;
 use super::gzip_writer::GzipWriter;
 use super::output::{
-    confirm_overwrite, emit_submodule_warning, encode_archive_dry_run_json, ensure_stdout_allowed,
+    confirm_overwrite, emit_submodule_warning, ensure_stdout_allowed, print_archive_dry_run_json,
     ArchiveDryRunSummary,
 };
 use super::tar_writer::TarWriter;
@@ -261,7 +261,11 @@ fn dry_run_json_and_human_submodule_warning_formatting() {
         entry_count: 4,
         submodules: vec!["vendor/a".to_owned(), "vendor/b".to_owned()],
     };
-    let rendered = encode_archive_dry_run_json(&summary);
+    let json_out = OutputBuffer::default();
+    let json_ctx = RunContext::without_directory(Presentation::json())
+        .with_output_buffers(json_out.clone(), OutputBuffer::default());
+    print_archive_dry_run_json(&json_ctx, &summary).unwrap();
+    let rendered = String::from_utf8(json_out.take_bytes()).unwrap();
     assert!(rendered.contains("\"dry_run\":true"), "{rendered}");
     assert!(rendered.contains("\"would_overwrite\":true"), "{rendered}");
     assert!(rendered.contains("\"format\":\"tar.gz\""), "{rendered}");
