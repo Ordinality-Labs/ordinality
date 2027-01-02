@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 
-use super::super::log::{print, print_paged};
+use super::super::log::print_paged;
 use super::super::RunContext;
 use super::bytes_to_json_str;
 use crate::display::escape;
@@ -20,11 +20,7 @@ pub(super) fn emit_list_output(
 ) -> Result<(), CliError> {
     if ctx.is_json() {
         let rev_hex = hex::encode(rev_id.digest());
-        let paths_bytes: usize = matched_entries.iter().fold(0usize, |acc, (p, _)| {
-            acc.saturating_add(p.len()).saturating_add(3)
-        });
-        let capacity = 256usize.saturating_add(paths_bytes);
-        let out = json::success_stream("file list", capacity, |w| {
+        return json::print_success_stream(ctx, "file list", |w| {
             w.object(|data| {
                 data.field_str("revision", &rev_hex);
                 data.field_array("files", |arr| {
@@ -41,7 +37,6 @@ pub(super) fn emit_list_output(
                 });
             });
         });
-        return print(&out, ctx);
     }
 
     let style = ctx.presentation().style();

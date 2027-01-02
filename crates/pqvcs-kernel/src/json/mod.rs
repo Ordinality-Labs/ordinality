@@ -388,6 +388,20 @@ impl<S: JsonSink> JsonObject<'_, S> {
         write_json_string_to(value, self.out);
     }
 
+    /// Write a string object member by streaming chunks through a closure.
+    pub fn field_str_with<R>(
+        &mut self,
+        key: &str,
+        f: impl FnOnce(&mut JsonString<'_, S>) -> R,
+    ) -> R {
+        self.begin_field(key);
+        self.out.push_char('"');
+        let mut s = JsonString { out: self.out };
+        let result = f(&mut s);
+        self.out.push_char('"');
+        result
+    }
+
     /// Write a nullable string object member (`null` when `None`).
     pub fn field_opt_str(&mut self, key: &str, value: Option<&str>) {
         self.begin_field(key);
@@ -427,6 +441,19 @@ impl<S: JsonSink> JsonObject<'_, S> {
         let result = f(&mut arr);
         self.out.push_char(']');
         result
+    }
+}
+
+/// Scoped streaming writer for chunks inside an open JSON string literal.
+#[derive(Debug)]
+pub struct JsonString<'a, S = String> {
+    out: &'a mut S,
+}
+
+impl<S: JsonSink> JsonString<'_, S> {
+    /// Append a UTF-8 slice, escaping any JSON-special or control characters.
+    pub fn push_str(&mut self, value: &str) {
+        write_json_string_body_to(value, self.out);
     }
 }
 
@@ -575,6 +602,11 @@ pub fn write_json_string(value: &str, out: &mut String) {
 
 fn write_json_string_to<S: JsonSink>(value: &str, out: &mut S) {
     out.push_char('"');
+    write_json_string_body_to(value, out);
+    out.push_char('"');
+}
+
+fn write_json_string_body_to<S: JsonSink>(value: &str, out: &mut S) {
     let bytes = value.as_bytes();
     let mut start = 0usize;
     for (idx, &b) in bytes.iter().enumerate() {
@@ -604,7 +636,6 @@ fn write_json_string_to<S: JsonSink>(value: &str, out: &mut S) {
     {
         out.push_str(tail);
     }
-    out.push_char('"');
 }
 
 fn write_success_envelope_into<S: JsonSink>(
