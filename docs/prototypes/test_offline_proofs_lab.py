@@ -202,6 +202,102 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             assert interactive_counts["checkButtons"] == 5, interactive_counts
             assert interactive_counts["jsonButtons"] >= 8, interactive_counts
 
+            # 8b. History Bundles (.ordb) air-gapped transfer mode E2E
+            page.click("#proof-mode-ordb-btn")
+            page.wait_for_selector("#proof-ordb-center:not(.is-hidden)")
+            assert page.locator("#proof-mode-ordb-btn").get_attribute("aria-pressed") == "true"
+            assert "is-hidden" in (page.locator("#proof-ocp-center").get_attribute("class") or "")
+
+            overflow_ordb = page.evaluate(
+                "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
+            )
+            assert overflow_ordb <= 0, f"Horizontal overflow in .ordb mode at 1280x800: {overflow_ordb}px"
+
+            assert page.locator("#ordb-bundles-count").text_content().strip() == "3"
+            assert page.locator("#ordb-detail-title").text_content().strip() == "release-v2.4.ordb"
+            assert page.locator("#ordb-detail-verdict").text_content().strip() == "VERIFIED (EXIT 0)"
+
+            refs_text = page.locator("#ordb-refs-tbody").text_content() or ""
+            assert "feat/auth-v2 -> incoming/feat/auth-v2" in refs_text, refs_text
+            assert "v2.4.0-rc1" in refs_text and "(Trusted)" in refs_text, refs_text
+
+            ordb_json_list = page.locator("#ordb-json-viewer").text_content() or ""
+            assert '"command": "bundle list-refs"' in ordb_json_list, ordb_json_list
+            assert '"version": "ordinality-bundle/v2"' in ordb_json_list, ordb_json_list
+
+            if screenshots_dir is not None:
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(screenshots_dir / "ordb-trusted-bundle.png"), full_page=False)
+
+            # Multi-tip --revision targeting enables only when --branch is set
+            assert page.locator("#ordb-revision-select").is_disabled(), "--revision should be disabled when --branch is empty"
+            page.fill("#ordb-branch-input", "review/release-2.4")
+            assert not page.locator("#ordb-revision-select").is_disabled(), "--revision should be enabled for multi-tip bundle when --branch is set"
+            page.select_option("#ordb-revision-select", "ord-chg-8e10c7")
+            page.check("#ordb-import-no-tags")
+            page.check("#ordb-import-force")
+            import_cmd_preview = page.locator("#ordb-import-cmd-preview").text_content() or ""
+            assert "--branch review/release-2.4" in import_cmd_preview and "--revision ord-chg-8e10c7" in import_cmd_preview, import_cmd_preview
+            assert "--no-tags" in import_cmd_preview and "--force" in import_cmd_preview, import_cmd_preview
+
+            page.click("#ordb-simulate-import-btn")
+            assert "IMPORTED (exit 0)" in (page.locator("#ordb-action-feedback").text_content() or "")
+            assert "ord bundle import release-v2.4.ordb" in (page.locator("#cli-log-entries").text_content() or "")
+
+            page.click("#ordb-reverify-btn")
+            ordb_json_verify = page.locator("#ordb-json-viewer").text_content() or ""
+            assert '"command": "bundle verify"' in ordb_json_verify, ordb_json_verify
+            assert "ord bundle verify release-v2.4.ordb --trusted-only --json" in (page.locator("#cli-log-entries").text_content() or "")
+
+            # Untrusted signer bundle: blocked until --allow-untrusted or Trust Key
+            page.click('#ordb-bundles-list button[data-ordb-id="agent-auth-handoff.ordb"]')
+            assert page.locator("#ordb-detail-verdict").text_content().strip() == "UNTRUSTED (EXIT 1)"
+            assert not page.locator("#ordb-flag-allow-untrusted").is_disabled()
+            page.click("#ordb-simulate-import-btn")
+            assert "IMPORT REFUSED (exit 1)" in (page.locator("#ordb-action-feedback").text_content() or "")
+
+            page.click("#ordb-flag-allow-untrusted")
+            assert "--allow-untrusted" in (page.locator("#ordb-import-cmd-preview").text_content() or "")
+            page.click("#ordb-simulate-import-btn")
+            assert "IMPORTED (exit 0)" in (page.locator("#ordb-action-feedback").text_content() or "")
+
+            page.locator("#ordb-signers-list .ordb-trust-key-btn").first.click()
+            assert page.locator("#ordb-detail-verdict").text_content().strip() == "VERIFIED (EXIT 0)"
+            assert "ord key import .ord/signers/contractor-ws-02.pub --local --yes" in (page.locator("#cli-log-entries").text_content() or "")
+
+            # Revoked signer bundle: fail-closed, --allow-untrusted disabled
+            page.click('#ordb-bundles-list button[data-ordb-id="untrusted-vendor.ordb"]')
+            assert page.locator("#ordb-detail-verdict").text_content().strip() == "REVOKED (EXIT 1)"
+            assert page.locator("#ordb-flag-allow-untrusted").is_disabled(), "--allow-untrusted must be disabled for revoked signers"
+            page.click("#ordb-simulate-import-btn")
+            assert "IMPORT REFUSED (exit 1)" in (page.locator("#ordb-action-feedback").text_content() or "")
+            page.click("#ordb-reverify-btn")
+            assert '"revoked_signer"' in (page.locator("#ordb-json-viewer").text_content() or "")
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "ordb-revoked-bundle.png"), full_page=False)
+
+            # + Create builder: ord bundle create
+            page.click("#ordb-create-toggle-btn")
+            page.fill("#ordb-create-revset", "main..airgap-patch")
+            page.fill("#ordb-create-output", "airgap-patch.ordb")
+            page.check("#ordb-create-no-tags")
+            create_preview = page.locator("#ordb-create-cmd-preview").text_content() or ""
+            assert create_preview == "ord bundle create main..airgap-patch --output airgap-patch.ordb --no-tags --json", create_preview
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "ordb-create-builder.png"), full_page=False)
+
+            page.click("#ordb-create-submit-btn")
+            assert page.locator("#ordb-bundles-count").text_content().strip() == "4"
+            assert page.locator("#ordb-detail-title").text_content().strip() == "airgap-patch.ordb"
+            assert "ord bundle create main..airgap-patch --output airgap-patch.ordb --no-tags --json" in (page.locator("#cli-log-entries").text_content() or "")
+
+            # Switch back to Change Proofs (.ocp) cleanly
+            page.click("#proof-mode-ocp-btn")
+            page.wait_for_selector("#proof-ocp-center:not(.is-hidden)")
+            assert page.locator("#proof-detail-verdict").text_content().strip() == "ACCEPTED (EXIT 0)"
+
             # 9. Verify shared OrdCliBuilders PR #7361 defaults, --no-auto-repo refusal, ms timestamps, and subcommand routing
             precondition_checks = page.evaluate(
                 """() => ({
