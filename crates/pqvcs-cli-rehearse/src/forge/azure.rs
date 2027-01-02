@@ -37,6 +37,9 @@ pub(crate) struct AzureDevOpsAdapter;
 
 impl AzureDevOpsAdapter {
     fn native_auth(target: &ForgeTarget) -> Option<ForgeAuth> {
+        if !crate::forge::http::native_transport_available() {
+            return None;
+        }
         resolve_auth(ForgeKind::AzureDevOps, azure_http::host_for(target))
     }
 
