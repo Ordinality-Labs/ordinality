@@ -10,7 +10,7 @@ use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::object::{check_object, Blob, ObjectKind};
 use pqvcs_kernel::{DecodeError, KernelError};
 
-use super::{join, CachedObject, SubtreeConflictSummary, TreeCache};
+use super::{join, CachedObject, SubtreeConflictSummary, TreeBudget, TreeCache};
 use crate::error::CliError;
 
 /// Default bounded window size used by [`TreeCache::prefetch_objects`] and
@@ -24,11 +24,19 @@ const DEFAULT_PREFETCH_BATCH_SIZE: usize = 64;
 const MIN_PREFETCH_TREE_CACHE_CAPACITY: usize = 8;
 
 impl<'a> TreeCache<'a> {
-    /// Returns whether `id` is already memoized as conflict-free.
+    /// Returns whether `id` is already memoized as conflict-free with verified
+    /// [`TreeStats`].
     pub fn is_clean_conflict_summary(&self, id: &ObjectId) -> bool {
         matches!(
             self.conflict_summaries.entries.get(id),
-            Some((SubtreeConflictSummary::Clean(_), _))
+            Some((SubtreeConflictSummary::Clean(Some(_)), _))
+        )
+    }
+
+    pub(super) fn is_clean_subtree(&mut self, id: &ObjectId) -> bool {
+        matches!(
+            self.conflict_summary(id),
+            Some(SubtreeConflictSummary::Clean(_))
         )
     }
 
@@ -119,6 +127,26 @@ impl<'a> TreeCache<'a> {
             .iter()
             .filter(|entry| entry.kind == EntryKind::Directory)
             .map(|entry| &entry.target)
+            .collect();
+        self.prefetch_trees(&candidates);
+    }
+
+    pub(super) fn prefetch_uncached_stats_dirs<'b>(
+        &mut self,
+        ids: impl IntoIterator<Item = &'b ObjectId>,
+        child_depth: usize,
+    ) {
+        if TreeBudget::default().check_depth(child_depth).is_err() {
+            return;
+        }
+        let candidates: Vec<&ObjectId> = ids
+            .into_iter()
+            .filter(|id| {
+                !matches!(
+                    self.stats.entries.get(*id),
+                    Some((Some(s), _)) if !s.needs_exact_depth_at(child_depth)
+                ) && !matches!(self.stats.entries.get(*id), Some((None, _)))
+            })
             .collect();
         self.prefetch_trees(&candidates);
     }

@@ -109,7 +109,7 @@ impl TreeCache<'_> {
             && let Some(base_stats) = self.cached_root_stats(base_root)
             && let Some(orig_tree) = self.try_load(base_root)?
         {
-            let base_clean = self.cached_clean_subtree_stats(base_root).is_some();
+            let base_clean = self.is_clean_subtree(base_root);
             let (entries, delta, changed, added_conflict) =
                 self.apply_dir_children_delta(write_store, &orig_tree, children, 0, 0, base_clean)?;
             if !changed || entries == orig_tree.entries() {
@@ -413,8 +413,8 @@ impl TreeCache<'_> {
                     BaseTree::Inherit => match existing {
                         Some(oe) if oe.kind == EntryKind::Directory => {
                             if let Some(orig_tree) = self.try_load(&oe.target)? {
-                                let sub_base_clean = parent_clean
-                                    || self.cached_clean_subtree_stats(&oe.target).is_some();
+                                let sub_base_clean =
+                                    parent_clean || self.is_clean_subtree(&oe.target);
                                 let (sub_entries, sub_delta, sub_changed, sub_added) = self
                                     .apply_dir_children_delta(
                                         write_store,
@@ -687,6 +687,19 @@ impl TreeCache<'_> {
                 return Ok(None);
             }
         }
+
+        self.prefetch_uncached_stats_dirs(
+            orig_entries
+                .iter()
+                .filter(|entry| {
+                    entry.kind == EntryKind::Directory
+                        && updates
+                            .binary_search_by_key(&entry.name.as_slice(), |&(name, _)| name)
+                            .is_err()
+                })
+                .map(|entry| &entry.target),
+            child_depth,
+        );
 
         let mut out = Vec::with_capacity(orig_entries.len().saturating_add(updates.len()));
         let mut stats = TreeStats::default();

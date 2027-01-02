@@ -56,7 +56,7 @@ impl TreeCache<'_> {
                 EntryKind::Conflict => break,
                 EntryKind::Directory => match self.peek_conflict_summary(&entry.target) {
                     Some(SubtreeConflictSummary::Conflicted) if stop_on_conflicted => break,
-                    Some(SubtreeConflictSummary::Clean(_)) => {}
+                    Some(SubtreeConflictSummary::Clean(Some(_))) => {}
                     _ => candidates.push(&entry.target),
                 },
                 EntryKind::File
@@ -95,13 +95,14 @@ impl TreeCache<'_> {
     /// with per-subtree conflict summary memoization in [`TreeCache`].
     pub fn has_conflict(&mut self, root: &ObjectId) -> Result<bool, CliError> {
         if let Some(summary) = self.conflict_summary(root) {
-            return match summary {
-                SubtreeConflictSummary::Conflicted => Ok(true),
-                SubtreeConflictSummary::Clean(stats) => {
+            match summary {
+                SubtreeConflictSummary::Conflicted => return Ok(true),
+                SubtreeConflictSummary::Clean(Some(stats)) => {
                     stats.check_at(0, 0)?;
-                    Ok(false)
+                    return Ok(false);
                 }
-            };
+                SubtreeConflictSummary::Clean(None) => {}
+            }
         }
         let tree = self.load(root)?;
         let mut budget = TreeBudget::default();
@@ -147,7 +148,7 @@ impl TreeCache<'_> {
                                 );
                                 return Ok(SubtreeConflictSummary::Conflicted);
                             }
-                            SubtreeConflictSummary::Clean(child_stats)
+                            SubtreeConflictSummary::Clean(Some(child_stats))
                                 if !child_stats.needs_exact_depth_at(child_depth) =>
                             {
                                 budget.charge_stats(child_stats, child_depth, child_prefix_len)?;
@@ -172,9 +173,10 @@ impl TreeCache<'_> {
                                 );
                                 return Ok(SubtreeConflictSummary::Conflicted);
                             }
-                            SubtreeConflictSummary::Clean(child_stats) => {
+                            SubtreeConflictSummary::Clean(Some(child_stats)) => {
                                 stats.add_entry(entry.name.len(), Some(child_stats))?;
                             }
+                            SubtreeConflictSummary::Clean(None) => {}
                         }
                     } else {
                         stats.add_entry(entry.name.len(), None)?;
@@ -188,7 +190,7 @@ impl TreeCache<'_> {
                 }
             }
         }
-        let summary = SubtreeConflictSummary::Clean(stats);
+        let summary = SubtreeConflictSummary::Clean(Some(stats));
         self.insert_conflict_summary(tree_id.clone(), summary);
         Ok(summary)
     }
@@ -198,7 +200,7 @@ impl TreeCache<'_> {
     /// [`TreeCache`]'s bounded conflict-summary cache and enforcing
     /// [`TreeBudget`] limits.
     pub fn first_conflict_path(&mut self, root: &ObjectId) -> Result<Option<Vec<u8>>, CliError> {
-        if let Some(SubtreeConflictSummary::Clean(stats)) = self.conflict_summary(root) {
+        if let Some(SubtreeConflictSummary::Clean(Some(stats))) = self.conflict_summary(root) {
             stats.check_at(0, 0)?;
             return Ok(None);
         }
@@ -260,7 +262,7 @@ impl TreeCache<'_> {
             }
         }
 
-        self.insert_conflict_summary(tree_id.clone(), SubtreeConflictSummary::Clean(stats));
+        self.insert_conflict_summary(tree_id.clone(), SubtreeConflictSummary::Clean(Some(stats)));
         Ok(FirstConflictOutcome::Clean(stats))
     }
 
@@ -278,7 +280,7 @@ impl TreeCache<'_> {
                 let child_depth = depth.saturating_add(1);
                 let sep_prefix_len = prefix.len().saturating_add(usize::from(!prefix.is_empty()));
                 let child_prefix_len = sep_prefix_len.saturating_add(entry.name.len());
-                if let Some(SubtreeConflictSummary::Clean(child_stats)) =
+                if let Some(SubtreeConflictSummary::Clean(Some(child_stats))) =
                     self.conflict_summary(&entry.target)
                     && !child_stats.needs_exact_depth_at(child_depth)
                 {
@@ -321,7 +323,7 @@ impl TreeCache<'_> {
         budget: &mut TreeBudget,
         out: &mut Vec<Vec<u8>>,
     ) -> Result<(), CliError> {
-        if let Some(SubtreeConflictSummary::Clean(stats)) = self.conflict_summary(tree_id)
+        if let Some(SubtreeConflictSummary::Clean(Some(stats))) = self.conflict_summary(tree_id)
             && !stats.needs_exact_depth_at(depth)
         {
             budget.charge_stats(stats, depth, prefix.len())?;
@@ -343,7 +345,7 @@ impl TreeCache<'_> {
         budget: &mut TreeBudget,
         out: &mut Vec<Vec<u8>>,
     ) -> Result<(), CliError> {
-        if let Some(SubtreeConflictSummary::Clean(stats)) = self.conflict_summary(tree_id)
+        if let Some(SubtreeConflictSummary::Clean(Some(stats))) = self.conflict_summary(tree_id)
             && !stats.needs_exact_depth_at(depth)
         {
             budget.charge_stats(stats, depth, prefix.len())?;
@@ -390,7 +392,7 @@ impl TreeCache<'_> {
                 }
                 EntryKind::Directory => {
                     let child_prefix_len = sep_prefix_len.saturating_add(entry.name.len());
-                    if let Some(SubtreeConflictSummary::Clean(child_stats)) =
+                    if let Some(SubtreeConflictSummary::Clean(Some(child_stats))) =
                         self.conflict_summary(&entry.target)
                         && !child_stats.needs_exact_depth_at(child_depth)
                     {
@@ -408,11 +410,12 @@ impl TreeCache<'_> {
                             budget,
                             out,
                         )? {
-                            SubtreeConflictSummary::Clean(child_stats) => {
+                            SubtreeConflictSummary::Clean(Some(child_stats)) => {
                                 if let Some(ref mut current_stats) = stats {
                                     current_stats.add_entry(entry.name.len(), Some(child_stats))?;
                                 }
                             }
+                            SubtreeConflictSummary::Clean(None) => {}
                             SubtreeConflictSummary::Conflicted => {
                                 stats = None;
                             }
@@ -432,7 +435,7 @@ impl TreeCache<'_> {
             }
         }
         let summary = match stats {
-            Some(clean_stats) => SubtreeConflictSummary::Clean(clean_stats),
+            Some(clean_stats) => SubtreeConflictSummary::Clean(Some(clean_stats)),
             None => SubtreeConflictSummary::Conflicted,
         };
         self.insert_conflict_summary(tree_id.clone(), summary);

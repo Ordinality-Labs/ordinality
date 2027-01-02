@@ -161,7 +161,7 @@ impl TreeCache<'_> {
         }
         let old = self.load(old_root)?;
         if let Some(base_stats) = self.cached_root_stats(old_root) {
-            let base_clean = self.cached_clean_subtree_stats(old_root).is_some();
+            let base_clean = self.is_clean_subtree(old_root);
             let (entries, delta, added_conflict) =
                 self.patch_level_delta(write_store, Some(&old), &root_patch, 0, base_clean)?;
             let new_stats = delta.apply_to(base_stats)?;
@@ -328,9 +328,7 @@ impl TreeCache<'_> {
                 _ => None,
             };
             let sub_base_clean = match (old_entry, old_sub.as_ref()) {
-                (Some(oe), Some(_)) => {
-                    parent_clean || self.cached_clean_subtree_stats(&oe.target).is_some()
-                }
+                (Some(oe), Some(_)) => parent_clean || self.is_clean_subtree(&oe.target),
                 _ => true,
             };
             let (sub_entries, sub_delta, sub_added_conflict) = self.patch_level_delta(
@@ -418,10 +416,21 @@ impl TreeCache<'_> {
     ) -> Result<(Vec<TreeEntry>, TreeStats, SubtreeConflictState), CliError> {
         TreeBudget::default().check_depth(depth)?;
         let child_depth = depth.saturating_add(1);
+        let old_slice = old.map_or(&[][..], Tree::entries);
+        self.prefetch_uncached_stats_dirs(
+            old_slice
+                .iter()
+                .filter(|entry| {
+                    entry.kind == EntryKind::Directory
+                        && !patch.children.contains_key(entry.name.as_slice())
+                })
+                .map(|entry| &entry.target),
+            child_depth,
+        );
         let mut out = Vec::new();
         let mut stats = TreeStats::default();
         let mut conflict = SubtreeConflictState::Clean;
-        let mut old_entries = old.map_or(&[][..], Tree::entries).iter().peekable();
+        let mut old_entries = old_slice.iter().peekable();
         let mut patch_entries = patch.children.iter().peekable();
 
         while let (Some(&old_entry), Some(&(&patch_name, child_patch))) =
@@ -638,21 +647,10 @@ impl TreeCache<'_> {
         let mut stack = Vec::new();
         let root_frame = make_frame(root_id.clone(), &root_tree, None, initial_depth)?;
         let next_depth = initial_depth.saturating_add(1);
-        if budget.check_depth(next_depth).is_ok() {
-            let candidates: Vec<&ObjectId> = root_frame
-                .pending_dirs
-                .iter()
-                .rev()
-                .map(|(_, id)| id)
-                .filter(|id| {
-                    !matches!(
-                        self.stats.entries.get(*id),
-                        Some((Some(s), _)) if !s.needs_exact_depth_at(next_depth)
-                    ) && !matches!(self.stats.entries.get(*id), Some((None, _)))
-                })
-                .collect();
-            self.prefetch_trees(&candidates);
-        }
+        self.prefetch_uncached_stats_dirs(
+            root_frame.pending_dirs.iter().rev().map(|(_, id)| id),
+            next_depth,
+        );
         stack.push(root_frame);
         loop {
             let mut next_child = None;
@@ -690,21 +688,10 @@ impl TreeCache<'_> {
             if let Some((name_len, child_id, sub_tree, child_depth)) = next_child {
                 let child_frame = make_frame(child_id, &sub_tree, Some(name_len), child_depth)?;
                 let grandchild_depth = child_depth.saturating_add(1);
-                if budget.check_depth(grandchild_depth).is_ok() {
-                    let candidates: Vec<&ObjectId> = child_frame
-                        .pending_dirs
-                        .iter()
-                        .rev()
-                        .map(|(_, id)| id)
-                        .filter(|id| {
-                            !matches!(
-                                self.stats.entries.get(*id),
-                                Some((Some(s), _)) if !s.needs_exact_depth_at(grandchild_depth)
-                            ) && !matches!(self.stats.entries.get(*id), Some((None, _)))
-                        })
-                        .collect();
-                    self.prefetch_trees(&candidates);
-                }
+                self.prefetch_uncached_stats_dirs(
+                    child_frame.pending_dirs.iter().rev().map(|(_, id)| id),
+                    grandchild_depth,
+                );
                 stack.push(child_frame);
                 continue;
             }

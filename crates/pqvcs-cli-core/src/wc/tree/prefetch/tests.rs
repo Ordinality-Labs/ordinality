@@ -10,7 +10,8 @@ use pqvcs_kernel::KernelError;
 
 use crate::wc::state::{Entry, FlatEntries};
 use crate::wc::tree::{
-    build_tree, validate_ord_tree_budget_cached, EmptyDirs, TreeBudget, TreeCache,
+    build_tree, validate_ord_tree_budget_cached, EmptyDirs, TreeBudget, TreeCache, TreePatch,
+    TreeStats,
 };
 
 struct BatchCountingStore<'a> {
@@ -478,5 +479,197 @@ fn missing_and_corrupt_child_dirs_preserve_exact_dfs_error_order() {
     assert!(
         matches!(err, crate::error::CliError::Kernel(KernelError::Decode(_))),
         "must report Decode error on a_corrupt before NotFound on b_missing, got {err:?}"
+    );
+}
+
+#[test]
+fn full_mode_patch_tree_and_splice_into_batch_prefetch_unchanged_siblings() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let mut flat = BTreeMap::new();
+    for d in 0..8usize {
+        for s in 0..2usize {
+            let path = format!("d{d:02}/s{s:02}/file.txt").into_bytes();
+            let b = put_blob(&store, &path);
+            flat.insert(
+                path,
+                Entry {
+                    kind: EntryKind::File,
+                    target: b,
+                },
+            );
+        }
+    }
+    let root = build_tree(&store, &flat).unwrap();
+    let root_tree = Tree::decode(&store.get(&root).unwrap()).unwrap();
+    let unchanged_siblings: Vec<ObjectId> = root_tree
+        .entries()
+        .iter()
+        .filter(|e| e.kind == EntryKind::Directory && e.name.as_slice() != b"d03")
+        .map(|e| e.target.clone())
+        .collect();
+    assert_eq!(unchanged_siblings.len(), 7);
+
+    let edited_blob = put_blob(&store, b"edited-content");
+    let edited_entry = Entry {
+        kind: EntryKind::File,
+        target: edited_blob,
+    };
+
+    // 1. Cold-cache patch_tree (full mode)
+    let counting = BatchCountingStore::new(&store);
+    let mut cache = TreeCache::new(&counting);
+    let mut changes = BTreeMap::new();
+    changes.insert(b"d03/s00/file.txt".to_vec(), Some(edited_entry.clone()));
+    let _patched = cache.patch_tree(&counting, &root, &changes).unwrap();
+    assert!(
+        !counting.batch_sizes().is_empty(),
+        "cold-cache full-mode patch_tree must batch-prefetch uncached unchanged siblings"
+    );
+    let batched = counting.all_batched_ids();
+    let singles: HashSet<ObjectId> = counting.single_gets().into_iter().collect();
+    for sibling in &unchanged_siblings {
+        assert!(
+            batched.contains(sibling),
+            "unchanged sibling {sibling:?} should be prefetched via get_batch in patch_tree"
+        );
+        assert!(
+            !singles.contains(sibling),
+            "unchanged sibling {sibling:?} must not fall back to serial get in patch_tree"
+        );
+    }
+
+    // 2. Cold-cache splice_into (full mode)
+    let counting = BatchCountingStore::new(&store);
+    let mut cache = TreeCache::new(&counting);
+    let _spliced = cache
+        .splice_into(
+            &counting,
+            &root,
+            &[(b"d03/s00/file.txt".to_vec(), TreePatch::Set(edited_entry))],
+        )
+        .unwrap();
+    assert!(
+        !counting.batch_sizes().is_empty(),
+        "cold-cache full-mode splice_into must batch-prefetch uncached unchanged siblings"
+    );
+    let batched = counting.all_batched_ids();
+    let singles: HashSet<ObjectId> = counting.single_gets().into_iter().collect();
+    for sibling in &unchanged_siblings {
+        assert!(
+            batched.contains(sibling),
+            "unchanged sibling {sibling:?} should be prefetched via get_batch in splice_into"
+        );
+        assert!(
+            !singles.contains(sibling),
+            "unchanged sibling {sibling:?} must not fall back to serial get in splice_into"
+        );
+    }
+}
+
+#[test]
+fn full_mode_sibling_prefetch_skips_satisfied_stats_non_tree_and_tiny_cache() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let mut entries = Vec::new();
+    let mut dir_ids = Vec::new();
+    for d in 0..6usize {
+        let b = put_blob(&store, format!("blob-{d}").as_bytes());
+        let sub = put_tree(&store, vec![file_entry(b"file.txt", b)]);
+        dir_ids.push(sub.clone());
+        entries.push(dir_entry(format!("d{d:02}").as_bytes(), sub));
+    }
+    let opaque_blob = put_blob(&store, b"opaque-non-tree");
+    entries.push(dir_entry(b"d_opaque", opaque_blob.clone()));
+    let root = put_tree(&store, entries);
+
+    let edited_entry = Entry {
+        kind: EntryKind::File,
+        target: put_blob(&store, b"updated"),
+    };
+    let satisfied_stats = TreeStats::from_verified_parts(1, 8, 0).unwrap();
+
+    // 1. patch_tree skips directories already satisfied in self.stats and non-tree None entries.
+    let counting = BatchCountingStore::new(&store);
+    let mut cache = TreeCache::new(&counting);
+    for id in dir_ids.iter().take(3) {
+        cache.seed_stats(id.clone(), satisfied_stats);
+    }
+    cache.insert_stats(opaque_blob.clone(), None);
+    let mut changes = BTreeMap::new();
+    changes.insert(b"d05/file.txt".to_vec(), Some(edited_entry.clone()));
+    let _ = cache.patch_tree(&counting, &root, &changes).unwrap();
+    let batched = counting.all_batched_ids();
+    for id in dir_ids.iter().take(3) {
+        assert!(
+            !batched.contains(id),
+            "already-satisfied stats directory {id:?} must not be prefetched in patch_tree"
+        );
+    }
+    assert!(
+        !batched.contains(&opaque_blob),
+        "cached non-tree None directory must not be prefetched in patch_tree"
+    );
+    for id in dir_ids.iter().skip(3).take(2) {
+        assert!(
+            batched.contains(id),
+            "uncached unchanged sibling {id:?} should be prefetched in patch_tree"
+        );
+    }
+
+    // 2. splice_into skips directories already satisfied in self.stats and non-tree None entries.
+    let counting = BatchCountingStore::new(&store);
+    let mut cache = TreeCache::new(&counting);
+    for id in dir_ids.iter().take(3) {
+        cache.seed_stats(id.clone(), satisfied_stats);
+    }
+    cache.insert_stats(opaque_blob.clone(), None);
+    let _ = cache
+        .splice_into(
+            &counting,
+            &root,
+            &[(
+                b"d05/file.txt".to_vec(),
+                TreePatch::Set(edited_entry.clone()),
+            )],
+        )
+        .unwrap();
+    let batched = counting.all_batched_ids();
+    for id in dir_ids.iter().take(3) {
+        assert!(
+            !batched.contains(id),
+            "already-satisfied stats directory {id:?} must not be prefetched in splice_into"
+        );
+    }
+    assert!(
+        !batched.contains(&opaque_blob),
+        "cached non-tree None directory must not be prefetched in splice_into"
+    );
+    for id in dir_ids.iter().skip(3).take(2) {
+        assert!(
+            batched.contains(id),
+            "uncached unchanged sibling {id:?} should be prefetched in splice_into"
+        );
+    }
+
+    // 3. Tiny cache (trees.max_entries < 8) skips batch prefetching entirely.
+    let counting = BatchCountingStore::new(&store);
+    let mut tiny_patch = TreeCache::with_max_entries(&counting, 7);
+    let _ = tiny_patch.patch_tree(&counting, &root, &changes).unwrap();
+    assert!(
+        counting.batch_sizes().is_empty(),
+        "patch_tree must not issue get_batch when trees.max_entries < 8"
+    );
+
+    let counting = BatchCountingStore::new(&store);
+    let mut tiny_splice = TreeCache::with_max_entries(&counting, 7);
+    let _ = tiny_splice
+        .splice_into(
+            &counting,
+            &root,
+            &[(b"d05/file.txt".to_vec(), TreePatch::Set(edited_entry))],
+        )
+        .unwrap();
+    assert!(
+        counting.batch_sizes().is_empty(),
+        "splice_into must not issue get_batch when trees.max_entries < 8"
     );
 }
