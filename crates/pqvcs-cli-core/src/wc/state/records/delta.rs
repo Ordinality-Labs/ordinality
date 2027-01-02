@@ -4,6 +4,24 @@ use std::cmp::Ordering;
 
 use super::{span_slice, PathArenaMap, WcRecord, WcRecords};
 
+#[cfg(test)]
+std::thread_local! {
+    static APPLY_DELTA_TRUSTED_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+impl WcRecords {
+    /// Resets the test-only `apply_delta_trusted` invocation counter on the current thread.
+    pub(in crate::wc::state) fn reset_apply_delta_trusted_count() {
+        APPLY_DELTA_TRUSTED_COUNT.with(|c| c.set(0));
+    }
+
+    /// Returns the number of `apply_delta_trusted` invocations on the current thread.
+    pub(in crate::wc::state) fn apply_delta_trusted_count() -> usize {
+        APPLY_DELTA_TRUSTED_COUNT.with(std::cell::Cell::get)
+    }
+}
+
 impl WcRecords {
     /// Applies a batch of record upserts and deletions while maintaining
     /// strictly ascending path order.
@@ -25,6 +43,8 @@ impl WcRecords {
         upserts: &[(Vec<u8>, WcRecord)],
         deletes: &[Vec<u8>],
     ) {
+        #[cfg(test)]
+        APPLY_DELTA_TRUSTED_COUNT.with(|c| c.set(c.get().saturating_add(1)));
         if upserts.is_empty() && deletes.is_empty() {
             return;
         }
