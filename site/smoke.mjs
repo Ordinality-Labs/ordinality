@@ -501,6 +501,14 @@ assert.ok(
   !tryJsBody.includes('OrdCliEnvelope'),
   `GET ${tryJsPath}: must not bundle unused OrdCliEnvelope`
 );
+const cliFixturesPath = assetRedirects['/assets/site-cli-fixtures.js'];
+const cliFixturesBody = new TextDecoder().decode(bodiesByRoute.get(cliFixturesPath));
+for (const omitted of ['log', 'git-mapping', 'pqvcs-sign', 'ord-tui', 'ord-mcp', 'editors-vscode', 'editors-neovim', 'docs-prototypes']) {
+  assert.ok(
+    !cliFixturesBody.includes(`"${omitted}":`),
+    `GET ${cliFixturesPath}: must not include unused /try/ fixture key ${omitted}`
+  );
+}
 
 const workbenchCoreJsPath = workbenchRouteByAlias.get('/workbench/workbench-core.js');
 const workbenchCoreJs = new TextDecoder().decode(bodiesByRoute.get(workbenchCoreJsPath));
