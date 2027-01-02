@@ -264,7 +264,7 @@ fn load_branch_upstreams(repo: &Repo, idx: &OpIndex) -> HashMap<Vec<u8>, BranchU
     if !has_configured_branch_upstream(&dirs.common_dir) {
         return HashMap::new();
     }
-    let (git, cfg) = match crate::git::config::find_and_read_read_only(repo) {
+    let (git, cfg) = match crate::git::config::find_and_read_best_effort(repo) {
         Ok(crate::git::config::FoundGitConfig::Ready(git, cfg)) => (git, cfg),
         _ => return HashMap::new(),
     };
