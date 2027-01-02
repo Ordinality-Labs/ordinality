@@ -382,7 +382,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
             page.locator("#pr-rehearse-btn").click()
             self.assertIn("ord pr view 1786", page.locator("#pr-cli-output-cmd").text_content() or "")
             rehearse_out = page.locator("#pr-cli-output-pre").text_content() or ""
-            self.assertIn('"command": "pr view"', rehearse_out); self.assertIn('"rehearsal":', rehearse_out)
+            self.assertIn('"command": "pr view"', rehearse_out); self.assertIn('"head_ref":', rehearse_out); self.assertNotIn('"rehearsal":', rehearse_out)
 
             # Keyboard focus visibility on forge toggle buttons (WCAG 2.2 SC 2.4.7)
             page.locator("#pr-forge-github-btn").focus()
@@ -442,7 +442,8 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
             self.assertIn("MR !411", page.locator("#pr-detail-title").text_content() or "")
             page.locator("#pr-merge-btn").click()
             self.assertIn("ord pr merge 411", page.locator("#pr-cli-output-cmd").text_content() or "")
-            self.assertIn('"objects_written": 0', page.locator("#pr-cli-output-pre").text_content() or "")
+            merge_out = page.locator("#pr-cli-output-pre").text_content() or ""
+            self.assertIn('"dry_run": true', merge_out); self.assertIn('"method": "merge"', merge_out); self.assertNotIn('"objects_written":', merge_out)
             self.assertNotIn(
                 "merged",
                 (page.locator('.pr-list-item[data-pr-number="411"]').text_content() or "").lower(),
@@ -723,7 +724,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
             page.locator("#repo-selector").select_option("my-team/core-sdk@main")
             page.locator("#pr-rehearse-btn").click()
             page.locator("#pr-merge-btn").click()
-            self.assertIn('"action": "merge_dry_run"', page.locator("#pr-cli-output-pre").text_content() or "")
+            self.assertIn('"dry_run": true', page.locator("#pr-cli-output-pre").text_content() or "")
             self.assertNotIn(
                 "merged",
                 (page.locator('.pr-list-item[data-pr-number="204"]').text_content() or "").lower(),
@@ -738,8 +739,8 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
             self.assertTrue(page.locator("#cli-drawer.is-open").is_visible())
 
             for cmd_str, expected_out in [
-                ("ord pr merge 204 --dry-run", '"action": "merge_dry_run"'),
-                ("ord pr view 204", '"rehearsal":'),
+                ("ord pr merge 204 --dry-run", '"dry_run": true'),
+                ("ord pr view 204", '"head_ref":'),
                 (
                     "ord clone https://github.com/my-team/core-sdk.git",
                     "Planned colocated clone: https://github.com/my-team/core-sdk.git -> ./core-sdk",
