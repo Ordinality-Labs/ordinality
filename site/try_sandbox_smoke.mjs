@@ -19,6 +19,8 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   const exampleInput = doc.getElementById('example');
   const repoState = doc.getElementById('try-repo-state');
   const outputContainer = doc.getElementById('try-sandbox-output');
+  const diffSource = doc.getElementById('cmd-diff-source');
+  const jsonSource = doc.getElementById('cmd-json-source');
   const statusPill = doc.getElementById('cmd-status-pill');
   const diffOutput = doc.getElementById('cmd-diff-output');
   const jsonPill = doc.getElementById('cmd-json-pill');
@@ -41,9 +43,14 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
 
   // 1. Initial load preserves SSR ord init output & keeps all Copy buttons enabled
   assert.equal(statusPill.textContent, 'clean · Git-colocated');
+  assert.ok(statusPill.classList.contains('is-ok'));
+  assert.ok(!statusPill.classList.contains('is-pending'));
   assert.equal(jsonPill.textContent, 'ok: true');
   assert.ok(jsonPill.classList.contains('is-ok'));
+  assert.ok(!jsonPill.classList.contains('is-pending'));
   assert.ok(!outputContainer.classList.contains('is-ready'));
+  assert.equal(diffSource.textContent, 'Output from: ord init');
+  assert.equal(jsonSource.textContent, 'Output from: ord init');
   assert.match(diffOutput.textContent, /initialized ord repository[\s\S]*git colocation: active/);
   assert.match(jsonOutput.textContent, /"command": "init"/);
   assert.equal(exampleCopyBtn.disabled, false, 'Example Copy button must start enabled');
@@ -51,10 +58,78 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   assert.equal(jsonCopyBtn.disabled, false, 'JSON output Copy button must start enabled');
   assert.match(repoState.textContent, /HEAD rev_4092.*branch main.*1 pending change.*2 signed revisions/);
 
+  // 1b. Clicking a command pill enters pending state without mutating repo state
+  byCmd('status').click();
+  assert.equal(exampleInput.value, 'ord status');
+  assert.ok(outputContainer.classList.contains('is-ready'), 'Selecting a different command pill must add is-ready');
+  assert.ok(!statusPill.classList.contains('is-ok'), 'Pending state must remove is-ok from status pill');
+  assert.ok(statusPill.classList.contains('is-pending'), 'Pending state must add is-pending to status pill');
+  assert.ok(!jsonPill.classList.contains('is-ok'), 'Pending state must remove is-ok from JSON pill');
+  assert.ok(jsonPill.classList.contains('is-pending'), 'Pending state must add is-pending to JSON pill');
+  assert.equal(exampleCopyBtn.disabled, false, 'Example Copy button must remain enabled in pending state');
+  assert.equal(diffCopyBtn.disabled, true, 'Diff Copy button must be disabled in pending state');
+  assert.equal(jsonCopyBtn.disabled, true, 'JSON Copy button must be disabled in pending state');
+  assert.match(runStatus.textContent, /Selected ord status\. Click Run command or press Enter to update output\./);
+  assert.equal(diffSource.textContent, 'Output from: ord init', 'Diff pane must attribute dimmed output to ord init');
+  assert.equal(jsonSource.textContent, 'Output from: ord init', 'JSON pane must attribute dimmed output to ord init');
+
+  // 1c. Switching to Setup family (first pill ord init --no-git) stays pending and never mutates repo state
+  familyBtns[3].click();
+  assert.equal(exampleInput.value, 'ord init --no-git');
+  assert.ok(outputContainer.classList.contains('is-ready'), 'Switching family tab must keep pending state');
+  assert.ok(!statusPill.classList.contains('is-ok'));
+  assert.ok(!jsonPill.classList.contains('is-ok'));
+  assert.equal(diffCopyBtn.disabled, true);
+  assert.equal(jsonCopyBtn.disabled, true);
+  assert.match(runStatus.textContent, /Selected ord init --no-git\./);
+  assert.match(repoState.textContent, /branch main/, 'Browsing Setup family must not execute ord init --no-git');
+  assert.equal(guidedRunBtn.dataset.nextCmd, 'ord status', 'Browsing families must not advance guided quickstart');
+
+  // 1d. Switching back to History (ord init) restores active output without re-running
+  familyBtns[0].click();
+  assert.equal(exampleInput.value, 'ord init');
+  assert.ok(!outputContainer.classList.contains('is-ready'), 'Returning to last executed command must clear is-ready');
+  assert.equal(statusPill.textContent, 'clean · Git-colocated');
+  assert.ok(statusPill.classList.contains('is-ok'));
+  assert.ok(!statusPill.classList.contains('is-pending'));
+  assert.equal(jsonPill.textContent, 'ok: true');
+  assert.ok(jsonPill.classList.contains('is-ok'));
+  assert.ok(!jsonPill.classList.contains('is-pending'));
+  assert.equal(diffCopyBtn.disabled, false);
+  assert.equal(jsonCopyBtn.disabled, false);
+
+  // 1e. Editing #example manually transitions to pending state and reverting restores active state
+  exampleInput.value = 'ord log --ops';
+  exampleInput.dispatchEvent(new MiniEvent('input'));
+  assert.ok(outputContainer.classList.contains('is-ready'), 'Manual input edit must add is-ready');
+  assert.ok(!statusPill.classList.contains('is-ok'));
+  assert.ok(!jsonPill.classList.contains('is-ok'));
+  assert.equal(exampleCopyBtn.disabled, false);
+  assert.equal(diffCopyBtn.disabled, true);
+  assert.equal(jsonCopyBtn.disabled, true);
+  assert.match(runStatus.textContent, /Selected ord log --ops\./);
+
+  exampleInput.value = '  ord init  ';
+  exampleInput.dispatchEvent(new MiniEvent('input'));
+  assert.ok(!outputContainer.classList.contains('is-ready'), 'Reverting trimmed input to last executed command must restore active state');
+  assert.ok(statusPill.classList.contains('is-ok'));
+  assert.ok(jsonPill.classList.contains('is-ok'));
+  assert.equal(diffCopyBtn.disabled, false);
+  assert.equal(jsonCopyBtn.disabled, false);
+
   // 2. Running status before save reports pending toolbar/Export.tsx
   byCmd('status').click();
   assert.equal(exampleInput.value, 'ord status');
+  assert.ok(outputContainer.classList.contains('is-ready'));
   runCmdBtn.click();
+  assert.ok(!outputContainer.classList.contains('is-ready'), 'Running command must clear is-ready');
+  assert.ok(!statusPill.classList.contains('is-pending'));
+  assert.ok(jsonPill.classList.contains('is-ok'));
+  assert.ok(!jsonPill.classList.contains('is-pending'));
+  assert.equal(diffCopyBtn.disabled, false);
+  assert.equal(jsonCopyBtn.disabled, false);
+  assert.equal(diffSource.textContent, 'Output from: ord status');
+  assert.equal(jsonSource.textContent, 'Output from: ord status');
   assert.match(statusPill.textContent, /1 added · main/);
   assert.match(diffOutput.textContent, /added toolbar\/Export\.tsx/);
   const preSaveStatus = JSON.parse(jsonOutput.textContent);
@@ -166,10 +241,22 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   assert.deepEqual(cleanDiffEnv.data.files, []);
   assert.deepEqual(cleanDiffEnv.data.summary, { files: 0, insertions: 0, deletions: 0 });
 
-  // 7. Reset sandbox restores initial repository state and hydrated ord init output
+  // 7. Reset sandbox from pending state restores initial repository state and hydrated ord init output
+  familyBtns[2].click(); // Proofs family -> pending state
+  assert.ok(outputContainer.classList.contains('is-ready'));
+  assert.equal(diffCopyBtn.disabled, true);
+  assert.equal(jsonCopyBtn.disabled, true);
   resetSandboxBtn.click();
   assert.equal(exampleInput.value, 'ord init');
+  assert.ok(!outputContainer.classList.contains('is-ready'), 'Reset sandbox must clear is-ready');
   assert.equal(statusPill.textContent, 'clean · Git-colocated');
+  assert.ok(statusPill.classList.contains('is-ok'));
+  assert.ok(!statusPill.classList.contains('is-pending'));
+  assert.equal(jsonPill.textContent, 'ok: true');
+  assert.ok(jsonPill.classList.contains('is-ok'));
+  assert.ok(!jsonPill.classList.contains('is-pending'));
+  assert.equal(diffSource.textContent, 'Output from: ord init');
+  assert.equal(jsonSource.textContent, 'Output from: ord init');
   assert.match(diffOutput.textContent, /initialized ord repository/);
   assert.equal(diffCopyBtn.disabled, false);
   assert.equal(jsonCopyBtn.disabled, false);
