@@ -61,6 +61,18 @@ fn parse_fixed_hex<const N: usize>(value: &str, flag: &str) -> Result<[u8; N], S
         .map_err(|_| format!("{flag} must be {N} bytes (got {len})"))
 }
 
+fn parse_socket_addr(args: &[String], i: &mut usize, flag: &str) -> Result<SocketAddr, String> {
+    let raw = next_arg(args, i, flag)?;
+    raw.parse::<SocketAddr>()
+        .map_err(|_| format!("invalid {flag} `{raw}`"))
+}
+
+fn parse_u64(args: &[String], i: &mut usize, flag: &str) -> Result<u64, String> {
+    let raw = next_arg(args, i, flag)?;
+    raw.parse::<u64>()
+        .map_err(|_| format!("invalid {flag} `{raw}`"))
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
@@ -93,12 +105,13 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "pqvcs-appliance bootstrap --output-dir <DIR> [--postgres-url <URL>] [--skip-db]\n\
+                    "pqvcs-appliance bootstrap --output-dir <DIR> [--postgres-url <URL>] [--postgres-env <ENV>] [--skip-db]\n\
                      [--license-file <FILE>] [--license-issuer-key <PUBKEY_FILE>] [--local-evaluation-pilot]\n\
                      [--deployment-mode <self-hosted-single-tenant|self-hosted-local-evaluation>]\n\
                      [--service-bind <ADDR>] [--service-endpoint <HOST:PORT>] [--service-identity <DNS>]\n\
                      [--witness1-bind <ADDR>] [--witness2-bind <ADDR>] [--backup-bind <ADDR>] [--telemetry-bind <ADDR>]\n\
-                     [--target <REF>] [--client-identity <DNS>] [--operator-identity <DNS>]"
+                     [--target <REF>] [--team-id <HEX>] [--repository-id <HEX>] [--repository-hash <ALG>] [--repository-profile <PROFILE>]\n\
+                     [--client-identity <DNS>] [--operator-identity <DNS>]"
                 );
                 return Ok(());
             }
@@ -111,10 +124,7 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
             }
             "--skip-db" => opts.skip_db = true,
             "--service-bind" => {
-                let raw = next_arg(args, &mut i, "--service-bind")?;
-                opts.service_bind = raw
-                    .parse::<SocketAddr>()
-                    .map_err(|_| format!("invalid --service-bind `{raw}`"))?;
+                opts.service_bind = parse_socket_addr(args, &mut i, "--service-bind")?
             }
             "--service-endpoint" => {
                 opts.service_endpoint = next_arg(args, &mut i, "--service-endpoint")?;
@@ -123,28 +133,14 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
                 opts.service_identity = next_arg(args, &mut i, "--service-identity")?;
             }
             "--witness1-bind" => {
-                let raw = next_arg(args, &mut i, "--witness1-bind")?;
-                opts.witness1_bind = raw
-                    .parse::<SocketAddr>()
-                    .map_err(|_| format!("invalid --witness1-bind `{raw}`"))?;
+                opts.witness1_bind = parse_socket_addr(args, &mut i, "--witness1-bind")?
             }
             "--witness2-bind" => {
-                let raw = next_arg(args, &mut i, "--witness2-bind")?;
-                opts.witness2_bind = raw
-                    .parse::<SocketAddr>()
-                    .map_err(|_| format!("invalid --witness2-bind `{raw}`"))?;
+                opts.witness2_bind = parse_socket_addr(args, &mut i, "--witness2-bind")?
             }
-            "--backup-bind" => {
-                let raw = next_arg(args, &mut i, "--backup-bind")?;
-                opts.backup_bind = raw
-                    .parse::<SocketAddr>()
-                    .map_err(|_| format!("invalid --backup-bind `{raw}`"))?;
-            }
+            "--backup-bind" => opts.backup_bind = parse_socket_addr(args, &mut i, "--backup-bind")?,
             "--telemetry-bind" => {
-                let raw = next_arg(args, &mut i, "--telemetry-bind")?;
-                opts.telemetry_bind = raw
-                    .parse::<SocketAddr>()
-                    .map_err(|_| format!("invalid --telemetry-bind `{raw}`"))?;
+                opts.telemetry_bind = parse_socket_addr(args, &mut i, "--telemetry-bind")?
             }
             "--target" => opts.target = next_arg(args, &mut i, "--target")?,
             "--team-id" => {
@@ -200,31 +196,28 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
             out.deployment_mode
         );
     }
-    println!("Appliance bootstrapped in {}", out.output_dir.display());
-    println!("  deployment_mode:      {}", out.deployment_mode);
-    println!("  service_config:       {}", out.service_config.display());
     println!(
-        "  enrollment_bundle:    {}",
-        out.enrollment_bundle.display()
+        "Appliance bootstrapped in {}\n\
+         \x20 deployment_mode:      {}\n\
+         \x20 service_config:       {}\n\
+         \x20 enrollment_bundle:    {}\n\
+         \x20 publisher_public_key: {}\n\
+         \x20 license_file:         {}\n\
+         \x20 license_issuer_key:   {}\n\
+         \x20 client_credentials:   {}\n\
+         \x20 operator_credentials: {}\n\
+         \x20 preview_digest:       {}",
+        out.output_dir.display(),
+        out.deployment_mode,
+        out.service_config.display(),
+        out.enrollment_bundle.display(),
+        out.publisher_public_key.display(),
+        out.license_file.display(),
+        out.license_issuer_public_key.display(),
+        out.client_credentials.display(),
+        out.operator_credentials.display(),
+        out.preview_digest_hex,
     );
-    println!(
-        "  publisher_public_key: {}",
-        out.publisher_public_key.display()
-    );
-    println!("  license_file:         {}", out.license_file.display());
-    println!(
-        "  license_issuer_key:   {}",
-        out.license_issuer_public_key.display()
-    );
-    println!(
-        "  client_credentials:   {}",
-        out.client_credentials.display()
-    );
-    println!(
-        "  operator_credentials: {}",
-        out.operator_credentials.display()
-    );
-    println!("  preview_digest:       {}", out.preview_digest_hex);
     println!(
         "\nEnroll a client repository with:\n  ord hosted preview --from-bundle {}\n  ord hosted enroll --from-bundle {} --client-credentials {} --approve-digest {}",
         out.enrollment_bundle.display(),
@@ -247,6 +240,12 @@ fn run_policy_publish(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--help" | "-h" => {
+                println!(
+                    "pqvcs-appliance policy-publish --bundle <FILE> --credentials <FILE> --publisher-key <FILE> --policy-file <FILE> [--epoch <N>] [--version <N>] [--endpoint <HOST:PORT>]"
+                );
+                return Ok(());
+            }
             "--bundle" => bundle = Some(PathBuf::from(next_arg(args, &mut i, "--bundle")?)),
             "--credentials" => {
                 creds = Some(PathBuf::from(next_arg(args, &mut i, "--credentials")?))
@@ -311,6 +310,12 @@ fn run_witness_record(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--help" | "-h" => {
+                println!(
+                    "pqvcs-appliance witness-record --bundle <FILE> --credentials <FILE> --endpoint <HOST:PORT> --identity <DNS> --leaf-digest <HEX> --roster-digest <HEX> [--epoch <N>] [--note <TEXT>]"
+                );
+                return Ok(());
+            }
             "--bundle" => bundle = Some(PathBuf::from(next_arg(args, &mut i, "--bundle")?)),
             "--credentials" => {
                 creds = Some(PathBuf::from(next_arg(args, &mut i, "--credentials")?))
@@ -365,6 +370,12 @@ fn run_export(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--help" | "-h" => {
+                println!(
+                    "pqvcs-appliance export --bundle <FILE> --credentials <FILE> --out-dir <DIR> [--proof-id <HEX>]... [--endpoint <HOST:PORT>]"
+                );
+                return Ok(());
+            }
             "--bundle" => bundle = Some(PathBuf::from(next_arg(args, &mut i, "--bundle")?)),
             "--credentials" => {
                 creds = Some(PathBuf::from(next_arg(args, &mut i, "--credentials")?))
@@ -409,8 +420,9 @@ fn run_repo_add(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "pqvcs-appliance repo-add (--admin-endpoint <HTTPS_URL> [--credentials <FILE>] [--ca-cert <FILE>] [--admin-token-env <ENV>] | --appliance-dir <DIR>)\n\
-                     [--repository-id <HEX>] [--target <REF>] [--repository-hash <ALG>] [--repository-profile <PROFILE>]"
+                    "pqvcs-appliance repo-add ({} | --appliance-dir <DIR>)\n\
+                     [--repository-id <HEX>] [--target <REF>] [--repository-hash <ALG>] [--repository-profile <PROFILE>]",
+                    RemoteFlags::usage()
                 );
                 return Ok(());
             }
@@ -471,9 +483,10 @@ fn run_oidc_configure(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "pqvcs-appliance oidc-configure (--admin-endpoint <HTTPS_URL> [--credentials <FILE>] [--ca-cert <FILE>] | --appliance-dir <DIR>)\n\
+                    "pqvcs-appliance oidc-configure ({} | --appliance-dir <DIR>)\n\
                      --issuer <URL> --audience <AUD> (--jwks-file <JSON> | --jwks-uri <HTTPS_URL>) --group-binding <GROUP=GRANT1,GRANT2[:REPO1,REPO2]>...\n\
-                     [--jwks-refresh-secs <SECS>] [--jwks-ca-cert <PATH>] [--groups-claim <CLAIM>] [--cert-ttl-secs <SECS>]"
+                     [--jwks-refresh-secs <SECS>] [--jwks-ca-cert <PATH>] [--groups-claim <CLAIM>] [--cert-ttl-secs <SECS>]",
+                    RemoteFlags::usage()
                 );
                 return Ok(());
             }
@@ -483,21 +496,13 @@ fn run_oidc_configure(args: &[String]) -> Result<(), String> {
             "--issuer" => issuer = Some(next_arg(args, &mut i, "--issuer")?),
             "--audience" => audience = Some(next_arg(args, &mut i, "--audience")?),
             "--groups-claim" => groups_claim = next_arg(args, &mut i, "--groups-claim")?,
-            "--cert-ttl-secs" => {
-                let raw = next_arg(args, &mut i, "--cert-ttl-secs")?;
-                cert_ttl_secs = raw
-                    .parse::<u64>()
-                    .map_err(|_| format!("invalid --cert-ttl-secs `{raw}`"))?;
-            }
+            "--cert-ttl-secs" => cert_ttl_secs = parse_u64(args, &mut i, "--cert-ttl-secs")?,
             "--jwks-file" => {
                 jwks_file = Some(PathBuf::from(next_arg(args, &mut i, "--jwks-file")?))
             }
             "--jwks-uri" => jwks_uri = Some(next_arg(args, &mut i, "--jwks-uri")?),
             "--jwks-refresh-secs" => {
-                let raw = next_arg(args, &mut i, "--jwks-refresh-secs")?;
-                jwks_refresh_secs = raw
-                    .parse::<u64>()
-                    .map_err(|_| format!("invalid --jwks-refresh-secs `{raw}`"))?;
+                jwks_refresh_secs = parse_u64(args, &mut i, "--jwks-refresh-secs")?
             }
             "--jwks-ca-cert" => jwks_ca_cert_file = Some(next_arg(args, &mut i, "--jwks-ca-cert")?),
             "--group-binding" => {
@@ -600,12 +605,7 @@ fn run_oidc_serve(args: &[String]) -> Result<(), String> {
             "--appliance-dir" => {
                 appliance_dir = Some(PathBuf::from(next_arg(args, &mut i, "--appliance-dir")?))
             }
-            "--bind" => {
-                let raw = next_arg(args, &mut i, "--bind")?;
-                bind = raw
-                    .parse::<SocketAddr>()
-                    .map_err(|_| format!("invalid --bind `{raw}`"))?;
-            }
+            "--bind" => bind = parse_socket_addr(args, &mut i, "--bind")?,
             "--admin-token-env" => {
                 admin_token_env = Some(next_arg(args, &mut i, "--admin-token-env")?);
             }
@@ -731,7 +731,8 @@ fn run_user_revoke(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "pqvcs-appliance user-revoke (--admin-endpoint <HTTPS_URL> [--credentials <FILE>] [--ca-cert <FILE>] | --appliance-dir <DIR>) --subject <SUB_OR_IDENTITY>"
+                    "pqvcs-appliance user-revoke ({} | --appliance-dir <DIR>) --subject <SUB_OR_IDENTITY>",
+                    RemoteFlags::usage()
                 );
                 return Ok(());
             }
@@ -778,7 +779,8 @@ fn run_audit_export(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "pqvcs-appliance audit-export (--admin-endpoint <HTTPS_URL> [--credentials <FILE>] [--ca-cert <FILE>] | --appliance-dir <DIR>) [--output <PATH>]"
+                    "pqvcs-appliance audit-export ({} | --appliance-dir <DIR>) [--output <PATH>]",
+                    RemoteFlags::usage()
                 );
                 return Ok(());
             }
@@ -837,13 +839,7 @@ fn run_license_status(args: &[String]) -> Result<(), String> {
             "--issuer-key" => {
                 issuer_key_path = Some(PathBuf::from(next_arg(args, &mut i, "--issuer-key")?))
             }
-            "--now-ms" => {
-                let raw = next_arg(args, &mut i, "--now-ms")?;
-                now_ms = Some(
-                    raw.parse::<u64>()
-                        .map_err(|_| format!("invalid --now-ms `{raw}`"))?,
-                );
-            }
+            "--now-ms" => now_ms = Some(parse_u64(args, &mut i, "--now-ms")?),
             "--json" => json_output = true,
             other => return Err(format!("unknown license-status flag `{other}`")),
         }

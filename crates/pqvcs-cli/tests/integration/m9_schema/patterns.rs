@@ -33,6 +33,9 @@ pub(super) fn matches_pattern(pattern: &str, value: &str) -> Result<bool, String
         "^[0-9a-f]{96}$" => Ok(value.len() == 96 && is_lower_hex(value)),
         "^[0-9a-f]{40}$" => Ok(value.len() == 40 && is_lower_hex(value)),
         "^[0-9a-f]{40,64}$" => Ok((40..=64).contains(&value.len()) && is_lower_hex(value)),
+        "^([0-9a-f]{2})+$" => {
+            Ok(!value.is_empty() && value.len().is_multiple_of(2) && is_lower_hex(value))
+        }
         "^[A-Za-z0-9_][A-Za-z0-9._-]*$" => {
             let Some((&first, rest)) = value.as_bytes().split_first() else {
                 return Ok(false);

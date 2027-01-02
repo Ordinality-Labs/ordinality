@@ -33,6 +33,11 @@ import re
 import sys
 from pathlib import Path
 
+try:
+    from scripts.audit_root import add_root_arguments, resolve_audit_root
+except ModuleNotFoundError:
+    from audit_root import add_root_arguments, resolve_audit_root  # type: ignore[import-not-found,no-redef]
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SCAN_ROOTS = (ROOT / "scripts", ROOT / "docs", ROOT / "site")
 DISALLOWED_METHODS = frozenset({"insert", "append"})
@@ -144,20 +149,26 @@ def _write_receipt(receipt_path: Path, payload: dict[str, object]) -> None:
     os.replace(tmp_path, receipt_path)
 
 
-def iter_python_files(paths: list[str]) -> list[Path]:
+def iter_python_files(paths: list[str], repo_root: Path | None = None) -> list[Path]:
     """Return sorted ``.py`` files from explicit CLI paths or default roots."""
     if not paths:
+        scan_roots = (
+            DEFAULT_SCAN_ROOTS
+            if repo_root is None
+            else (repo_root / "scripts", repo_root / "docs", repo_root / "site")
+        )
         files: list[Path] = []
-        for root in DEFAULT_SCAN_ROOTS:
+        for root in scan_roots:
             if root.is_dir():
                 files.extend(p for p in root.rglob("*.py") if "__pycache__" not in p.parts)
         return sorted(set(files))
 
+    base_root = ROOT if repo_root is None else repo_root
     selected: list[Path] = []
     for raw in paths:
         candidate = Path(raw)
         if not candidate.is_absolute():
-            candidate = ROOT / candidate
+            candidate = base_root / candidate
         if candidate.is_dir():
             selected.extend(p for p in candidate.rglob("*.py") if "__pycache__" not in p.parts)
         elif candidate.is_file() and candidate.suffix == ".py":
@@ -295,15 +306,22 @@ def find_violations_in_source(source: str, display_path: str) -> list[tuple[int,
     return violations
 
 
-def _display_path(path: Path) -> str:
+def _display_path(path: Path, repo_root: Path | None = None) -> str:
+    base_root = ROOT if repo_root is None else repo_root
     try:
-        return path.resolve().relative_to(ROOT).as_posix()
+        return path.resolve().relative_to(base_root).as_posix()
     except ValueError:
         return str(path)
 
 
-def check_file(path: Path, display_path: str | None = None) -> list[tuple[int, str]]:
-    resolved_display = display_path if display_path is not None else _display_path(path)
+def check_file(
+    path: Path,
+    display_path: str | None = None,
+    repo_root: Path | None = None,
+) -> list[tuple[int, str]]:
+    resolved_display = (
+        display_path if display_path is not None else _display_path(path, repo_root=repo_root)
+    )
     source = path.read_text(encoding="utf-8", errors="replace")
     return find_violations_in_source(source, resolved_display)
 
@@ -315,6 +333,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
             "module loaders, and deprecated typing alias imports in scripts/, docs/, and site/."
         )
     )
+    add_root_arguments(parser, default=None)
     parser.add_argument(
         "--receipt-path",
         type=Path,
@@ -331,6 +350,17 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     parsed = _parse_args(argv)
+    if parsed.root is not None:
+        try:
+            repo_root = resolve_audit_root(parsed.root, ROOT)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        scan_root: Path | None = repo_root
+    else:
+        repo_root = ROOT
+        scan_root = None
+
     receipt_path: Path | None = parsed.receipt_path
     if receipt_path is not None:
         if parsed.paths:
@@ -342,12 +372,12 @@ def main(argv: list[str] | None = None) -> int:
         if receipt_path.exists():
             receipt_path.unlink()
 
-    files = iter_python_files(parsed.paths)
+    files = iter_python_files(parsed.paths, repo_root=scan_root)
     all_violations: list[tuple[str, int, str]] = []
 
     for path in files:
-        rel = _display_path(path)
-        for line_no, message in check_file(path, display_path=rel):
+        rel = _display_path(path, repo_root=repo_root)
+        for line_no, message in check_file(path, display_path=rel, repo_root=repo_root):
             all_violations.append((rel, line_no, message))
 
     if all_violations:
@@ -371,7 +401,7 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "schema_version": RECEIPT_SCHEMA_VERSION,
                 "status": "ok",
-                "workspace_root": str(ROOT),
+                "workspace_root": str(repo_root),
                 "scanned_file_count": len(files),
             },
         )

@@ -27,8 +27,9 @@ use pqvcs_cli_test_support::{self as common, load, OrdHarness, Rng};
 mod fixture_writer;
 mod templates;
 use fixture_writer::{
-    checkout_regular_tree_in_process, freeze, freeze_with_objects, insert_build_tree_entry,
-    resolve_head, write_build_tree, write_raw_commit, BuildTreeNode, Freeze,
+    checkout_regular_tree_in_process, freeze_reusing_unchanged, freeze_with_loose_meta,
+    freeze_with_objects, insert_build_tree_entry, is_regular_inline_tree, resolve_head,
+    write_build_tree, write_raw_commit, BuildTreeNode, Freeze,
 };
 use templates::ShardTemplates;
 
@@ -490,11 +491,7 @@ impl History {
         fs::write(dot_git.join("HEAD"), head_content).unwrap();
 
         let head_tree = self.trees.get(&head_ref).unwrap();
-        let regular_files_only = head_ref != CommitRef::Special
-            && head_tree
-                .values()
-                .all(|entry| matches!(entry, TreeEntry::Inline { mode: "100644", .. }));
-        if regular_files_only {
+        if head_ref != CommitRef::Special && is_regular_inline_tree(head_tree) {
             checkout_regular_tree_in_process(ord, head_tree);
         } else {
             git_ok(ord, &["reset", "-q", "--hard", "HEAD"]);
@@ -1077,7 +1074,7 @@ fn run_case(seed: u64, templates: &ShardTemplates) -> Result<(), TestCaseError> 
 
     let probe = GitProbe::new(&ord);
     probe.status_in_process(&ord);
-    let freeze_after = freeze(&ord);
+    let (freeze_after, loose_meta_after) = freeze_with_loose_meta(&ord);
     prop_assert_eq!(
         &freeze_after,
         &freeze_before,
@@ -1097,7 +1094,7 @@ fn run_case(seed: u64, templates: &ShardTemplates) -> Result<(), TestCaseError> 
         "a no-change command recorded an operation"
     );
     prop_assert_eq!(
-        freeze(&ord),
+        freeze_reusing_unchanged(&ord, &freeze_after.objects, loose_meta_after.as_ref()),
         freeze_before,
         "Git changed on the no-change command"
     );

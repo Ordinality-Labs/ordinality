@@ -364,13 +364,13 @@ class WindowsSecondaryScopeAndGateTest(CiScopeTestBase):
                 self.assertNotIn("windows_secondary_shards", out)
 
     def test_windows_secondary_workflow_topology_and_gate_cases(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow_text = (CHECK_WORKFLOW.parent / "windows-checks.yml").read_text(encoding="utf-8")
 
         fault_build = _job_body(workflow_text, "windows_secondary_fault_build")
         self.assertIn("name: check (windows FaultTests build)", fault_build)
-        self.assertIn("needs: [scope]", fault_build)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "if: inputs.skip != 'true' && inputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             fault_build,
         )
         self.assertIn("name: windows-FaultTests-archive", fault_build)
@@ -399,10 +399,10 @@ class WindowsSecondaryScopeAndGateTest(CiScopeTestBase):
 
         fault_shard = _job_body(workflow_text, "windows_secondary_fault_shard")
         self.assertIn("name: check (windows FaultTests shard ${{ matrix.shard }}/2)", fault_shard)
-        self.assertIn("needs: [scope, windows_secondary_fault_build]", fault_shard)
+        self.assertIn("needs: [windows_secondary_fault_build]", fault_shard)
         self.assertNotIn("windows_secondary_no_default", fault_shard)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "if: inputs.skip != 'true' && inputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             fault_shard,
         )
         self.assertIn("shard: [1, 2]", fault_shard)
@@ -416,9 +416,8 @@ class WindowsSecondaryScopeAndGateTest(CiScopeTestBase):
 
         no_default_build = _job_body(workflow_text, "windows_secondary_no_default_build")
         self.assertIn("name: check (windows NoDefaultTests build)", no_default_build)
-        self.assertIn("needs: [scope]", no_default_build)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "if: inputs.skip != 'true' && inputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             no_default_build,
         )
         self.assertIn("name: windows-NoDefaultTests-archive", no_default_build)
@@ -462,10 +461,10 @@ class WindowsSecondaryScopeAndGateTest(CiScopeTestBase):
             "name: check (windows NoDefaultTests shard ${{ matrix.shard }}/2)",
             no_default_shard,
         )
-        self.assertIn("needs: [scope, windows_secondary_no_default_build]", no_default_shard)
+        self.assertIn("needs: [windows_secondary_no_default_build]", no_default_shard)
         self.assertNotIn("windows_secondary_fault_build", no_default_shard)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "if: inputs.skip != 'true' && inputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             no_default_shard,
         )
         self.assertIn("shard: [1, 2]", no_default_shard)
@@ -491,26 +490,15 @@ class WindowsSecondaryScopeAndGateTest(CiScopeTestBase):
         self.assertNotIn("./actions/setup-rust-toolchain", no_default_shard)
         self.assertNotIn("\n  windows_secondary_no_default:\n", workflow_text)
 
-        prune_body = _job_body(workflow_text, "prune_target_caches")
-        self.assertIn("windows_e5", prune_body)
-        self.assertIn("windows_secondary_fault_build", prune_body)
-        self.assertIn("windows_secondary_no_default_build", prune_body)
+        prune_body = _job_body(check_text, "prune_target_caches")
+        self.assertIn("windows_checks", prune_body)
         self.assertNotIn("windows_secondary_build", prune_body)
         self.assertNotIn("windows_secondary_no_default,", prune_body)
         self.assertNotIn("windows_secondary_no_default]", prune_body)
 
-        gate_body = _job_body(workflow_text, "windows")
-        gate_match = re.search(
-            r"^      - name: Require Windows checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            gate_body,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(gate_match)
-        assert gate_match is not None
-        gate_script = "\n".join(
-            line[10:] if line.startswith(" " * 10) else line
-            for line in gate_match.group(1).splitlines()
-        )
+        gate_body = _job_body(workflow_text, "windows_verify")
+        self.assertIn("scripts/ci-gate-windows.sh", gate_body)
+        gate_script = (ROOT / "scripts" / "ci-gate-windows.sh").read_text(encoding="utf-8")
 
         base_env = {
             "SCOPE_RESULT": "success",
