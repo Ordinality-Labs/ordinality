@@ -359,6 +359,15 @@ mod unix_tests {
             .collect()
     }
 
+    fn has_symlink_component(path: &Path) -> bool {
+        path.ancestors().any(|ancestor| {
+            !ancestor.as_os_str().is_empty()
+                && fs::symlink_metadata(ancestor)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false)
+        })
+    }
+
     #[test]
     fn warm_save_with_bridged_pre_commit_spawns_zero_git_subprocesses_across_hooks_paths() {
         let ord = colocated_repo("hook-zero-spawn-save");
@@ -366,13 +375,18 @@ mod unix_tests {
         write(&ord, "seed.txt", b"seed\n");
         ok(run_colocated(&ord, &["save", "-m", "seed"]));
 
-        let log_file = ord.dir().join("ord-git-spawns.log");
-        let wrapper = write_logging_git_wrapper(ord.dir(), &log_file);
+        // Canonicalize the temp root so external hooks paths (`~/...`,
+        // `%(prefix)/...`, `~user/...`) do not traverse OS temp symlinks such
+        // as macOS `/var -> /private/var`, which hook symlink validation
+        // intentionally refuses for hooks outside the repository root.
+        let canon_dir = fs::canonicalize(ord.dir()).unwrap();
+        let log_file = canon_dir.join("ord-git-spawns.log");
+        let wrapper = write_logging_git_wrapper(&canon_dir, &log_file);
         let work = ord.work().to_path_buf();
         let git_dir = work.join(".git");
         let hook_script = "#!/bin/sh\nset -e\ngit diff --cached --name-only > \"$ORD_REPO_ROOT/.git/last-staged.txt\"\n";
 
-        let fake_home = ord.dir().join("home");
+        let fake_home = canon_dir.join("home");
         fs::create_dir_all(&fake_home).unwrap();
         let run_with_wrapper = |args: &[&str]| {
             ok(ord.run_in_process_with_env(
@@ -428,34 +442,34 @@ mod unix_tests {
         // 2. Relative `.githooks`
         check_case("relative", Some(".githooks"), &work.join(".githooks"));
 
-        // 3. `~/my-hooks` (uses isolated HOME)
+        // 3. `~/my-hooks` (uses isolated canonical HOME)
         let home_hooks = fake_home.join("my-hooks");
         check_case("tilde-home", Some("~/my-hooks"), &home_hooks);
 
-        // 4. `%(prefix)/...` pointing to a temp hooks directory via `%(prefix)/../../../../..`
-        let prefix_hooks = ord.dir().join("prefix-hooks");
+        // 4. `%(prefix)/...` pointing to a canonical temp hooks directory via `%(prefix)/../../../..`
+        let prefix_hooks = canon_dir.join("prefix-hooks");
         let prefix_val = format!(
-            "%(prefix)/../../../../../../../..{}",
+            "%(prefix)/../../../../../../../../../../../..{}",
             prefix_hooks.display()
         );
-        check_case("prefix", Some(&prefix_val), &prefix_hooks);
+        if git(&ord, ["config", "core.hooksPath", "%(prefix)/"])
+            .status
+            .success()
+        {
+            let expanded = git(&ord, ["config", "--path", "--get", "core.hooksPath"]);
+            if expanded.status.success() {
+                let expanded_prefix =
+                    PathBuf::from(String::from_utf8_lossy(&expanded.stdout).trim());
+                if !has_symlink_component(&expanded_prefix) {
+                    check_case("prefix", Some(&prefix_val), &prefix_hooks);
+                }
+            }
+        }
 
-        // 5. `~<current_user>/...` when the current OS user's real home is writable
+        // 5. `~<current_user>/...` when the current OS user's real home has no symlink ancestors
         if let Ok(user) = std::env::var("USER")
             && !user.is_empty()
         {
-            let probe = git(
-                &ord,
-                [
-                    "config",
-                    "--path",
-                    "--default",
-                    "",
-                    "--get",
-                    "core.hooksPath",
-                ],
-            );
-            let _ = probe;
             // Probe where Git expands `~<user>/` (independent of $HOME).
             let set_out = git(
                 &ord,
@@ -470,18 +484,16 @@ mod unix_tests {
                 if expanded.status.success() {
                     let expanded_str = String::from_utf8_lossy(&expanded.stdout).trim().to_owned();
                     let expanded_path = PathBuf::from(&expanded_str);
-                    if let Some(real_home) = expanded_path.parent() {
+                    if let Some(real_home) = expanded_path.parent()
+                        && !has_symlink_component(real_home)
+                    {
+                        let tilde_user_hooks = canon_dir.join("tilde-user-hooks");
                         let rel = format!(
-                            "../../../../../../../..{}",
-                            ord.dir().join("tilde-user-hooks").display()
+                            "../../../../../../../../../../../..{}",
+                            tilde_user_hooks.display()
                         );
-                        let _ = real_home;
                         let tilde_user_val = format!("~{user}/{rel}");
-                        check_case(
-                            "tilde-user",
-                            Some(&tilde_user_val),
-                            &ord.dir().join("tilde-user-hooks"),
-                        );
+                        check_case("tilde-user", Some(&tilde_user_val), &tilde_user_hooks);
                     }
                 }
             }
