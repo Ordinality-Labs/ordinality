@@ -191,8 +191,14 @@
           </div>
         </div>
 
+        <div class="form-field" id="pilot-code-field" hidden>
+          <label for="pilot-code">Work email verification code</label>
+          <input id="pilot-code" name="challenge_code" type="text" autocomplete="one-time-code" placeholder="Paste single-use code from email">
+        </div>
+
         <div class="form-actions">
-          <button type="submit" class="btn" id="pilot-trial-submit">Issue 30-day Pilot license</button>
+          <button type="submit" class="btn" id="pilot-trial-submit">Send verification code</button>
+          <button type="button" class="btn outline" id="pilot-resend-btn" hidden>Resend code</button>
         </div>
         <p id="pilot-trial-status" class="form-status" role="status" aria-live="polite"></p>
         <div id="pilot-result" class="issued-license-box" hidden>

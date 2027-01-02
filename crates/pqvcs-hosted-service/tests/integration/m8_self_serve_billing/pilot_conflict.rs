@@ -102,13 +102,32 @@ fn pilot_issuance_rejects_existing_paid_team_tenant_without_overwriting_owner() 
     .spawn()
     .expect("spawn billing http");
 
-    // Unauthenticated POST /v1/billing/pilot for the existing Team tenant must fail with HTTP 409.
+    // Unauthenticated POST /v1/billing/pilot/challenge and POST /v1/billing/pilot for the
+    // existing Team tenant must fail with HTTP 409 without sending email or overwriting owner.
+    let pilot_challenge_body = serde_json::to_vec(&json!({
+        "work_email": "other@othercorp.example",
+        "tenant_id_hex": TENANT_A_HEX,
+        "organization": "OtherCorp"
+    }))
+    .unwrap();
+    let (status, challenge_err_resp) = plain_http_request(
+        handle.addr(),
+        "POST",
+        "/v1/billing/pilot/challenge",
+        &[("Content-Type", "application/json")],
+        &pilot_challenge_body,
+    );
+    assert_eq!(status, 409);
+    let challenge_err_json: Value = serde_json::from_str(&challenge_err_resp).unwrap();
+    assert_eq!(challenge_err_json["code"], "ERR_BILLING_CONFLICT");
+
     let pilot_body = serde_json::to_vec(&json!({
         "work_email": "other@othercorp.example",
         "tenant_id_hex": TENANT_A_HEX,
         "organization": "OtherCorp",
         "max_seats": 1,
-        "max_repos": 1
+        "max_repos": 1,
+        "challenge_code": "00000000000000000000000000000000"
     }))
     .unwrap();
     let (status, pilot_resp) = plain_http_request(
@@ -228,7 +247,10 @@ fn pilot_issuance_rejects_existing_pilot_tenant_after_cooldown_expiry() {
     let now_ms = current_time_ms();
     let now_secs = now_ms / 1000;
 
-    // First-time Pilot issuance for TENANT_A succeeds.
+    // First-time Pilot issuance for TENANT_A succeeds after email verification.
+    svc.request_pilot_challenge("owner@corp.example", TENANT_A_HEX, "Corp", now_secs)
+        .expect("initial pilot challenge");
+    let initial_code = emails.last_code();
     let initial = svc
         .issue_pilot_license(
             PilotTrialRequest {
@@ -237,6 +259,7 @@ fn pilot_issuance_rejects_existing_pilot_tenant_after_cooldown_expiry() {
                 max_seats: 15,
                 max_repos: 20,
                 organization: "Corp".to_owned(),
+                challenge_code: initial_code,
             },
             now_ms,
         )
@@ -254,6 +277,7 @@ fn pilot_issuance_rejects_existing_pilot_tenant_after_cooldown_expiry() {
             max_seats: 1,
             max_repos: 1,
             organization: "OtherCorp".to_owned(),
+            challenge_code: "00000000000000000000000000000000".to_owned(),
         },
         after_cooldown_ms,
     );
@@ -301,6 +325,14 @@ fn pilot_issuance_rejects_existing_pilot_tenant_after_cooldown_expiry() {
 
     // First-time Pilot issuance for a different unregistered tenant still succeeds.
     let other_tenant_hex = hex::encode(TENANT_B);
+    svc.request_pilot_challenge(
+        "other@othercorp.example",
+        &other_tenant_hex,
+        "OtherCorp",
+        after_cooldown_ms / 1000,
+    )
+    .expect("fresh tenant pilot challenge");
+    let fresh_code = emails.last_code();
     let fresh = svc
         .issue_pilot_license(
             PilotTrialRequest {
@@ -309,6 +341,7 @@ fn pilot_issuance_rejects_existing_pilot_tenant_after_cooldown_expiry() {
                 max_seats: 5,
                 max_repos: 5,
                 organization: "OtherCorp".to_owned(),
+                challenge_code: fresh_code,
             },
             after_cooldown_ms,
         )
