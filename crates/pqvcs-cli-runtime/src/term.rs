@@ -4,7 +4,6 @@
 //! All untrusted repository bytes MUST be escaped through
 //! [`crate::display::escape`] before being wrapped in ANSI SGR sequences.
 
-use std::collections::{BTreeSet, HashMap};
 use std::io::{self, IsTerminal};
 
 use crate::console::VtEnableResult;
@@ -15,6 +14,7 @@ mod cli_enum;
 mod color_policy;
 mod pager;
 mod style;
+mod text;
 mod time;
 
 use color_policy::{apply_color_policy, resolve_color_policy, StreamColorPolicy};
@@ -24,6 +24,7 @@ pub use pager::PagedWriter;
 #[cfg(test)]
 use pager::{resolve_pager_command, resolve_windows_default_pager, try_run_pager};
 pub use style::Style;
+pub use text::{shortest_unique_prefixes, strip_ansi};
 
 /// Returns whether standard output is attached to an interactive terminal.
 pub fn stdout_is_terminal() -> bool {
@@ -679,44 +680,6 @@ fn resolve_pager_enabled(
     true
 }
 
-/// Computes the shortest unique prefix length (at least `min_len`, capped at
-/// each ID's length) for every distinct ASCII ID in `ids`.
-///
-/// Runs in O(N log N) by sorting distinct IDs and comparing each ID only with
-/// its immediate lexicographic neighbors.
-pub fn shortest_unique_prefixes<'a>(
-    ids: impl IntoIterator<Item = &'a str>,
-    min_len: usize,
-) -> HashMap<String, usize> {
-    let sorted: Vec<&'a str> = ids
-        .into_iter()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let mut out = HashMap::with_capacity(sorted.len());
-    for (idx, &id) in sorted.iter().enumerate() {
-        let prev_lcp = idx
-            .checked_sub(1)
-            .and_then(|p| sorted.get(p))
-            .map_or(0, |prev| common_ascii_prefix_len(prev, id));
-        let next_lcp = idx
-            .checked_add(1)
-            .and_then(|n| sorted.get(n))
-            .map_or(0, |next| common_ascii_prefix_len(id, next));
-        let unique = prev_lcp
-            .max(next_lcp)
-            .saturating_add(1)
-            .max(min_len)
-            .min(id.len());
-        out.insert(id.to_owned(), unique);
-    }
-    out
-}
-
-fn common_ascii_prefix_len(a: &str, b: &str) -> usize {
-    a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
-}
-
 /// Formats a millisecond Unix timestamp according to `mode`, using `now_ms` as
 /// the reference clock when `mode` is [`TimeFormat::Relative`].
 pub fn format_timestamp(ms: u64, mode: TimeFormat, now_ms: u64) -> String {
@@ -769,22 +732,6 @@ pub fn validate_pager_command(value: &str) -> Result<(), CliError> {
 
 mod progress;
 pub use progress::{format_elapsed, ProgressReporter};
-
-/// Strips ANSI CSI SGR sequences (`\x1b[...m`), preserving standalone `\x1b`
-/// bytes and all non-escape text.
-pub fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            let _ = chars.by_ref().find(|&c| c == 'm');
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
 
 mod units;
 
