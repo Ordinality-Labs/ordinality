@@ -457,14 +457,16 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
         self.assertIn("dry-run", stdout_buf.getvalue())
         self.assertIn("Homepage target: `https://ordinality.dev/`", stdout_buf.getvalue())
 
-    def test_storefront_sync_workflow_supports_schedule_and_dispatch_with_environment_gate(
+    def test_storefront_sync_workflow_is_dispatch_only_with_environment_gate(
         self,
     ) -> None:
         self.assertTrue(SYNC_WORKFLOW.is_file())
         text = SYNC_WORKFLOW.read_text(encoding="utf-8")
 
         triggers = wf_concurrency.extract_on_triggers(text)
-        self.assertEqual(set(triggers.keys()), {"schedule", "workflow_dispatch"})
+        self.assertEqual(set(triggers.keys()), {"workflow_dispatch"})
+        self.assertNotIn("schedule", triggers)
+        self.assertNotIn("github.event_name == 'schedule'", text)
 
         self.assertEqual(
             wf_permissions.check_workflow_top_level_permissions("storefront-sync.yml", text),
@@ -475,10 +477,10 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             [],
         )
         self.assertIn("name: storefront-remediation", text)
-        self.assertIn("if: ${{ github.event_name == 'schedule' || inputs.apply == true }}", text)
+        self.assertIn("if: ${{ inputs.apply == true }}", text)
         self.assertIn("needs: plan", text)
-        self.assertIn("MAX_BRANCH_DELETIONS: ${{ github.event_name == 'schedule' && '50'", text)
-        self.assertIn("MAX_PR_CLOSURES: ${{ github.event_name == 'schedule' && '25'", text)
+        self.assertIn("MAX_BRANCH_DELETIONS: ${{ inputs.max_branch_deletions || '0' }}", text)
+        self.assertIn("MAX_PR_CLOSURES: ${{ inputs.max_pr_closures || '0' }}", text)
         self.assertIn("if: steps.token_check.outputs.token_configured == 'true'", text)
         self.assertIn("scripts/automation/storefront_audit.py", text)
         self.assertIsNone(
@@ -494,8 +496,6 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
         self.assertIsNotNone(plan_match, "missing plan job in storefront-sync.yml")
         assert plan_match is not None
         plan_block = plan_match.group(1)
-        self.assertIn("drift_detected: ${{ steps.drift_check.outputs.drift_detected }}", plan_block)
-        self.assertIn("scripts/automation/storefront_audit.py --repo", plan_block)
 
         apply_match = re.search(r"^  apply:\n(.*)\Z", text, flags=re.MULTILINE | re.DOTALL)
         self.assertIsNotNone(apply_match, "missing apply job in storefront-sync.yml")
@@ -523,40 +523,36 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
         assert step_match is not None
         step_header, run_block = step_match.group(1), step_match.group(2)
         self.assertIn("STOREFRONT_SYNC_TOKEN: ${{ secrets.STOREFRONT_SYNC_TOKEN }}", step_header)
-        self.assertIn("DRIFT_DETECTED: ${{ needs.plan.outputs.drift_detected }}", step_header)
 
         script = "\n".join(line[10:] if line.startswith(" " * 10) else line for line in run_block.splitlines()) + "\n"
 
         with tempfile.TemporaryDirectory() as tmp:
-            def run_preflight_bash(label: str, token_val: str, event_name: str, drift_detected: str | None = None) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+            def run_preflight_bash(label: str, token_val: str) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
                 summary_file, out_file = Path(tmp) / f"summary-{label}.md", Path(tmp) / f"out-{label}.txt"
-                env = {**os.environ, "STOREFRONT_SYNC_TOKEN": token_val, "EVENT_NAME": event_name, "GITHUB_OUTPUT": str(out_file), "GITHUB_STEP_SUMMARY": str(summary_file)}
-                env.pop("DRIFT_DETECTED", None) if drift_detected is None else env.__setitem__("DRIFT_DETECTED", drift_detected)
+                env = {**os.environ, "STOREFRONT_SYNC_TOKEN": token_val, "GITHUB_OUTPUT": str(out_file), "GITHUB_STEP_SUMMARY": str(summary_file)}
                 return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False), out_file, summary_file
 
-            for label, token_val, event_name, drift in (
-                ("dispatch-empty", "", "workflow_dispatch", None),
-                ("dispatch-ws", "   \t  ", "workflow_dispatch", "false"),
-                ("sched-drift", "", "schedule", "true"),
-                ("sched-unset", "", "schedule", None),
+            for label, token_val in (
+                ("dispatch-empty", ""),
+                ("dispatch-ws", "   \t  "),
             ):
                 with self.subTest(case=label):
-                    proc, out_file, summary_file = run_preflight_bash(label, token_val, event_name, drift)
+                    proc, out_file, summary_file = run_preflight_bash(label, token_val)
                     self.assertEqual(proc.returncode, 1)
                     self.assertEqual(out_file.read_text(encoding="utf-8").strip(), "token_configured=false")
                     self.assertIn("::error::", proc.stderr)
-                    for expected in ("STOREFRONT_SYNC_TOKEN", "storefront-remediation", "Required reviewers", "docs/github-storefront-and-branch-hygiene.md"):
+                    for expected in (
+                        "STOREFRONT_SYNC_TOKEN",
+                        "storefront-remediation",
+                        "Required reviewers",
+                        "storefront_sync.py --apply",
+                        "docs/github-storefront-and-branch-hygiene.md",
+                    ):
                         self.assertIn(expected, proc.stderr)
                         self.assertIn(expected, summary_file.read_text(encoding="utf-8"))
 
-            proc_sched, sched_out, sched_summary = run_preflight_bash("sched-clean", "", "schedule", "false")
-            self.assertEqual(proc_sched.returncode, 0, proc_sched.stderr)
-            self.assertEqual(sched_out.read_text(encoding="utf-8").strip(), "token_configured=false")
-            self.assertIn("::warning::", proc_sched.stdout)
-            self.assertIn("STOREFRONT_SYNC_TOKEN", sched_summary.read_text(encoding="utf-8"))
-
             secret_value = "test-storefront-sync-token-value"
-            proc_ok, out_ok, summary_ok = run_preflight_bash("ok", secret_value, "schedule", "true")
+            proc_ok, out_ok, summary_ok = run_preflight_bash("ok", secret_value)
             self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
             self.assertEqual(out_ok.read_text(encoding="utf-8").strip(), "token_configured=true")
             self.assertNotIn(secret_value, proc_ok.stdout)
