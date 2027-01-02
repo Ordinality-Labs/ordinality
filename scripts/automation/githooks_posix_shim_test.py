@@ -24,6 +24,8 @@ try:
         git,
         posix_arg_log_stub,
         posix_exit_stub,
+        posix_key_log_stub,
+        posix_unittest_key_log_stub,
         python3_noop_shim_script,
         shell_path,
         write_executable,
@@ -41,6 +43,8 @@ except ModuleNotFoundError:
         git,
         posix_arg_log_stub,
         posix_exit_stub,
+        posix_key_log_stub,
+        posix_unittest_key_log_stub,
         python3_noop_shim_script,
         shell_path,
         write_executable,
@@ -59,11 +63,18 @@ class PosixShimLauncherMixin:
             fake_python = tmp_root / "fake_python"
             write_executable(fake_python, "#!/bin/sh\nprintf 'FELL_THROUGH:%s\\n' \"$*\"\nexit 99\n")
             shim = tmp_root / "python3"
-            shim_content = python3_noop_shim_script().replace(
+            raw_shim = python3_noop_shim_script()
+            self.assertTrue(raw_shim.startswith("#!/bin/sh\n"), raw_shim.splitlines()[0])
+            shim_content = raw_shim.replace(
                 shell_path(sys.executable),
                 shell_path(fake_python),
             )
             write_executable(shim, shim_content)
+            for shell_name in ("sh", "dash"):
+                shell_exe = shutil.which(shell_name)
+                if shell_exe:
+                    syntax_res = subprocess.run([shell_exe, "-n", str(shim)], capture_output=True, text=True)
+                    self.assertEqual(syntax_res.returncode, 0, f"{shell_name} -n failed: {syntax_res.stderr}")
 
             def run_shim(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
                 return subprocess.run(
@@ -116,6 +127,45 @@ class PosixShimLauncherMixin:
             res_fail_suite = run_shim("-m", "unittest", "discover", "-s", str(fail_suite_dir), "-p", "test_*.py")
             self.assertEqual(res_fail_suite.returncode, 1, res_fail_suite.stdout + res_fail_suite.stderr)
             self.assertNotIn("FELL_THROUGH", res_fail_suite.stdout)
+
+            # Single-file unittest stubs short-circuit; unknown flags, non-.py targets, and unmarked files fall through.
+            single_noop = tmp_root / "test_single_noop.py"
+            single_fail = tmp_root / "test_single_fail.py"
+            single_real = tmp_root / "test_single_real.py"
+            write_text(single_noop, NOOP_UNITTEST_STUB)
+            write_text(single_fail, NOOP_UNITTEST_FAIL_STUB)
+            write_text(single_real, "import unittest\n")
+            res_s_noop = run_shim("-m", "unittest", str(single_noop))
+            self.assertEqual(res_s_noop.returncode, 0, res_s_noop.stdout + res_s_noop.stderr)
+            self.assertNotIn("FELL_THROUGH", res_s_noop.stdout)
+            res_s_fail = run_shim("-m", "unittest", str(single_fail))
+            self.assertEqual(res_s_fail.returncode, 1, res_s_fail.stdout + res_s_fail.stderr)
+            self.assertIn("FAIL:", res_s_fail.stderr)
+            self.assertNotIn("FELL_THROUGH", res_s_fail.stdout)
+            self.assertEqual(run_shim("-m", "unittest", str(single_real)).returncode, 99)
+            self.assertEqual(run_shim("-m", "unittest", "-v", str(single_noop)).returncode, 99)
+            self.assertEqual(run_shim("-m", "unittest", "pkg.test_mod").returncode, 99)
+
+            # Mixed discover directory (marked stub + unmarked real test) falls through with zero side effects.
+            mixed_dir = tmp_root / "mixed_discover"
+            mixed_log = tmp_root / "mixed_discover.log"
+            write_text(
+                mixed_dir / "test_a_stub.py",
+                posix_unittest_key_log_stub("SHIM_MIXED_LOG", "stub_a"),
+            )
+            write_text(mixed_dir / "test_b_real.py", "import unittest\n")
+            res_mixed = run_shim(
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                str(mixed_dir),
+                "-p",
+                "test_*.py",
+                env=dict(os.environ, SHIM_MIXED_LOG=str(mixed_log)),
+            )
+            self.assertEqual(res_mixed.returncode, 99, res_mixed.stdout + res_mixed.stderr)
+            self.assertFalse(mixed_log.exists(), "discover fallthrough must not execute partial stub side effects")
 
             # Marked POSIX arg-logging and exit-code stubs short-circuit without invoking CPython.
             args_log = tmp_root / "shim_args.log"
@@ -192,8 +242,146 @@ class PosixShimLauncherMixin:
                 self.assertEqual(json.loads(c_args.read_text(encoding="utf-8").strip()), ["--flag", 'a "b"'])
                 self.assertEqual(c_vars.read_text(encoding="utf-8").strip(), "idx:val/with space")
 
+    @unittest.skipIf(os.name == "nt", "python3_noop_shim_script is a POSIX sh wrapper")
+    def test_site_and_single_file_unittest_stubs_match_cpython_parity(self):
+        sh_bin = shutil.which("sh")
+        self.assertIsNotNone(sh_bin, "sh is required to test python3_noop_shim_script")
+        with tempfile.TemporaryDirectory() as temp:
+            tmp_root = Path(temp)
+            fake_python = tmp_root / "fake_python"
+            write_executable(fake_python, "#!/bin/sh\nprintf 'FELL_THROUGH:%s\\n' \"$*\"\nexit 99\n")
+            shim = tmp_root / "python3"
+            write_executable(
+                shim,
+                python3_noop_shim_script().replace(
+                    shell_path(sys.executable),
+                    shell_path(fake_python),
+                ),
+            )
+
+            def run_mode(mode: str, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+                cmd = [sh_bin, str(shim), *args] if mode == "shim" else [sys.executable, *args]
+                return subprocess.run(cmd, cwd=tmp_root, env=env, capture_output=True, text=True)
+
+            # 1. Site-style key-logging stub with args, --json override, fail-env, and stdout-if-arg.
+            site_stub = tmp_root / "site_audit.py"
+            write_text(
+                site_stub,
+                posix_key_log_stub(
+                    "TEST_SITE_LOG",
+                    "site_audit",
+                    with_args=True,
+                    json_key="site_audit_json",
+                    fail_env="TEST_SITE_FAIL",
+                    stdout_if_arg=("--json", '{"ok": true}'),
+                ),
+            )
+            cases = [
+                ([], "", 0, "", "", ["site_audit"]),
+                (["--skip-build"], "", 0, "", "", ["site_audit:--skip-build"]),
+                (["--reuse-build"], "", 0, "", "", ["site_audit:--reuse-build"]),
+                (["--json"], "", 0, '{"ok": true}\n', "", ["site_audit_json"]),
+                (
+                    ["--reuse-build"],
+                    "site_audit:--reuse-build",
+                    1,
+                    "",
+                    "simulated failure: site_audit:--reuse-build\n",
+                    ["site_audit:--reuse-build"],
+                ),
+                (
+                    ["--json"],
+                    "site_audit",
+                    1,
+                    "",
+                    "simulated failure: site_audit_json\n",
+                    ["site_audit_json"],
+                ),
+            ]
+            for cli_args, fail_val, exp_rc, exp_out, exp_err, exp_log in cases:
+                with self.subTest(case="site_audit", args=cli_args, fail=fail_val):
+                    for mode in ("shim", "cpython"):
+                        log_file = tmp_root / f"site_{mode}_{len(cli_args)}_{fail_val.replace(':', '_')}.log"
+                        log_file.unlink(missing_ok=True)
+                        env = dict(os.environ, TEST_SITE_LOG=str(log_file))
+                        if fail_val:
+                            env["TEST_SITE_FAIL"] = fail_val
+                        else:
+                            env.pop("TEST_SITE_FAIL", None)
+                        res = run_mode(mode, str(site_stub), *cli_args, env=env)
+                        self.assertEqual(res.returncode, exp_rc, f"{mode}: {res.stdout}{res.stderr}")
+                        self.assertEqual(res.stdout, exp_out, mode)
+                        self.assertEqual(res.stderr, exp_err, mode)
+                        self.assertEqual(log_file.read_text(encoding="utf-8").splitlines(), exp_log, mode)
+
+            # 2. Single-file unittest and unittest discover with # posix-shim-stub test files.
+            unit_dir = tmp_root / "site_unit"
+            unit_file = unit_dir / "test_site_audit.py"
+            write_text(
+                unit_file,
+                posix_unittest_key_log_stub(
+                    "TEST_SITE_LOG",
+                    "site_unittest",
+                    fail_env="TEST_SITE_FAIL",
+                    class_name="SiteStubTest",
+                ),
+            )
+            for invocation in (
+                ["-m", "unittest", str(unit_file)],
+                ["-m", "unittest", "discover", "-s", str(unit_dir), "-p", "test_*.py"],
+            ):
+                for fail_val, exp_rc in (("", 0), ("site_unittest", 1)):
+                    with self.subTest(invocation=invocation, fail=fail_val):
+                        for mode in ("shim", "cpython"):
+                            log_file = tmp_root / f"unit_{mode}.log"
+                            log_file.unlink(missing_ok=True)
+                            env = dict(os.environ, TEST_SITE_LOG=str(log_file))
+                            if fail_val:
+                                env["TEST_SITE_FAIL"] = fail_val
+                            else:
+                                env.pop("TEST_SITE_FAIL", None)
+                            res = run_mode(mode, *invocation, env=env)
+                            self.assertEqual(res.returncode, exp_rc, f"{mode}: {res.stdout}{res.stderr}")
+                            self.assertNotIn("FELL_THROUGH", res.stdout)
+                            self.assertEqual(log_file.read_text(encoding="utf-8").splitlines(), ["site_unittest"], mode)
+                            if exp_rc != 0:
+                                self.assertTrue(res.stderr.strip(), mode)
+
+            # 3. Single-file unittest with log-env-val + require-env (replay stub pattern).
+            replay_stub = tmp_root / "test_qualification_cases.py"
+            write_text(
+                replay_stub,
+                "# posix-shim-stub\n"
+                "# log-env-val: TEST_REPLAY_LOG TEST_REPLAY_BIN\n"
+                "# require-env: TEST_REPLAY_BIN\n"
+                "import os, unittest\n"
+                "class StubReplayTest(unittest.TestCase):\n"
+                "    def test_ord_env(self):\n"
+                "        marker = os.environ.get('TEST_REPLAY_LOG')\n"
+                "        if marker:\n"
+                "            with open(marker, 'a', encoding='utf-8') as handle:\n"
+                "                handle.write(os.environ.get('TEST_REPLAY_BIN', '') + '\\n')\n"
+                "        self.assertTrue(os.environ.get('TEST_REPLAY_BIN'))\n",
+            )
+            for bin_val, exp_rc in (("/tmp/fake-ord", 0), ("", 1)):
+                with self.subTest(case="replay_stub", bin_val=bin_val):
+                    for mode in ("shim", "cpython"):
+                        log_file = tmp_root / f"replay_{mode}.log"
+                        log_file.unlink(missing_ok=True)
+                        env = dict(os.environ, TEST_REPLAY_LOG=str(log_file))
+                        if bin_val:
+                            env["TEST_REPLAY_BIN"] = bin_val
+                        else:
+                            env.pop("TEST_REPLAY_BIN", None)
+                        res = run_mode(mode, "-m", "unittest", str(replay_stub), env=env)
+                        self.assertEqual(res.returncode, exp_rc, f"{mode}: {res.stdout}{res.stderr}")
+                        self.assertNotIn("FELL_THROUGH", res.stdout)
+                        self.assertEqual(log_file.read_text(encoding="utf-8"), f"{bin_val}\n", mode)
+
     @unittest.skipIf(os.name == "nt", "warm python prefork dispatcher is POSIX-only")
     def test_warm_python_dispatcher_routes_canonical_scripts_and_falls_back_on_edits(self):
+        sh_bin = shutil.which("sh")
+        self.assertIsNotNone(sh_bin, "sh is required to test warm python dispatch")
         bash_bin = shutil.which("bash")
         self.assertIsNotNone(bash_bin, "bash is required to test warm python dispatch")
         warm_info = get_warm_python_dispatcher()
@@ -229,7 +417,7 @@ class PosixShimLauncherMixin:
 
             def run_warm(*args: str, cwd: Path = repo, env: dict[str, str] = warm_env) -> subprocess.CompletedProcess[str]:
                 return subprocess.run(
-                    [bash_bin, str(shim), *args],
+                    [sh_bin, str(shim), *args],
                     cwd=cwd,
                     env=env,
                     capture_output=True,
