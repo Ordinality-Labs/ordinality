@@ -176,40 +176,36 @@ if (byId('workflow-sandbox')) {
     const profile = proofProfiles[proofProfile] || proofProfiles.composite;
     const changedFiles =
       proofMode === 'scope' ? 'charts/Sales.tsx, toolbar/Export.tsx' : 'charts/Sales.tsx';
+    const base = {
+      profile,
+      envelope: proofVerified ? getProofEnvelope() : null,
+      isError: false,
+      isPending: !proofVerified,
+      isEvaluated: proofVerified,
+      canReset: proofVerified,
+      changedFiles,
+      lensChangedLine: `Changed paths: ${changedFiles} (run 8f2a)`
+    };
     if (!proofVerified) {
       return {
-        profile,
-        envelope: null,
-        isError: false,
-        isPending: true,
-        isEvaluated: false,
-        canReset: false,
-        changedFiles,
+        ...base,
         intactText: 'Pending offline check',
         verdictHtml: '<b>Pending offline verification</b> Click <code>Verify change.ocp</code> to check signatures and permission scope offline.',
         cliClass: 'cli-pending',
         cliText: 'Pending offline check',
-        lensChangedLine: `Changed paths: ${changedFiles} (run 8f2a)`,
         lensSigLine: `Signature:     ${profile.label} · pending offline check`,
         lensVerdictLine: 'Verdict:       pending — click "Verify change.ocp" to run offline check',
         lensVerdictClass: 'lens-pending'
       };
     }
-    const envelope = getProofEnvelope();
     if (proofMode === 'tamper') {
       return {
-        profile,
-        envelope,
+        ...base,
         isError: true,
-        isPending: false,
-        isEvaluated: true,
-        canReset: true,
-        changedFiles,
         intactText: '✗ Tampered (SHA-384 MISMATCH)',
         verdictHtml: '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_PCC_DIGEST_MISMATCH"</code>, <code>kind: "proof_refused"</code>)</b> The recorded tree digest does not match the signed proof bundle.',
         cliClass: 'cli-error',
         cliText: 'Rejected (ERR_PCC_DIGEST_MISMATCH)',
-        lensChangedLine: `Changed paths: ${changedFiles} (run 8f2a)`,
         lensSigLine: `Signature:     ${profile.label} · SHA-384 tree MISMATCH`,
         lensVerdictLine: 'Verdict:       accepted: false · code: "ERR_PCC_DIGEST_MISMATCH"',
         lensVerdictClass: 'diff-del'
@@ -217,36 +213,23 @@ if (byId('workflow-sandbox')) {
     }
     if (proofMode === 'scope') {
       return {
-        profile,
-        envelope,
+        ...base,
         isError: true,
-        isPending: false,
-        isEvaluated: true,
-        canReset: true,
-        changedFiles,
         intactText: '✗ Scope violation (toolbar/Export.tsx outside warrant)',
         verdictHtml: '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_ACW_SCOPE"</code>, <code>kind: "proof_refused"</code>)</b> The recorded edit touched a file outside the granted permission.',
         cliClass: 'cli-error',
         cliText: 'Rejected (ERR_ACW_SCOPE)',
-        lensChangedLine: `Changed paths: ${changedFiles} (run 8f2a)`,
         lensSigLine: `Signature:     ${profile.label} · SHA-384 tree PASS`,
         lensVerdictLine: 'Verdict:       accepted: false · code: "ERR_ACW_SCOPE"',
         lensVerdictClass: 'diff-del'
       };
     }
     return {
-      profile,
-      envelope,
-      isError: false,
-      isPending: false,
-      isEvaluated: true,
-      canReset: true,
-      changedFiles,
+      ...base,
       intactText: '✓ Intact (SHA-384 PASS)',
       verdictHtml: '<b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.',
       cliClass: 'cli-ok',
       cliText: 'Verified',
-      lensChangedLine: `Changed paths: ${changedFiles} (run 8f2a)`,
       lensSigLine: `Signature:     ${profile.label} · SHA-384 tree PASS`,
       lensVerdictLine: 'Verdict:       accepted: true · code: "OK" (Verified)',
       lensVerdictClass: 'lens-ok'
@@ -584,26 +567,31 @@ for (const button of document.querySelectorAll('.copy')) {
   });
 }
 
-const stickyMasthead = document.querySelector('header.masthead');
-if (stickyMasthead && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-  const root = document.documentElement;
-  const syncMastheadOffset = () => {
-    if (!root || !root.style || typeof stickyMasthead.getBoundingClientRect !== 'function') return;
-    const pos = window.getComputedStyle(stickyMasthead).position;
-    if (pos !== 'sticky' && pos !== 'fixed') {
-      root.style.removeProperty('--sticky-header-offset');
-      return;
-    }
-    const height = Math.ceil(stickyMasthead.getBoundingClientRect().height);
-    if (height > 0) {
-      root.style.setProperty('--sticky-header-offset', `${height + 15}px`);
-    }
+const masthead = document.querySelector('header.masthead');
+if (masthead && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+  const rootStyle = document.documentElement?.style;
+  const syncOffset = h => {
+    if (!rootStyle) return;
+    const pos = window.getComputedStyle(masthead).position;
+    if (pos !== 'sticky' && pos !== 'fixed') return rootStyle.removeProperty('--sticky-header-offset');
+    const px = Math.ceil(Number.isFinite(h) ? h : masthead.getBoundingClientRect?.()?.height ?? 0);
+    if (px > 0) rootStyle.setProperty('--sticky-header-offset', `${px + 15}px`);
   };
-  syncMastheadOffset();
+  const raf = typeof window.requestAnimationFrame === 'function' ? window.requestAnimationFrame.bind(window) : null;
+  let queued = false;
+  const scheduleSync = () => {
+    if (!raf || queued) return;
+    queued = true;
+    raf(() => { queued = false; syncOffset(); });
+  };
   if (typeof ResizeObserver === 'function') {
-    new ResizeObserver(syncMastheadOffset).observe(stickyMasthead);
+    new ResizeObserver(entries => {
+      const e = Array.isArray(entries) ? entries[entries.length - 1] : null;
+      const box = Array.isArray(e?.borderBoxSize) ? e.borderBoxSize[0] : e?.borderBoxSize;
+      syncOffset(typeof box?.blockSize === 'number' ? box.blockSize : e?.contentRect?.height);
+    }).observe(masthead);
+  } else {
+    scheduleSync();
   }
-  if (typeof window.addEventListener === 'function') {
-    window.addEventListener('resize', syncMastheadOffset);
-  }
+  window.addEventListener?.('resize', scheduleSync);
 }
