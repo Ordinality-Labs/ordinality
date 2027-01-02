@@ -101,6 +101,9 @@ pub(super) fn configured_syncfs_wave_limits() -> (usize, usize) {
 pub(super) fn syncfs_dir(dir: &File) -> io::Result<()> {
     #[cfg(debug_assertions)]
     syncfs_hook::before_call()?;
+    if crate::wc::sync_policy::wc_skip_os_fsync() {
+        return Ok(());
+    }
     rustix::fs::syncfs(dir).map_err(io::Error::from)
 }
 

@@ -513,6 +513,9 @@ pub(super) fn sync_staged_file(file: &File) -> io::Result<()> {
 pub(super) fn syncfs_dir(dir: &File) -> io::Result<()> {
     #[cfg(debug_assertions)]
     syncfs_hook::before_call()?;
+    if pqvcs_kernel::sync_policy::skip_os_fsync() {
+        return Ok(());
+    }
     rustix::fs::syncfs(dir).map_err(io::Error::from)
 }
 

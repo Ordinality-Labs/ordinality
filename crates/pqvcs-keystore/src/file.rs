@@ -696,7 +696,7 @@ impl KeyStore {
         if let Some(bytes) = &self.rival {
             let mut file = create_private(path).map_err(|source| io_error(path, source))?;
             file.write_all(bytes)
-                .and_then(|()| file.sync_all())
+                .and_then(|()| pqvcs_kernel::sync_policy::sync_file_all(&file))
                 .map_err(|source| io_error(path, source))?;
         }
         match rename_no_replace(tmp, path) {
@@ -851,7 +851,7 @@ fn unreadable(entry: &str, source: io::Error) -> KeyStoreError {
 pub fn write_key(file: &mut File, text: &SecretText) -> io::Result<()> {
     file.write_all(text.as_str().as_bytes())?;
     file.write_all(b"\n")?;
-    file.sync_all()
+    pqvcs_kernel::sync_policy::sync_file_all(file)
 }
 
 /// Creates `<dir>/<prefix>.tmp-<pid>-<nonce>` with `open`, which must refuse
@@ -928,7 +928,7 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
         if fault == Some(DirSyncFault::Flush) {
             return Err(io::Error::other("injected directory flush failure"));
         }
-        dir_file.sync_all()
+        pqvcs_kernel::sync_policy::sync_file_all(&dir_file)
     }
     #[cfg(not(unix))]
     {

@@ -676,3 +676,5 @@ fn oversized_durability_marker_is_rejected_and_never_overwritten() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+mod sync_policy_tests;

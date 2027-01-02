@@ -167,3 +167,5 @@ mod part_1;
 mod part_2;
 mod sim_pilot_tests;
 mod snapshot_tests;
+#[cfg(target_os = "linux")]
+mod syncfs_policy_tests;
