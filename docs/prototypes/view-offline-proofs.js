@@ -34,6 +34,9 @@
     var verdictBadgeClass = ev.verdictBadgeClass;
     var checkBadgeClass = ev.checkBadgeClass;
     var runOfflineProofVerification = ev.runOfflineProofVerification;
+    var ordbView = window.OrdOfflineProofsOrdb
+      ? window.OrdOfflineProofsOrdb.create(ctx, ev, function () { renderOfflineProofs(); })
+      : null;
 
     function buildDiagnosticProjectionEntries(bundle, verification, isDirty) {
       var scopePatterns = bundle.warrantScopePaths || [bundle.warrantScope];
@@ -539,12 +542,21 @@
 
       renderProofChecks(selected, verification);
       renderProofDiagnosticJson(selected, verification);
+      if (ordbView) {
+        ordbView.syncOfflineProofsModeDom();
+        if (state.offlineProofsMode === 'ordb') {
+          ordbView.renderOrdbMode();
+        }
+      }
     }
-
 
     function bindEvents() {
       if (bound) return;
       bound = true;
+
+      if (ordbView) {
+        ordbView.bindEvents();
+      }
       document.getElementById('rerun-proof-verify-btn').addEventListener('click', function () {
         state = ctx.getState();
         var bundle = getSelectedProofBundle();

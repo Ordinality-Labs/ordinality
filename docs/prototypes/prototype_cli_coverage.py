@@ -48,7 +48,6 @@ is_static_prototype_doc = is_static_or_fixture_file
 # non-UI, terminal-first, or low-level utilities not modeled as dedicated panels.
 CLI_FAMILY_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "bookmark": "Alias family for local pointer management; reflected via Git Bridge ref mappings.",
-    "bundle": "Offline signed history bundle create/verify/import commands; air-gapped CLI transfer utility.",
     "config": "Local TOML configuration get/set/unset commands; non-UI settings utility.",
     "file": "Low-level file listing, search, and object inspection commands; non-UI utility.",
 }
