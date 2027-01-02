@@ -124,7 +124,7 @@ pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
                     "out": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Atomically save the `ordinality.cli.v1` JSON envelope to this file path (outside `.ord/`) while still returning it (`--out`)."
+                        "description": "Atomically save the `ordinality.cli.v1` JSON envelope to this repository-relative file path (inside the active repository root and outside `.ord/`) while still returning it (`--out`)."
                     }
                 },
                 "additionalProperties": false
@@ -148,7 +148,7 @@ pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
                     "group_size": { "type": "integer", "minimum": 3, "maximum": 8, "description": "Maximum group size for aggregate order simulation (`--group-size`)." },
                     "orders": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Number of deterministic merge orders per group (`--orders`)." },
                     "max_groups": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "Stop with an incomplete result after simulating this many groups (`--max-groups`)." },
-                    "out": { "type": "string", "minLength": 1, "description": "Atomically save the `ordinality.cli.v1` JSON envelope to this file path (outside `.ord/`) while still returning it (`--out`)." }
+                    "out": { "type": "string", "minLength": 1, "description": "Atomically save the `ordinality.cli.v1` JSON envelope to this repository-relative file path (inside the active repository root and outside `.ord/`) while still returning it (`--out`)." }
                 },
                 "additionalProperties": false
             }),
@@ -470,11 +470,7 @@ pub(super) fn build_rehearse_pairs_args(
         out.push(cap.to_string());
     }
     if let Some(path) = opt_str(map, "out")? {
-        if path.is_empty() {
-            return Err(ToolArgsError::InvalidParams(
-                "`out` must be a non-empty string".to_owned(),
-            ));
-        }
+        super::rehearse_out::validate_rehearse_out_arg(path)?;
         out.push("--out".to_owned());
         out.push(path.to_owned());
     }
@@ -635,11 +631,7 @@ pub(super) fn build_rehearse_plan_args(
         out.push(max_groups.to_string());
     }
     if let Some(path) = opt_str(map, "out")? {
-        if path.is_empty() {
-            return Err(ToolArgsError::InvalidParams(
-                "`out` must be a non-empty string".to_owned(),
-            ));
-        }
+        super::rehearse_out::validate_rehearse_out_arg(path)?;
         out.push("--out".to_owned());
         out.push(path.to_owned());
     }

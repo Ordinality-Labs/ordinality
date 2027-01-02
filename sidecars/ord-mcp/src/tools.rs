@@ -4,8 +4,12 @@
 //! `completions`, bare `agent`, `git lfs`, `git submodule`, `proof protect`,
 //! non-JSON `hosted` subcommands, and non-list `key` subcommands) are intentionally excluded.
 
+use std::path::Path;
+
 use serde_json::{json, Map, Value};
 
+use crate::client::ClientError;
+use crate::policy::CapabilityPolicy;
 use crate::protocol::{ToolAnnotations, ToolDefinition};
 
 mod agent;
@@ -15,6 +19,7 @@ mod evolution;
 mod file;
 mod history;
 mod inspect;
+mod rehearse_out;
 mod remote;
 mod resolve;
 mod stack;
@@ -319,6 +324,29 @@ pub fn catalog() -> Vec<ToolDefinition> {
     crate::workspace::attach_workspace_schema(&mut tools);
     crate::roots::attach_root_schema(&mut tools);
     tools
+}
+
+/// Returns the tool catalog filtered and projected for the active [`CapabilityPolicy`].
+pub(crate) fn catalog_for_policy(policy: CapabilityPolicy) -> Vec<ToolDefinition> {
+    catalog()
+        .into_iter()
+        .filter(|tool| policy.allows(&tool.name, &tool.annotations))
+        .map(|mut tool| {
+            if policy.read_only {
+                rehearse_out::project_read_only_tool(&mut tool);
+            }
+            tool
+        })
+        .collect()
+}
+
+/// Validates that a rehearsal `out` path stays within the active repository root and outside `.ord/`.
+pub(crate) fn validate_rehearse_out_in_repo(
+    repo_dir: &Path,
+    raw_out: &str,
+    command: &str,
+) -> Result<(), ClientError> {
+    rehearse_out::validate_rehearse_out_in_repo(repo_dir, raw_out, command)
 }
 
 /// Looks up a single tool definition by name.

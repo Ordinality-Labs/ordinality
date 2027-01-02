@@ -481,3 +481,122 @@ fn classify_resource_read_error_maps_domain_and_transport_failures() {
         INTERNAL_ERROR
     );
 }
+
+#[test]
+fn rehearse_read_only_policy_omits_out_schema_and_blocks_non_null_out() {
+    use crate::tools::catalog_for_policy;
+
+    let ro_policy = CapabilityPolicy {
+        read_only: true,
+        local_only: false,
+        toolsets: ToolsetMask::FULL,
+    };
+    let rw_policy = CapabilityPolicy {
+        read_only: false,
+        local_only: false,
+        toolsets: ToolsetMask::FULL,
+    };
+
+    let ro_tools = catalog_for_policy(ro_policy);
+    let rw_tools = catalog_for_policy(rw_policy);
+    for name in ["ord_rehearse_pairs", "ord_rehearse_plan"] {
+        let ro_tool = ro_tools.iter().find(|t| t.name == name).expect("ro tool");
+        let rw_tool = rw_tools.iter().find(|t| t.name == name).expect("rw tool");
+        assert!(
+            ro_tool.input_schema["properties"].get("out").is_none(),
+            "{name} must omit `out` in --read-only tools/list"
+        );
+        assert!(
+            rw_tool.input_schema["properties"].get("out").is_some(),
+            "{name} must advertise `out` in writable tools/list"
+        );
+
+        let block = ro_policy
+            .block_argument_detail(name, Some(&json!({ "out": "plan.json" })))
+            .expect("non-null out must be blocked in --read-only");
+        assert!(block.message.contains("--read-only"));
+        assert!(block.message.contains(name));
+        assert_eq!(block.data["argument"], "out");
+        assert_eq!(block.data["active_flags"], json!(["--read-only"]));
+
+        assert!(ro_policy
+            .block_argument_detail(name, Some(&json!({ "out": null })))
+            .is_none());
+        assert!(ro_policy
+            .block_argument_detail(name, Some(&json!({})))
+            .is_none());
+        assert!(rw_policy
+            .block_argument_detail(name, Some(&json!({ "out": "plan.json" })))
+            .is_none());
+    }
+}
+
+#[test]
+fn rehearse_out_validates_repo_relative_paths_and_containment() {
+    use crate::tools::{validate_rehearse_out_in_repo, ToolArgsError};
+
+    for tool in ["ord_rehearse_pairs", "ord_rehearse_plan"] {
+        assert!(build_tool_invocation(tool, Some(&json!({ "out": null }))).is_ok());
+        assert!(build_tool_invocation(tool, Some(&json!({ "out": "rehearsal/out.json" }))).is_ok());
+        for bad in [
+            "/tmp/escape.json",
+            "../escape.json",
+            "a/../../b.json",
+            "",
+            ".",
+            "a\0b",
+        ] {
+            assert!(
+                matches!(
+                    build_tool_invocation(tool, Some(&json!({ "out": bad }))),
+                    Err(ToolArgsError::InvalidParams(_))
+                ),
+                "expected {tool} to reject out={bad:?}"
+            );
+        }
+    }
+
+    let base = std::env::temp_dir().join(format!("ord-mcp-out-unit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let repo = base.join("repo");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(repo.join(".ord")).unwrap();
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    assert!(validate_rehearse_out_in_repo(&repo, "pairs.json", "rehearse pairs").is_ok());
+    assert!(validate_rehearse_out_in_repo(&repo, "nested/plan.json", "rehearse plan").is_ok());
+    assert!(validate_rehearse_out_in_repo(&repo, ".ord/evil.json", "rehearse plan").is_err());
+    assert!(validate_rehearse_out_in_repo(&repo, "sub", "rehearse plan").is_err());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&outside, repo.join("escape_dir")).unwrap();
+        symlink(outside.join("missing.json"), repo.join("dangling_out.json")).unwrap();
+        symlink(repo.join(".ord"), repo.join("ord_link")).unwrap();
+        symlink(repo.join("sub"), repo.join("ok_link")).unwrap();
+
+        assert!(
+            validate_rehearse_out_in_repo(&repo, "escape_dir/canary.json", "rehearse pairs")
+                .is_err()
+        );
+        assert!(validate_rehearse_out_in_repo(
+            &repo,
+            "escape_dir/new/canary.json",
+            "rehearse plan"
+        )
+        .is_err());
+        assert!(
+            validate_rehearse_out_in_repo(&repo, "dangling_out.json", "rehearse plan").is_err()
+        );
+        assert!(
+            validate_rehearse_out_in_repo(&repo, "ord_link/evil.json", "rehearse plan").is_err()
+        );
+        assert!(
+            validate_rehearse_out_in_repo(&repo, "ok_link/inside.json", "rehearse plan").is_ok()
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}

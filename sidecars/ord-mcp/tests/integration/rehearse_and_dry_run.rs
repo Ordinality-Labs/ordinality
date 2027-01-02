@@ -202,6 +202,7 @@ fn mcp_rehearse_inventory_pairs_plan_out_and_from_rehearsal_roundtrip() {
     let (base, repo, key_dir) = init_repo_and_keys("mcp-rehearse-roundtrip");
 
     run_ord(&ord, &repo, &key_dir, &["init", "--no-git"]);
+    fs::write(repo.join(".gitignore"), "rehearsal/\n").unwrap();
     fs::write(repo.join("shared.txt"), "base line\n").unwrap();
     fs::write(repo.join("clean_a.txt"), "a0\n").unwrap();
     fs::write(repo.join("clean_b.txt"), "b0\n").unwrap();
@@ -244,8 +245,8 @@ fn mcp_rehearse_inventory_pairs_plan_out_and_from_rehearsal_roundtrip() {
     assert_eq!(inv_p["ok"], true);
     assert_eq!(inv_p["command"], "rehearse inventory");
 
-    // 2. ord_rehearse_pairs with `out`
-    let pairs_out = base.join("pairs.json");
+    // 2. ord_rehearse_pairs with repository-relative `out`
+    let pairs_out = repo.join("rehearsal").join("pairs.json");
     let (pairs_p, pairs_err) = parse_tool_payload(&mcp.call_tool(
         2,
         "ord_rehearse_pairs",
@@ -253,7 +254,7 @@ fn mcp_rehearse_inventory_pairs_plan_out_and_from_rehearsal_roundtrip() {
             "base": "main",
             "candidates": ["feat-a", "feat-b", "feat-c"],
             "overlay_cap_mib": 64,
-            "out": pairs_out.to_string_lossy()
+            "out": "rehearsal/pairs.json"
         }),
     ));
     assert!(!pairs_err, "ord_rehearse_pairs failed: {pairs_p}");
@@ -264,8 +265,8 @@ fn mcp_rehearse_inventory_pairs_plan_out_and_from_rehearsal_roundtrip() {
             .expect("valid pairs JSON");
     assert_eq!(saved_pairs, pairs_p);
 
-    // 3. ord_rehearse_plan with `out` and planning knobs
-    let plan_out = base.join("plan.json");
+    // 3. ord_rehearse_plan with repository-relative `out` and planning knobs
+    let plan_out = repo.join("rehearsal").join("plan.json");
     let (plan_p, plan_err) = parse_tool_payload(&mcp.call_tool(
         3,
         "ord_rehearse_plan",
@@ -277,7 +278,7 @@ fn mcp_rehearse_inventory_pairs_plan_out_and_from_rehearsal_roundtrip() {
             "group_size": 3,
             "orders": 2,
             "max_groups": 10,
-            "out": plan_out.to_string_lossy()
+            "out": "rehearsal/plan.json"
         }),
     ));
     assert!(!plan_err, "ord_rehearse_plan failed: {plan_p}");
@@ -288,7 +289,7 @@ fn mcp_rehearse_inventory_pairs_plan_out_and_from_rehearsal_roundtrip() {
             .expect("valid plan JSON");
     assert_eq!(saved_plan, plan_p);
 
-    // 4. Reject writing inside .ord/
+    // 4. Reject writing inside .ord/, absolute paths, `..` traversal, and escaping symlinks
     let bad_out = repo.join(".ord").join("evil.json");
     let (bad_p, bad_err) = parse_tool_payload(&mcp.call_tool(
         4,
@@ -296,11 +297,66 @@ fn mcp_rehearse_inventory_pairs_plan_out_and_from_rehearsal_roundtrip() {
         json!({
             "base": "main",
             "candidates": ["feat-a", "feat-b"],
-            "out": bad_out.to_string_lossy()
+            "out": ".ord/evil.json"
         }),
     ));
     assert!(bad_err, "expected .ord/ out path to fail: {bad_p}");
     assert!(!bad_out.exists(), "must not create file inside .ord/");
+
+    let outside_abs = base.join("outside-abs.json");
+    let abs_resp = mcp.call_tool(
+        40,
+        "ord_rehearse_pairs",
+        json!({
+            "base": "main",
+            "candidates": ["feat-a", "feat-b"],
+            "out": outside_abs.to_string_lossy()
+        }),
+    );
+    assert_eq!(abs_resp["error"]["code"], -32602);
+    assert!(!outside_abs.exists(), "must not write absolute out path");
+
+    let outside_rel = base.join("outside-rel.json");
+    let rel_resp = mcp.call_tool(
+        41,
+        "ord_rehearse_plan",
+        json!({
+            "base": "main",
+            "candidates": ["feat-a", "feat-b"],
+            "out": "../outside-rel.json"
+        }),
+    );
+    assert_eq!(rel_resp["error"]["code"], -32602);
+    assert!(
+        !outside_rel.exists(),
+        "must not write .. traversal out path"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let escape_dir = base.join("escape-target");
+        fs::create_dir_all(&escape_dir).unwrap();
+        let canary = escape_dir.join("canary.json");
+        fs::write(&canary, "untouched\n").unwrap();
+        symlink(&escape_dir, repo.join("escape-link")).unwrap();
+
+        let (sym_p, sym_err) = parse_tool_payload(&mcp.call_tool(
+            42,
+            "ord_rehearse_plan",
+            json!({
+                "base": "main",
+                "candidates": ["feat-a", "feat-b"],
+                "out": "escape-link/canary.json"
+            }),
+        ));
+        assert!(
+            sym_err,
+            "expected escaping symlink out path to fail: {sym_p}"
+        );
+        assert_eq!(fs::read_to_string(&canary).unwrap(), "untouched\n");
+        fs::remove_file(repo.join("escape-link")).unwrap();
+    }
 
     // 5. Pass saved plan via from_rehearsal into ord_rehearse_package and ord_merge (dry_run)
     let (pkg_p, pkg_err) = parse_tool_payload(&mcp.call_tool(
