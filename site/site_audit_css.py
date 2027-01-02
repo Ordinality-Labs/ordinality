@@ -508,3 +508,48 @@ def audit_css_layer_order(site_dir: Path) -> list[str]:
                 )
 
     return errors
+
+
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_CUSTOM_PROP_DECL_RE = re.compile(r"(?:^|[;{\s])(--[a-zA-Z0-9-]+)\s*:", re.MULTILINE)
+_VAR_NAME_RE = re.compile(r"var\(\s*(--[a-zA-Z0-9-]+)")
+_JS_SET_PROP_RE = re.compile(r"setProperty\(\s*['\"](--[a-zA-Z0-9-]+)['\"]")
+
+
+def audit_undefined_css_vars(site_dir: Path) -> list[str]:
+    """Fail when any site/*.css or docs/prototypes/*.css references an undefined var(--*) token."""
+    css_sources: list[tuple[str, str]] = []
+    defined: set[str] = set()
+
+    if site_dir.is_dir():
+        for css_path in sorted(site_dir.glob("*.css"), key=lambda p: p.name):
+            text = css_path.read_text(encoding="utf-8")
+            css_sources.append((f"site/{css_path.name}", text))
+            defined.update(_CUSTOM_PROP_DECL_RE.findall(_CSS_COMMENT_RE.sub("", text)))
+        for pattern in ("*.js", "*.mjs", "*.html"):
+            for src_path in site_dir.glob(pattern):
+                if src_path.is_file():
+                    defined.update(_JS_SET_PROP_RE.findall(src_path.read_text(encoding="utf-8")))
+
+    proto_dir = site_dir.parent / "docs" / "prototypes"
+    if proto_dir.is_dir():
+        for css_path in sorted(proto_dir.rglob("*.css"), key=lambda p: p.as_posix()):
+            text = css_path.read_text(encoding="utf-8")
+            rel = f"docs/prototypes/{css_path.relative_to(proto_dir).as_posix()}"
+            css_sources.append((rel, text))
+            defined.update(_CUSTOM_PROP_DECL_RE.findall(_CSS_COMMENT_RE.sub("", text)))
+        for pattern in ("*.js", "*.mjs", "*.html"):
+            for src_path in proto_dir.rglob(pattern):
+                if src_path.is_file():
+                    defined.update(_JS_SET_PROP_RE.findall(src_path.read_text(encoding="utf-8")))
+
+    errors: list[str] = []
+    for rel_name, css_text in css_sources:
+        cleaned = _CSS_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), css_text)
+        for line_no, line in enumerate(cleaned.splitlines(), start=1):
+            for match in _VAR_NAME_RE.finditer(line):
+                token_name = match.group(1).strip()
+                if token_name not in defined:
+                    errors.append(f"{rel_name}:{line_no}: undefined CSS custom property {token_name}")
+
+    return errors

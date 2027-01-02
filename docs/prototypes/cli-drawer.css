@@ -14,7 +14,7 @@
   border-top: 1px solid var(--border-strong);
   height: 280px;
   max-height: 60vh;
-  overflow: hidden;
+  overflow: visible;
   flex-direction: column;
 }
 

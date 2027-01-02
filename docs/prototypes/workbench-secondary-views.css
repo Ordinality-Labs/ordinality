@@ -290,7 +290,7 @@
   justify-content: space-between;
   gap: var(--space-2);
   padding: var(--space-1-5) var(--space-2-5);
-  background: var(--surface-subtle);
+  background: var(--surface-low);
   border-bottom: 1px solid var(--border);
 }
 
@@ -319,7 +319,7 @@
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border-top: 1px solid var(--border);
-  background: var(--surface-subtle);
+  background: var(--surface-low);
 }
 
 .agent-watch-status {
@@ -345,7 +345,7 @@
   padding: var(--space-1-5) var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
+  background: var(--surface);
   font-size: var(--text-xs);
 }
 
@@ -371,7 +371,7 @@
   padding: var(--space-1-5) var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
+  background: var(--surface);
 }
 
 .agent-checkpoint-label {
@@ -406,7 +406,7 @@
   padding: var(--space-2) var(--space-2-5);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  background: var(--surface-subtle);
+  background: var(--surface);
 }
 
 .rehearsal-plan-box[hidden] {
@@ -439,7 +439,7 @@
   padding: var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  background: var(--surface-subtle);
+  background: var(--surface);
   display: flex;
   flex-direction: column;
   gap: var(--space-1-5);

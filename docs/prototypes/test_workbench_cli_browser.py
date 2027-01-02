@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import unittest
 
-from docs.prototypes.browser_test_harness import serve_prototypes
+from docs.prototypes.browser_test_harness import (
+    assert_no_horizontal_overflow,
+    serve_prototypes,
+)
 
 
 class TestWorkbenchCliBrowser(unittest.TestCase):
@@ -342,6 +345,82 @@ class TestWorkbenchCliBrowser(unittest.TestCase):
 
                 self.assertEqual(page_errors, [])
                 self.assertEqual(console_errors, [])
+                browser.close()
+
+    def test_cli_autocomplete_popover_not_clipped_on_mobile_after_clear(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright is not installed in this environment")
+
+        with serve_prototypes() as port:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                for width, height in ((640, 800), (375, 812)):
+                    page = browser.new_page(viewport={"width": width, "height": height})
+                    page_errors: list[str] = []
+                    console_errors: list[str] = []
+                    page.on("pageerror", lambda err: page_errors.append(str(err)))
+                    page.on(
+                        "console",
+                        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                    )
+
+                    page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="networkidle")
+                    page.locator("#toggle-cli-btn").click()
+                    page.locator("#cli-clear-btn").click()
+
+                    cmd_input = page.locator("#cli-command-input")
+                    cmd_input.click()
+                    cmd_input.fill("ord ")
+
+                    popover = page.locator("#cli-autocomplete-popover")
+                    self.assertNotIn("is-hidden", popover.get_attribute("class") or "", f"{width}x{height}")
+                    first_item = popover.locator(".cli-autocomplete-item").first
+                    self.assertGreater(popover.locator(".cli-autocomplete-item").count(), 0, f"{width}x{height}")
+
+                    metrics = page.evaluate(
+                        """() => {
+                            const drawer = document.getElementById('cli-drawer');
+                            const popoverEl = document.getElementById('cli-autocomplete-popover');
+                            const firstOpt = popoverEl.querySelector('.cli-autocomplete-item');
+                            const drawerStyle = window.getComputedStyle(drawer);
+                            const popoverRect = popoverEl.getBoundingClientRect();
+                            const firstRect = firstOpt.getBoundingClientRect();
+                            const cx = firstRect.left + firstRect.width / 2;
+                            const cy = firstRect.top + firstRect.height / 2;
+                            const hitEl = document.elementFromPoint(cx, cy);
+                            return {
+                                drawerOverflowY: drawerStyle.overflowY,
+                                popoverTop: popoverRect.top,
+                                firstTop: firstRect.top,
+                                firstHeight: firstRect.height,
+                                hitMatchesFirst: Boolean(hitEl && firstOpt.contains(hitEl)),
+                            };
+                        }"""
+                    )
+                    self.assertEqual(metrics["drawerOverflowY"], "visible", f"{width}x{height}: {metrics}")
+                    self.assertGreaterEqual(metrics["popoverTop"], 0, f"{width}x{height}: {metrics}")
+                    self.assertGreaterEqual(
+                        metrics["firstTop"],
+                        metrics["popoverTop"] - 0.5,
+                        f"{width}x{height}: {metrics}",
+                    )
+                    self.assertGreater(metrics["firstHeight"], 0, f"{width}x{height}: {metrics}")
+                    self.assertTrue(metrics["hitMatchesFirst"], f"{width}x{height}: {metrics}")
+                    assert_no_horizontal_overflow(page, f"cli-autocomplete-{width}x{height}")
+
+                    expected_cmd = first_item.get_attribute("data-ac-cmd") or ""
+                    self.assertTrue(expected_cmd, f"{width}x{height}")
+                    first_item.click()
+                    self.assertIn("is-hidden", popover.get_attribute("class") or "", f"{width}x{height}")
+                    latest_entry = page.locator("#cli-log-entries .cli-entry").first
+                    self.assertEqual(latest_entry.get_attribute("data-exit-code"), "0", f"{width}x{height}")
+                    self.assertIn(expected_cmd, latest_entry.text_content() or "", f"{width}x{height}")
+
+                    self.assertEqual(page_errors, [], f"{width}x{height}")
+                    self.assertEqual(console_errors, [], f"{width}x{height}")
+                    page.close()
                 browser.close()
 
 

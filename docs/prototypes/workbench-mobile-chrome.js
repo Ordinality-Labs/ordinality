@@ -28,12 +28,27 @@
   }
 
   function initStickyMastheadObserver() {
+    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
     var masthead = document.querySelector('header.masthead');
-    if (!masthead || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
     var subbar = document.querySelector('.workbench-subbar.unified-header');
+    var footer = document.querySelector('footer.shell-footer-disclosure');
+    if (!masthead && !footer) return;
     var root = document.documentElement;
+    var syncFooterMetrics = function () {
+      if (!root || !root.style) return;
+      if (footer && typeof footer.getBoundingClientRect === 'function') {
+        var footerHeight = Math.ceil(footer.getBoundingClientRect().height);
+        if (footerHeight > 0) {
+          root.style.setProperty('--shell-footer-h', footerHeight + 'px');
+        } else {
+          root.style.removeProperty('--shell-footer-h');
+        }
+      }
+    };
     var syncMastheadMetrics = function () {
-      if (!root || !root.style || typeof masthead.getBoundingClientRect !== 'function') return;
+      if (!root || !root.style) return;
+      syncFooterMetrics();
+      if (!masthead || typeof masthead.getBoundingClientRect !== 'function') return;
       var pos = window.getComputedStyle(masthead).position;
       if (pos !== 'sticky' && pos !== 'fixed') {
         root.style.removeProperty('--sticky-header-offset');
@@ -60,8 +75,9 @@
     syncMastheadMetrics();
     if (typeof ResizeObserver === 'function') {
       var observer = new ResizeObserver(syncMastheadMetrics);
-      observer.observe(masthead);
+      if (masthead) observer.observe(masthead);
       if (subbar) observer.observe(subbar);
+      if (footer) observer.observe(footer);
     }
     if (typeof window.addEventListener === 'function') {
       window.addEventListener('resize', syncMastheadMetrics);

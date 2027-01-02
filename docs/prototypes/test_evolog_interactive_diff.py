@@ -24,6 +24,46 @@ def _get_cli_commands(page) -> list[str]:
     return [c.strip() for c in page.locator("#cli-log-entries .cli-entry-cmd").all_text_contents()]
 
 
+def _assert_cmd_line_unclipped(page, label: str, expected_cmd: str | None = None) -> None:
+    assert_no_horizontal_overflow(page, label, max_overflow_px=0)
+    metrics = page.evaluate(
+        """() => {
+            const el = document.getElementById('opdiff-range-cmd');
+            const card = document.getElementById('opdiff-center-card');
+            if (!el || !card) return null;
+            const style = window.getComputedStyle(el);
+            const elRect = el.getBoundingClientRect();
+            const cardRect = card.getBoundingClientRect();
+            return {
+                text: (el.textContent || '').trim(),
+                title: (el.getAttribute('title') || '').trim(),
+                scrollWidth: el.scrollWidth,
+                clientWidth: el.clientWidth,
+                clippedPx: el.scrollWidth - el.clientWidth,
+                whiteSpace: style.whiteSpace,
+                overflowX: style.overflowX,
+                elRight: elRect.right,
+                cardRight: cardRect.right,
+            };
+        }"""
+    )
+    assert metrics is not None, f"{label}: #opdiff-range-cmd or #opdiff-center-card missing"
+    assert metrics["text"], f"{label}: #opdiff-range-cmd text is empty"
+    assert metrics["title"] == metrics["text"], (
+        f"{label}: #opdiff-range-cmd title mismatch: {metrics!r}"
+    )
+    if expected_cmd is not None:
+        assert metrics["text"] == expected_cmd, (
+            f"{label}: expected command {expected_cmd!r}, got {metrics['text']!r}"
+        )
+    assert metrics["clippedPx"] <= 0, (
+        f"{label}: #opdiff-range-cmd clipped by {metrics['clippedPx']}px: {metrics!r}"
+    )
+    assert metrics["elRight"] <= metrics["cardRight"] + 1, (
+        f"{label}: #opdiff-range-cmd overflows center card: {metrics!r}"
+    )
+
+
 def _assert_viewport_budget(page, label: str) -> None:
     assert_no_horizontal_overflow(page, label, max_overflow_px=0)
     footer_ok = page.evaluate(
@@ -35,6 +75,39 @@ def _assert_viewport_budget(page, label: str) -> None:
         }"""
     )
     assert footer_ok, f"Footer overlaps <main> at 1280x800 in {label}"
+
+
+def _verify_responsive_cmd_wrapping(browser, port: int) -> None:
+    for width, height in ((320, 568), (375, 812), (1024, 768)):
+        label = f"{width}x{height}"
+        rpage = browser.new_page(viewport={"width": width, "height": height})
+        try:
+            rpage.goto(f"http://127.0.0.1:{port}/index.html#op-diff-evolog", wait_until="load")
+            assert rpage.locator("#view-op-diff-evolog.is-active").is_visible()
+            _assert_cmd_line_unclipped(
+                rpage,
+                f"{label} op-state initial",
+                expected_cmd="ord op diff --from op_91f1d0 --to op_91f4c2 --stat",
+            )
+
+            rpage.locator("#opdiff-swap-range-btn").click()
+            _assert_cmd_line_unclipped(
+                rpage,
+                f"{label} op-state swapped",
+                expected_cmd="ord op diff --from op_91f4c2 --to op_91f1d0 --stat",
+            )
+
+            rpage.locator('#evolog-timeline-list [data-evolog-select="sha384:88c1e04d71a2"]').click()
+            _assert_cmd_line_unclipped(rpage, f"{label} single snapshot")
+
+            rpage.locator('#evolog-timeline-list [data-evolog-compare="sha384:4091a8c2f3e1"]').click()
+            _assert_cmd_line_unclipped(
+                rpage,
+                f"{label} snapshot interdiff",
+                expected_cmd="ord diff --from sha384:88c1e04d71a2 --to sha384:4091a8c2f3e1",
+            )
+        finally:
+            rpage.close()
 
 
 def run_suite(screenshots_dir: Path | None = None) -> None:
@@ -163,6 +236,10 @@ def run_suite(screenshots_dir: Path | None = None) -> None:
             assert page.locator("#opdiff-mode-state-btn").get_attribute("aria-selected") == "true"
             assert page.locator("#opdiff-state-pane").is_visible()
             assert not page.locator("#opdiff-snapshot-pane").is_visible()
+            _assert_cmd_line_unclipped(page, "1280x800 reset to op-diff")
+
+            # 8. Verify responsive multi-line command wrapping and title sync at 320x568, 375x812, and 1024x768
+            _verify_responsive_cmd_wrapping(browser, port)
 
             browser.close()
     print("PASS: Interactive Change Evolution timeline, Snapshot Diff interdiff, op cross-link, file drill-down, restore, and keyboard focus verified at 1280x800.")

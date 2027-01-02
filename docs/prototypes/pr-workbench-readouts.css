@@ -58,7 +58,7 @@
   padding: var(--space-2) var(--space-2-5);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  background: var(--surface-subtle);
+  background: var(--surface-low);
 }
 
 .pr-comments-panel.is-hidden {

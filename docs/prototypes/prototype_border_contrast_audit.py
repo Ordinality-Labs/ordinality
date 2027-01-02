@@ -259,9 +259,17 @@ def audit_prototype_css(
 ) -> list[str]:
     """Run border contrast, token hygiene, and @media cascade audits across all prototype stylesheets."""
     try:
-        from docs.prototypes.prototype_css_audit import audit_css_media_cascade, audit_css_token_hygiene
+        from docs.prototypes.prototype_css_audit import (
+            audit_css_media_cascade,
+            audit_css_token_hygiene,
+            collect_runtime_custom_properties,
+        )
     except ModuleNotFoundError:
-        from prototype_css_audit import audit_css_media_cascade, audit_css_token_hygiene  # type: ignore[import-not-found,no-redef]
+        from prototype_css_audit import (  # type: ignore[import-not-found,no-redef]
+            audit_css_media_cascade,
+            audit_css_token_hygiene,
+            collect_runtime_custom_properties,
+        )
 
     style_sources = {
         name: (prototype_dir / name).read_text(encoding="utf-8")
@@ -269,8 +277,9 @@ def audit_prototype_css(
         if name != "tokens.css" and (prototype_dir / name).exists()
     }
     errors: list[str] = []
+    runtime_tokens = collect_runtime_custom_properties(prototype_dir)
     errors.extend(audit_control_border_contrast(tokens_css_text, style_sources))
-    errors.extend(audit_css_token_hygiene(tokens_css_text, style_sources))
+    errors.extend(audit_css_token_hygiene(tokens_css_text, style_sources, extra_defined_tokens=runtime_tokens))
     errors.extend(audit_css_media_cascade(style_sources))
     return errors
 

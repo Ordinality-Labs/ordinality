@@ -583,7 +583,7 @@ textarea.hunk-card-editor:focus-visible {
 
 .proof-rail-actions {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: var(--space-1);
   width: 100%;
@@ -591,14 +591,15 @@ textarea.hunk-card-editor:focus-visible {
 
 .proof-rail-actions .btn-sm {
   display: block;
+  width: 100%;
   min-width: 0;
   padding: var(--space-0-5) var(--space-1-5);
   font-size: var(--text-xs);
   line-height: 20px;
   text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
 }
 
 .proof-rail-status {

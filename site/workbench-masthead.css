@@ -157,7 +157,7 @@ header.masthead .github:hover {
 
 @media (min-width: 961px) {
   :root {
-    --shell-header-h: 65px;
+    --shell-header-h: calc(var(--masthead-height, var(--sticky-header-height, 65px)) + var(--workbench-subbar-height, 85px));
     --doctor-drawer-top: 65px;
   }
 }

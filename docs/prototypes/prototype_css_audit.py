@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 import re
 
@@ -13,6 +14,9 @@ except ModuleNotFoundError:
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _ROOT_BLOCK_RE = re.compile(r":root\s*\{([^}]*)\}", re.DOTALL)
 _CUSTOM_PROP_RE = re.compile(r"(--[a-zA-Z0-9-]+)\s*:\s*([^;]+);")
+_CUSTOM_PROP_DECL_RE = re.compile(r"(?:^|[;{\s])(--[a-zA-Z0-9-]+)\s*:", re.MULTILINE)
+_VAR_NAME_RE = re.compile(r"var\(\s*(--[a-zA-Z0-9-]+)")
+_JS_SET_PROP_RE = re.compile(r"setProperty\(\s*['\"](--[a-zA-Z0-9-]+)['\"]")
 _VAR_FULL_RE = re.compile(r"var\(\s*(--[a-zA-Z0-9-]+)(?:\s*,\s*([^)]+))?\s*\)")
 _VAR_WITH_FALLBACK_RE = re.compile(r"var\(\s*(--[a-zA-Z0-9-]+)\s*,\s*([^)]+)\)")
 _VAR_STRIP_RE = re.compile(r"var\([^()]*\)")
@@ -65,19 +69,64 @@ def _strip_var_calls(line: str) -> str:
     return cur
 
 
+def _collect_css_custom_properties(css_texts: Iterable[str]) -> set[str]:
+    defined: set[str] = set()
+    for css_text in css_texts:
+        cleaned = _CSS_COMMENT_RE.sub("", css_text)
+        defined.update(_CUSTOM_PROP_DECL_RE.findall(cleaned))
+    return defined
+
+
+def collect_js_set_properties(search_dir: Path) -> set[str]:
+    defined: set[str] = set()
+    if not search_dir.is_dir():
+        return defined
+    for pattern in ("*.js", "*.mjs", "*.html"):
+        for path in search_dir.rglob(pattern):
+            if path.is_file():
+                defined.update(_JS_SET_PROP_RE.findall(path.read_text(encoding="utf-8")))
+    return defined
+
+
+def collect_runtime_custom_properties(prototype_dir: Path) -> set[str]:
+    defined = collect_js_set_properties(prototype_dir)
+    site_dir = prototype_dir.parent.parent / "site"
+    if site_dir.is_dir():
+        for css_path in site_dir.glob("*.css"):
+            if css_path.is_file():
+                defined.update(
+                    _CUSTOM_PROP_DECL_RE.findall(_CSS_COMMENT_RE.sub("", css_path.read_text(encoding="utf-8")))
+                )
+    return defined
+
+
 def audit_css_token_hygiene(
     tokens_css_text: str,
     css_files: dict[str, str],
+    *,
+    extra_defined_tokens: Iterable[str] | None = None,
 ) -> list[str]:
-    """Fail on bare hex/rgb()/rgba() color literals and drifted var() fallbacks outside tokens.css."""
+    """Fail on undefined var() references, bare hex/rgb()/rgba() color literals, and drifted var() fallbacks outside tokens.css."""
     errors: list[str] = []
     tokens = _parse_root_tokens(tokens_css_text)
+    defined_tokens = _collect_css_custom_properties([tokens_css_text, *css_files.values()])
+    if extra_defined_tokens is None:
+        defined_tokens.update(collect_runtime_custom_properties(Path(__file__).resolve().parent))
+    else:
+        defined_tokens.update(extra_defined_tokens)
 
     for rel_name, css_text in sorted(css_files.items()):
         if rel_name == "tokens.css":
             continue
         cleaned = _strip_comments_keep_lines(css_text)
         for line_no, line in enumerate(cleaned.splitlines(), start=1):
+            for var_match in _VAR_NAME_RE.finditer(line):
+                token_name = var_match.group(1).strip()
+                if token_name not in defined_tokens:
+                    errors.append(
+                        f"{rel_name}:{line_no}: undefined CSS custom property {token_name}"
+                    )
+
             for match in _VAR_WITH_FALLBACK_RE.finditer(line):
                 token_name = match.group(1).strip()
                 fallback = match.group(2).strip()
@@ -187,7 +236,8 @@ def audit_prototype_css(
         if name != "tokens.css" and (prototype_dir / name).exists()
     }
     errors: list[str] = []
+    runtime_tokens = collect_runtime_custom_properties(prototype_dir)
     errors.extend(audit_control_border_contrast(tokens_css_text, style_sources))
-    errors.extend(audit_css_token_hygiene(tokens_css_text, style_sources))
+    errors.extend(audit_css_token_hygiene(tokens_css_text, style_sources, extra_defined_tokens=runtime_tokens))
     errors.extend(audit_css_media_cascade(style_sources))
     return errors

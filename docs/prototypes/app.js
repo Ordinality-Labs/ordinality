@@ -408,7 +408,7 @@
       moreMenu.open = false;
       moreMenu.classList.toggle('has-active', isMoreActive);
       var moreSummary = moreMenu.querySelector('.more-views-summary');
-      if (moreSummary) moreSummary.textContent = isMoreActive ? 'More Views: ' + (VIEW_LABELS[viewName] || viewName) : 'More Views';
+      if (moreSummary) { var summaryLabel = isMoreActive ? 'More Views: ' + (VIEW_LABELS[viewName] || viewName) : 'More Views'; moreSummary.textContent = summaryLabel; if (isMoreActive) moreSummary.setAttribute('title', summaryLabel); else moreSummary.removeAttribute('title'); }
     }
     var incomingPanel = null;
     document.querySelectorAll('.view-panel').forEach(function (panel) {

@@ -10,19 +10,7 @@
 /* ── Shared Accessibility Utilities (WCAG 2.2 SC 2.4.1 / SC 1.3.1) ─────── */
 
 @layer workbench-base {
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: calc(var(--space-px) * -1);
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border: 0;
-}
-
+.sr-only,
 .skip-link {
   position: absolute;
   width: 1px;
@@ -165,6 +153,12 @@ body {
     --shell-header-h: 85px;
     --shell-footer-h: 59px;
     --desktop-view-h: calc(100vh - var(--shell-header-h) - var(--shell-footer-h));
+  }
+
+  @supports (height: 100dvh) {
+    :root {
+      --desktop-view-h: calc(100dvh - var(--shell-header-h) - var(--shell-footer-h));
+    }
   }
 
   html:not(.cli-drawer-open) .app-shell {

@@ -364,7 +364,10 @@
           : 'ord diff -r ' + effectiveEntry.revision;
         patchFiles = synthesizePatchForEntry(effectiveEntry);
       }
-      if (rangeCmdEl) rangeCmdEl.textContent = cmdText;
+      if (rangeCmdEl) {
+        rangeCmdEl.textContent = cmdText;
+        rangeCmdEl.title = cmdText;
+      }
       if (snapPane) snapPane.innerHTML = renderPatchFilesHtml(patchFiles, escapeHtml);
     }
 
