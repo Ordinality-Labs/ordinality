@@ -137,6 +137,7 @@ class RequiredChecksContractTest(unittest.TestCase):
         security_workflows = (
             (GITLEAKS_WORKFLOW, "gitleaks", "Gitleaks secret scan"),
             (PRIVACY_GUARD_WORKFLOW, "privacy-guard", "Privacy & hygiene guard"),
+            (TRUNK_INTEGRITY_GUARD_WORKFLOW, "trunk-integrity-guard", "Trunk integrity guard"),
         )
 
         for workflow_path, job_id, expected_name in security_workflows:
