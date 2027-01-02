@@ -244,5 +244,167 @@ class SelectModulesRatchetTest(unittest.TestCase):
         self.assertEqual(run_tests.parse_modules_arg("test_a,test_missing", discovered), discovered)
 
 
+class SelectNewAutomationFilesTest(unittest.TestCase):
+    def test_accepts_verified_new_top_level_test_module_and_rejects_invalid_names(self) -> None:
+        discovered = run_tests.discover_test_modules(AUTOMATION_DIR)
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                ["scripts/automation/test_brand_new_feature.py"],
+                discovered,
+                new_test_modules=["test_brand_new_feature"],
+            ),
+            ["test_brand_new_feature", "test_file_size_ratchet"],
+        )
+        # Without verified new_test_modules, unknown/deleted test_*.py still fails open.
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                ["scripts/automation/test_brand_new_feature.py"],
+                discovered,
+            ),
+            discovered,
+        )
+        # Invalid Python identifier (hyphen) must be rejected and fail open.
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                ["scripts/automation/test_bad-name.py"],
+                discovered,
+                new_test_modules=["test_bad-name"],
+            ),
+            discovered,
+        )
+        # Nested test_*.py is not a top-level test module and must fail open.
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                ["scripts/automation/nested/test_brand_new_feature.py"],
+                discovered,
+                new_test_modules=["test_brand_new_feature"],
+            ),
+            discovered,
+        )
+
+    def test_accepts_new_helper_mapping_and_protects_base_mappings(self) -> None:
+        discovered = run_tests.discover_test_modules(AUTOMATION_DIR)
+        # New helper mapped to an existing base.sha test module.
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                [
+                    "scripts/automation/brand_new_helper.py",
+                    "scripts/automation/path_maps.py",
+                ],
+                discovered,
+                new_exact_path_modules={
+                    "scripts/automation/brand_new_helper.py": ("test_storefront_audit",),
+                },
+            ),
+            [
+                "test_ci_scope_automation_runner",
+                "test_file_size_ratchet",
+                "test_run_tests",
+                "test_run_tests_selection",
+                "test_storefront_audit",
+            ],
+        )
+        # New helper mapped to a newly added HEAD_SHA test module.
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                [
+                    "scripts/automation/brand_new_helper.py",
+                    "scripts/automation/test_brand_new_helper.py",
+                    "scripts/automation/path_maps.py",
+                ],
+                discovered,
+                new_test_modules=["test_brand_new_helper"],
+                new_exact_path_modules={
+                    "scripts/automation/brand_new_helper.py": ("test_brand_new_helper",),
+                },
+            ),
+            [
+                "test_brand_new_helper",
+                "test_ci_scope_automation_runner",
+                "test_file_size_ratchet",
+                "test_run_tests",
+                "test_run_tests_selection",
+            ],
+        )
+        # Target module missing from both base.sha discovered and verified new_test_modules fails open.
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                ["scripts/automation/brand_new_helper.py"],
+                discovered,
+                new_exact_path_modules={
+                    "scripts/automation/brand_new_helper.py": ("test_nonexistent_target",),
+                },
+            ),
+            discovered,
+        )
+        # Existing base.sha mapping cannot be narrowed by new_exact_path_modules.
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                ["scripts/automation/storefront_audit.py"],
+                discovered,
+                new_exact_path_modules={
+                    "scripts/automation/storefront_audit.py": ("test_storefront_audit",),
+                },
+            ),
+            [
+                "test_file_size_ratchet",
+                "test_storefront_audit",
+                "test_storefront_audit_tokens",
+                "test_storefront_drift_issue",
+            ],
+        )
+        # Editing scripts/automation/run_tests.py must still fail open.
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                ["scripts/automation/run_tests.py"],
+                discovered,
+                new_exact_path_modules={
+                    "scripts/automation/run_tests.py": ("test_run_tests",),
+                },
+            ),
+            discovered,
+        )
+
+    def test_static_ast_extractor_accepts_literals_and_rejects_unsafe_sources(self) -> None:
+        from scripts import ci_scope_automation_head as head_mod
+
+        real_source = (AUTOMATION_DIR / "path_maps.py").read_text(encoding="utf-8")
+        augmented = real_source.replace(
+            '    "scripts/automation/path_maps.py":',
+            '    "scripts/automation/brand_new_helper.py": ("test_storefront_audit",),\n'
+            '    "scripts/automation/path_maps.py":',
+            1,
+        )
+        self.assertEqual(
+            head_mod.extract_new_exact_path_modules(
+                augmented,
+                {"scripts/automation/brand_new_helper.py"},
+            ),
+            {"scripts/automation/brand_new_helper.py": ("test_storefront_audit",)},
+        )
+
+        rejected_cases = (
+            ("syntax_error", "EXACT_PATH_MODULES = {\n  'scripts/automation/new.py': ('test_a',)\n"),
+            ("dynamic_call", "import os\nEXACT_PATH_MODULES = {'scripts/automation/new.py': ('test_a',)}\n"),
+            ("call_in_value", "EXACT_PATH_MODULES = {'scripts/automation/new.py': tuple(['test_a'])}\n"),
+            ("comprehension", "EXACT_PATH_MODULES = {'scripts/automation/new.py': tuple(x for x in ('test_a',))}\n"),
+            ("dict_unpack", "OTHER = {}\nEXACT_PATH_MODULES = {**OTHER, 'scripts/automation/new.py': ('test_a',)}\n"),
+            ("non_literal_star", "CI = ('test_a',)\nEXACT_PATH_MODULES = {'scripts/automation/new.py': (*CI,)}\n"),
+            ("non_tuple_string", "EXACT_PATH_MODULES = {'scripts/automation/new.py': ('test_a')}\n"),
+            ("duplicate_key", "EXACT_PATH_MODULES = {'scripts/automation/new.py': ('test_a',), 'scripts/automation/new.py': ('test_b',)}\n"),
+            ("invalid_module_name", "EXACT_PATH_MODULES = {'scripts/automation/new.py': ('not_a_test',)}\n"),
+            ("reassignment", "EXACT_PATH_MODULES = {'scripts/automation/new.py': ('test_a',)}\nEXACT_PATH_MODULES = {}\n"),
+            ("oversized", "EXACT_PATH_MODULES = {'scripts/automation/new.py': ('test_a',)}\n" + ("# " + "x" * 100 + "\n") * 6000),
+        )
+        for label, src in rejected_cases:
+            with self.subTest(rejected=label):
+                self.assertIsNone(
+                    head_mod.extract_new_exact_path_modules(
+                        src,
+                        {"scripts/automation/new.py"},
+                    )
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
