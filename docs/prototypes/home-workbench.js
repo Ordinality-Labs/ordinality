@@ -432,7 +432,24 @@
     }
   }
 
-  function renderDagAndScrubber() {
+  let pendingDagScrollRaf = 0;
+  function alignDagContainerScroll(activeX, viewBoxWidth, selectedNodeEl, defer) {
+    if (pendingDagScrollRaf && typeof global.cancelAnimationFrame === 'function') global.cancelAnimationFrame(pendingDagScrollRaf);
+    pendingDagScrollRaf = 0;
+    if (!dagContainer) return;
+    const apply = function () {
+      pendingDagScrollRaf = 0;
+      if (dagContainer.scrollWidth <= dagContainer.clientWidth) { dagContainer.scrollLeft = 0; return; }
+      let target = (activeX / viewBoxWidth) * dagContainer.scrollWidth - dagContainer.clientWidth / 2;
+      if (selectedNodeEl && typeof selectedNodeEl.getBoundingClientRect === 'function') {
+        const cRect = dagContainer.getBoundingClientRect(), nRect = selectedNodeEl.getBoundingClientRect();
+        if (nRect.width > 0) target = nRect.left - cRect.left + dagContainer.scrollLeft + (nRect.width - dagContainer.clientWidth) / 2;
+      }
+      dagContainer.scrollLeft = Math.max(0, Math.min(dagContainer.scrollWidth - dagContainer.clientWidth, target));
+    };
+    pendingDagScrollRaf = (defer && typeof global.requestAnimationFrame === 'function') ? global.requestAnimationFrame(apply) : (apply(), 0);
+  }
+  function renderDagAndScrubber(options) {
     const ws = getActiveWorkspace();
     const revisions = ws.revisions;
     const count = revisions.length;
@@ -683,24 +700,7 @@
       }
     }
 
-    if (dagContainer && dagContainer.scrollWidth > dagContainer.clientWidth) {
-      let targetScrollLeft = (activeX / viewBoxWidth) * dagContainer.scrollWidth - dagContainer.clientWidth / 2;
-      if (selectedNodeEl && typeof selectedNodeEl.getBoundingClientRect === 'function') {
-        const containerRect = dagContainer.getBoundingClientRect();
-        const nodeRect = selectedNodeEl.getBoundingClientRect();
-        if (nodeRect.width > 0) {
-          const nodeCenterInContainer =
-            nodeRect.left - containerRect.left + dagContainer.scrollLeft + nodeRect.width / 2;
-          targetScrollLeft = nodeCenterInContainer - dagContainer.clientWidth / 2;
-        }
-      }
-      dagContainer.scrollLeft = Math.max(
-        0,
-        Math.min(dagContainer.scrollWidth - dagContainer.clientWidth, targetScrollLeft)
-      );
-    } else if (dagContainer) {
-      dagContainer.scrollLeft = 0;
-    }
+    alignDagContainerScroll(activeX, viewBoxWidth, selectedNodeEl, Boolean(options && options.deferScroll));
   }
 
   function selectFile(filePath) {
@@ -1083,7 +1083,7 @@
   }
   controls = global.OrdWorkbenchControls ? global.OrdWorkbenchControls.create({ getActiveWorkspace: getActiveWorkspace, getCurrentRevision: getCurrentRevision, renderFileTree: renderFileTree, renderDagAndScrubber: renderDagAndScrubber, renderLiveDiffText: renderLiveDiffText, selectRevisionIndex: selectRevision, setCommandOutput: setCommandOutput, executeCommand: executeCommand, switchWorkspace: switchWorkspace, onWorkspaceChanged: function (nextName, prevName) { reportWcDirty(); emitWorkspaceChanged(prevName || nextName); } }) : null;
   workspaceStore = buildWorkspaceStore();
-  renderDagAndScrubber(); renderFileTree(); renderDiffPane();
+  renderDagAndScrubber({ deferScroll: true }); renderFileTree(); renderDiffPane();
   if (controls) controls.renderAll();
   captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
   var buildWcCommandAdapter = function (router) {
