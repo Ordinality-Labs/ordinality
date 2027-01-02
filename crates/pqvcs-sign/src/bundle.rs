@@ -12,7 +12,9 @@ use std::path::Path;
 
 use crate::base64::{decode_standard_whitespace, encode_standard};
 use crate::error::ToolError;
-use crate::json::{parse_json, render_json_value, write_json_object_field, JsonValue, JsonWriter};
+use crate::json::{
+    parse_json, write_json_object_field, JsonObject, JsonSink, JsonValue, JsonWriter,
+};
 use crate::keys::{create_temp, sync_dir};
 use crate::regular_file::read_regular_file_bounded;
 use crate::rfc3161::{
@@ -63,7 +65,8 @@ pub struct PqBundle {
 
 impl PqBundle {
     /// Creates an artifact signature bundle wrapping raw `.pqsig` bytes.
-    pub fn from_signature(
+    #[cfg(test)]
+    pub(crate) fn from_signature(
         sig_bytes: Vec<u8>,
         verification_material: BundleVerificationMaterial,
     ) -> Self {
@@ -74,7 +77,8 @@ impl PqBundle {
     }
 
     /// Creates a DSSE attestation bundle wrapping a DSSE envelope JSON object.
-    pub fn from_dsse(
+    #[cfg(test)]
+    pub(crate) fn from_dsse(
         envelope: JsonValue,
         verification_material: BundleVerificationMaterial,
     ) -> Self {
@@ -85,7 +89,8 @@ impl PqBundle {
     }
 
     /// Serializes this bundle to minified, newline-terminated JSON.
-    pub fn to_json_string(&self) -> String {
+    #[cfg(test)]
+    pub(crate) fn to_json_string(&self) -> String {
         let mut w = JsonWriter::new();
         w.object(|obj| {
             obj.field_str("schema", BUNDLE_SCHEMA);
@@ -100,48 +105,11 @@ impl PqBundle {
                     write_json_object_field(obj, "dsse_envelope", envelope);
                 }
             }
-            obj.field_object("verification_material", |vm| {
-                if let Some(ref oidc) = self.verification_material.oidc_attestation {
-                    write_json_object_field(vm, "oidc_attestation", oidc);
-                }
-                if let Some(ref tlog) = self.verification_material.tlog_proof {
-                    write_json_object_field(vm, "tlog_proof", tlog);
-                }
-                if let Some(ref ts_b64) = self.verification_material.rfc3161_timestamp_b64 {
-                    vm.field_str("rfc3161_timestamp_b64", ts_b64);
-                }
-                if let Some(ref rev) = self.verification_material.revocation_manifest {
-                    write_json_object_field(vm, "revocation_manifest", rev);
-                }
-            });
+            write_verification_material(obj, &self.verification_material, None);
         });
         let mut out = w.into_string();
         out.push('\n');
         out
-    }
-
-    /// Renders the embedded OIDC attestation as JSON text, if present.
-    pub fn oidc_attestation_json(&self) -> Option<String> {
-        self.verification_material
-            .oidc_attestation
-            .as_ref()
-            .map(render_json_value)
-    }
-
-    /// Renders the embedded transparency log proof as JSON text, if present.
-    pub fn tlog_proof_json(&self) -> Option<String> {
-        self.verification_material
-            .tlog_proof
-            .as_ref()
-            .map(render_json_value)
-    }
-
-    /// Renders the embedded revocation manifest as JSON text, if present.
-    pub fn revocation_manifest_json(&self) -> Option<String> {
-        self.verification_material
-            .revocation_manifest
-            .as_ref()
-            .map(render_json_value)
     }
 
     /// Decodes the embedded RFC 3161 DER timestamp token bytes, if present.
@@ -159,6 +127,66 @@ impl PqBundle {
         }
         Ok(Some(decoded))
     }
+}
+
+fn write_verification_material<S: JsonSink>(
+    obj: &mut JsonObject<'_, S>,
+    vm: &BundleVerificationMaterial,
+    tlog_override: Option<&JsonValue>,
+) {
+    obj.field_object("verification_material", |vm_obj| {
+        if let Some(ref oidc) = vm.oidc_attestation {
+            write_json_object_field(vm_obj, "oidc_attestation", oidc);
+        }
+        if let Some(tlog) = tlog_override.or(vm.tlog_proof.as_ref()) {
+            write_json_object_field(vm_obj, "tlog_proof", tlog);
+        }
+        if let Some(ref ts_b64) = vm.rfc3161_timestamp_b64 {
+            vm_obj.field_str("rfc3161_timestamp_b64", ts_b64);
+        }
+        if let Some(ref rev) = vm.revocation_manifest {
+            write_json_object_field(vm_obj, "revocation_manifest", rev);
+        }
+    });
+}
+
+/// Streams a signature `.pqbundle` directly into minified, newline-terminated JSON
+/// without cloning `vm` or allocating an intermediate [`PqBundle`].
+pub(crate) fn render_signature_bundle_json(
+    sig_bytes: &[u8],
+    vm: &BundleVerificationMaterial,
+    tlog_override: Option<&JsonValue>,
+) -> String {
+    let mut w = JsonWriter::new();
+    w.object(|obj| {
+        obj.field_str("schema", BUNDLE_SCHEMA);
+        obj.field_str("media_type", BUNDLE_MEDIA_TYPE);
+        obj.field_str("kind", "signature");
+        obj.field_str("signature_b64", &encode_standard(sig_bytes));
+        write_verification_material(obj, vm, tlog_override);
+    });
+    let mut out = w.into_string();
+    out.push('\n');
+    out
+}
+
+/// Streams a DSSE attestation `.pqbundle` directly into minified, newline-terminated
+/// JSON, writing `dsse_envelope` inline without round-tripping through [`JsonValue`].
+pub(crate) fn render_dsse_bundle_json(
+    write_envelope: impl FnOnce(&mut JsonObject<'_>),
+    vm: &BundleVerificationMaterial,
+) -> String {
+    let mut w = JsonWriter::new();
+    w.object(|obj| {
+        obj.field_str("schema", BUNDLE_SCHEMA);
+        obj.field_str("media_type", BUNDLE_MEDIA_TYPE);
+        obj.field_str("kind", "dsse_attestation");
+        obj.field_object("dsse_envelope", write_envelope);
+        write_verification_material(obj, vm, None);
+    });
+    let mut out = w.into_string();
+    out.push('\n');
+    out
 }
 
 /// Returns `true` if `bytes` look like a JSON `.pqbundle` document.
@@ -189,10 +217,9 @@ pub(crate) fn read_bundle_file(path: &Path) -> Result<PqBundle, ToolError> {
 
 /// Parses a `.pqbundle` JSON document.
 pub(crate) fn parse_bundle_json(text: &str) -> Result<PqBundle, String> {
-    let root = parse_json(text)?;
-    let obj = root
-        .as_object()
-        .ok_or_else(|| "bundle root must be a JSON object".to_owned())?;
+    let JsonValue::Object(mut obj) = parse_json(text)? else {
+        return Err("bundle root must be a JSON object".to_owned());
+    };
     let schema = obj
         .get("schema")
         .and_then(JsonValue::as_str)
@@ -208,12 +235,15 @@ pub(crate) fn parse_bundle_json(text: &str) -> Result<PqBundle, String> {
         return Err(format!("unsupported bundle media_type '{media_type}'"));
     }
     let kind = obj
-        .get("kind")
-        .and_then(JsonValue::as_str)
+        .remove("kind")
+        .and_then(|v| match v {
+            JsonValue::String(s) => Some(s),
+            _ => None,
+        })
         .ok_or_else(|| "bundle missing kind".to_owned())?;
 
-    let sig_field = obj.get("signature_b64");
-    let dsse_field = obj.get("dsse_envelope");
+    let sig_field = obj.remove("signature_b64");
+    let dsse_field = obj.remove("dsse_envelope");
     let content = match (sig_field, dsse_field) {
         (Some(sig_val), None) => {
             if kind != "signature" {
@@ -243,7 +273,7 @@ pub(crate) fn parse_bundle_json(text: &str) -> Result<PqBundle, String> {
             if dsse_val.as_object().is_none() {
                 return Err("dsse_envelope must be a JSON object".to_owned());
             }
-            BundleContent::DsseEnvelope(dsse_val.clone())
+            BundleContent::DsseEnvelope(dsse_val)
         }
         (Some(_), Some(_)) => {
             return Err("bundle must not contain both signature_b64 and dsse_envelope".to_owned());
@@ -254,33 +284,35 @@ pub(crate) fn parse_bundle_json(text: &str) -> Result<PqBundle, String> {
     };
 
     let mut vm = BundleVerificationMaterial::default();
-    if let Some(vm_val) = obj.get("verification_material") {
-        let vm_obj = vm_val
-            .as_object()
-            .ok_or_else(|| "verification_material must be a JSON object".to_owned())?;
-        if let Some(oidc) = vm_obj.get("oidc_attestation")
+    if let Some(vm_val) = obj.remove("verification_material") {
+        let JsonValue::Object(mut vm_obj) = vm_val else {
+            return Err("verification_material must be a JSON object".to_owned());
+        };
+        if let Some(oidc) = vm_obj.remove("oidc_attestation")
             && !matches!(oidc, JsonValue::Null)
         {
             if oidc.as_object().is_none() {
                 return Err("verification_material.oidc_attestation must be an object".to_owned());
             }
-            vm.oidc_attestation = Some(oidc.clone());
+            vm.oidc_attestation = Some(oidc);
         }
-        if let Some(tlog) = vm_obj.get("tlog_proof")
+        if let Some(tlog) = vm_obj.remove("tlog_proof")
             && !matches!(tlog, JsonValue::Null)
         {
             if tlog.as_object().is_none() {
                 return Err("verification_material.tlog_proof must be an object".to_owned());
             }
-            vm.tlog_proof = Some(tlog.clone());
+            vm.tlog_proof = Some(tlog);
         }
-        if let Some(ts) = vm_obj.get("rfc3161_timestamp_b64")
+        if let Some(ts) = vm_obj.remove("rfc3161_timestamp_b64")
             && !matches!(ts, JsonValue::Null)
         {
-            let ts_str = ts.as_str().ok_or_else(|| {
-                "verification_material.rfc3161_timestamp_b64 must be a string".to_owned()
-            })?;
-            let decoded = decode_standard_whitespace(ts_str)
+            let JsonValue::String(ts_str) = ts else {
+                return Err(
+                    "verification_material.rfc3161_timestamp_b64 must be a string".to_owned(),
+                );
+            };
+            let decoded = decode_standard_whitespace(&ts_str)
                 .map_err(|e| format!("invalid base64 in rfc3161_timestamp_b64: {e}"))?;
             if decoded.is_empty() {
                 return Err(
@@ -290,9 +322,9 @@ pub(crate) fn parse_bundle_json(text: &str) -> Result<PqBundle, String> {
             if decoded.len() > MAX_TIMESTAMP_TOKEN_LEN {
                 return Err("embedded RFC 3161 timestamp token exceeds 64 KiB".to_owned());
             }
-            vm.rfc3161_timestamp_b64 = Some(ts_str.to_owned());
+            vm.rfc3161_timestamp_b64 = Some(ts_str);
         }
-        if let Some(rev) = vm_obj.get("revocation_manifest")
+        if let Some(rev) = vm_obj.remove("revocation_manifest")
             && !matches!(rev, JsonValue::Null)
         {
             if rev.as_object().is_none() {
@@ -300,7 +332,7 @@ pub(crate) fn parse_bundle_json(text: &str) -> Result<PqBundle, String> {
                     "verification_material.revocation_manifest must be an object".to_owned(),
                 );
             }
-            vm.revocation_manifest = Some(rev.clone());
+            vm.revocation_manifest = Some(rev);
         }
     }
 
