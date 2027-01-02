@@ -31,6 +31,7 @@ const E5_PACKAGES: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DumpShardPlanArgs {
     test_list_json: PathBuf,
+    binaries_metadata_json: Option<PathBuf>,
     shard_count: u32,
     shard_weights: Option<PathBuf>,
     output: PathBuf,
@@ -40,6 +41,7 @@ struct DumpShardPlanArgs {
 
 fn parse_dump_shard_plan_args(args: &[String]) -> Result<DumpShardPlanArgs, AdapterError> {
     let mut test_list_json: Option<PathBuf> = None;
+    let mut binaries_metadata_json: Option<PathBuf> = None;
     let mut shard_count: Option<u32> = None;
     let mut shard_weights: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
@@ -55,6 +57,12 @@ fn parse_dump_shard_plan_args(args: &[String]) -> Result<DumpShardPlanArgs, Adap
                     AdapterError::InvalidArgs("--test-list-json requires a path".to_owned())
                 })?;
                 test_list_json = Some(PathBuf::from(val));
+            }
+            "--binaries-metadata-json" => {
+                let val = iter.next().ok_or_else(|| {
+                    AdapterError::InvalidArgs("--binaries-metadata-json requires a path".to_owned())
+                })?;
+                binaries_metadata_json = Some(PathBuf::from(val));
             }
             "--shard-count" => {
                 let val = iter.next().ok_or_else(|| {
@@ -96,6 +104,7 @@ fn parse_dump_shard_plan_args(args: &[String]) -> Result<DumpShardPlanArgs, Adap
         test_list_json: test_list_json.ok_or_else(|| {
             AdapterError::InvalidArgs("--dump-shard-plan requires --test-list-json".to_owned())
         })?,
+        binaries_metadata_json,
         shard_count: shard_count.ok_or_else(|| {
             AdapterError::InvalidArgs("--dump-shard-plan requires --shard-count".to_owned())
         })?,
@@ -106,6 +115,29 @@ fn parse_dump_shard_plan_args(args: &[String]) -> Result<DumpShardPlanArgs, Adap
         include_e5,
         include_production_refusals,
     })
+}
+
+fn load_binaries_metadata_ids(path: &Path) -> Result<Vec<String>, AdapterError> {
+    let raw = fs::read_to_string(path).map_err(io_error("read binaries metadata JSON"))?;
+    let parsed: Value = serde_json::from_str(&raw).map_err(|error| {
+        evidence_error(
+            "shard-plan",
+            format!("parse binaries metadata JSON {}: {error}", path.display()),
+        )
+    })?;
+    let rust_binaries = parsed
+        .get("rust-binaries")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            evidence_error(
+                "shard-plan",
+                format!(
+                    "binaries metadata JSON {} is missing `rust-binaries` object",
+                    path.display()
+                ),
+            )
+        })?;
+    Ok(rust_binaries.keys().cloned().collect())
 }
 
 fn packages_for_binary_ids(binary_ids: &BTreeSet<String>) -> Vec<String> {
@@ -122,6 +154,7 @@ fn packages_for_binary_ids(binary_ids: &BTreeSet<String>) -> Vec<String> {
 
 pub(crate) fn build_shard_plan_json(
     test_list_json: &Path,
+    binaries_metadata_json: Option<&Path>,
     shard_count: u32,
     shard_weights: Option<&Path>,
     workspace_root: &Path,
@@ -187,10 +220,19 @@ pub(crate) fn build_shard_plan_json(
     if include_e5 {
         let e5_pkg_set: BTreeSet<&str> = E5_PACKAGES.iter().copied().collect();
         let mut e5_binary_ids = BTreeSet::new();
-        for binary_id in precomputed.suites.keys() {
-            let pkg = binary_id.split("::").next().unwrap_or(binary_id.as_str());
-            if e5_pkg_set.contains(pkg) {
-                e5_binary_ids.insert(binary_id.clone());
+        if let Some(meta_path) = binaries_metadata_json {
+            for binary_id in load_binaries_metadata_ids(meta_path)? {
+                let pkg = binary_id.split("::").next().unwrap_or(binary_id.as_str());
+                if e5_pkg_set.contains(pkg) {
+                    e5_binary_ids.insert(binary_id);
+                }
+            }
+        } else {
+            for binary_id in precomputed.suites.keys() {
+                let pkg = binary_id.split("::").next().unwrap_or(binary_id.as_str());
+                if e5_pkg_set.contains(pkg) {
+                    e5_binary_ids.insert(binary_id.clone());
+                }
             }
         }
         let packages = packages_for_binary_ids(&e5_binary_ids);
@@ -225,6 +267,7 @@ pub fn dump_shard_plan_cli(args: &[String]) -> Result<PathBuf, AdapterError> {
     let workspace_root = std::env::current_dir().map_err(io_error("resolve workspace root"))?;
     let plan = build_shard_plan_json(
         &parsed.test_list_json,
+        parsed.binaries_metadata_json.as_deref(),
         parsed.shard_count,
         parsed.shard_weights.as_deref(),
         &workspace_root,
