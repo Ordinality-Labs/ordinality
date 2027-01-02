@@ -8,6 +8,7 @@ from pathlib import Path
 try:
     from scripts.automation.githooks_test_support import (
         NOREPLY_EMAIL,
+        POSIX_SHIM_STUB_MARKER,
         ROOT,
         fast_import_branches,
         fast_import_head,
@@ -18,6 +19,7 @@ try:
 except ModuleNotFoundError:
     from githooks_test_support import (
         NOREPLY_EMAIL,
+        POSIX_SHIM_STUB_MARKER,
         ROOT,
         fast_import_branches,
         fast_import_head,
@@ -31,6 +33,9 @@ def _install_python_imports_logger_stub(repo: Path, *, fail_when_env: str = "HOO
     """Install a check-python-imports.py stub that logs invocations and optionally fails."""
     write_text(
         repo / "scripts" / "check-python-imports.py",
+        f"{POSIX_SHIM_STUB_MARKER}\n"
+        "# log-key: HOOK_TEST_PY_IMPORTS_LOG ran\n"
+        f"# exit-env: {fail_when_env}\n"
         "import os, sys\n"
         "log_path = os.environ.get('HOOK_TEST_PY_IMPORTS_LOG')\n"
         "if log_path:\n"
