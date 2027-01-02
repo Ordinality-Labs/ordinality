@@ -129,19 +129,13 @@ def assert_ord_upload_guards_and_adapter_dedupe(test_case: unittest.TestCase) ->
     test_case.assertIn('"compressionLevel": 0', mac_ord_block)
 
     macos_pr_core = test_case._extract_check_workflow_job_body(workflow_text, "macos_pr_core_build")
-    mac_pr_upload_match = re.search(
-        r"      - name: Upload macOS ord binary\n(.*?)(?=      - |\Z)",
-        macos_pr_core,
-        flags=re.DOTALL,
-    )
-    test_case.assertIsNotNone(mac_pr_upload_match, "missing Upload macOS ord binary step in macos_pr_core_build")
-    assert mac_pr_upload_match is not None
-    mac_pr_upload_step = mac_pr_upload_match.group(1)
     test_case.assertIn(
-        "if: needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true'",
-        mac_pr_upload_step,
+        "INCLUDE_ORD_BINARY: ${{ (needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true') && 'true' || 'false' }}",
+        macos_pr_core,
     )
-    test_case.assertIn("compression-level: 0", mac_pr_upload_step)
+    test_case.assertIn("run: bash scripts/macos-pr-core-build.sh", macos_pr_core)
+    test_case.assertIn("uses: ./actions/batch-upload-artifacts", macos_pr_core)
+    test_case.assertIn("manifest-file: ${{ runner.temp }}/macos-pr-core-upload-manifest.json", macos_pr_core)
 
     test_case.assertNotIn("linux-qualification-adapter", workflow_text)
     linux_build = test_case._extract_check_workflow_job_body(workflow_text, "linux_build")
