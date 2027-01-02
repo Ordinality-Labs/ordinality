@@ -285,44 +285,21 @@
         if (handledCustomMode) {
           /* Rendered by OrdAgentControls */
         } else if (isDiff) {
-          bodyEl.innerHTML =
-            '<div class="unified-diff-box" tabindex="0" role="region" aria-label="Agent run unified diff">' +
-            selected.diff
-              .map(function (line) {
-                var cls = 'udiff-line';
-                if (line.type === 'meta') cls += ' udiff-meta';
-                else if (line.type === 'hunk') cls += ' udiff-hunk';
-                else if (line.type === 'add') cls += ' udiff-add';
-                else if (line.type === 'del') cls += ' udiff-del';
-                var statusLabel =
-                  window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
-                    ? window.OrdAriaState.diffLineStatusLabel(line.type)
-                    : line.type === 'add'
-                      ? 'Added line '
-                      : line.type === 'del'
-                        ? 'Removed line '
-                        : '';
-                var srLabelHtml = statusLabel
-                  ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>'
-                  : '';
-                var lineText = String(line.text || '');
-                var bodyHtml;
-                if (
-                  (line.type === 'add' || line.type === 'del') &&
-                  (lineText.charAt(0) === '+' || lineText.charAt(0) === '-')
-                ) {
-                  bodyHtml =
-                    '<span class="udiff-sign" aria-hidden="true">' +
-                    escapeHtml(lineText.charAt(0)) +
-                    '</span>' +
-                    escapeHtml(lineText.slice(1));
-                } else {
-                  bodyHtml = escapeHtml(lineText);
-                }
-                return '<div class="' + cls + '">' + srLabelHtml + bodyHtml + '</div>';
-              })
-              .join('') +
-            '</div>';
+          if (window.OrdInteractiveDiffSurface && typeof window.OrdInteractiveDiffSurface.renderAgentDiff === 'function') {
+            window.OrdInteractiveDiffSurface.renderAgentDiff(bodyEl, {
+              state: state,
+              selected: selected,
+              activePolicy: ag.policies[state.selectedAgentProfile] || ag.policies.default,
+              globMatchesPath: globMatchesPath,
+              escapeHtml: escapeHtml,
+              preserveFocus: preserveFocus,
+              announceStatus: announceStatus,
+              appendCliLog: appendCliLog,
+              cliEnvelope: cliEnvelope,
+              copyValueText: copyValueText,
+              renderAgentGuardrails: renderAgentGuardrails
+            });
+          }
         } else if (filteredFiles.length === 0) {
           bodyEl.innerHTML =
             '<div class="notice-bar">No files in this run match scope <code class="mono">' +
