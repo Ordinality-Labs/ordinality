@@ -196,7 +196,8 @@ impl App {
         let viewport = usize::from(self.viewport_height.get().max(1));
         let (match_row, total_rows, is_split_view) = if tab == Tab::Diff {
             let width = self.diff_right_pane_inner_width();
-            let projected = crate::ui_diff::project_selected_diff_patch(self, &self.theme, width);
+            let projected =
+                crate::ui_diff::project_selected_diff_geometry(self, &self.theme, width);
             let is_split =
                 projected.effective_layout == crate::ui_diff_split::EffectiveDiffLayout::SideBySide;
             if projected.paragraph_wrap {
