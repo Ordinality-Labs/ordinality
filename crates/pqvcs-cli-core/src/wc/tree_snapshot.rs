@@ -66,13 +66,52 @@ impl<V> BoundedLruMap<V> {
         self.entries.get(id).map(|(value, _)| value)
     }
 
+    pub(super) fn clone_or_with_capacity(&self, additional: usize) -> Self
+    where
+        V: Clone,
+    {
+        if self.entries.is_empty() {
+            Self::with_capacity(self.max_entries, additional)
+        } else {
+            let mut cloned = self.clone();
+            cloned.reserve(additional);
+            cloned
+        }
+    }
+
     pub(super) fn insert(&mut self, id: ObjectId, value: V) {
+        self.upsert_with(id, |_, _| value);
+    }
+
+    pub(super) fn upsert_with(
+        &mut self,
+        id: ObjectId,
+        f: impl FnOnce(&ObjectId, Option<&mut V>) -> V,
+    ) {
         if self.max_entries == 0 {
             return;
         }
         let tick = self.next_tick();
+        if self.entries.len() < self.max_entries {
+            match self.entries.entry(id) {
+                std::collections::hash_map::Entry::Occupied(mut occ) => {
+                    let key = occ.key().clone();
+                    let (slot, last_used) = occ.get_mut();
+                    *slot = f(&key, Some(slot));
+                    *last_used = tick;
+                    self.order.push_back((key, tick));
+                }
+                std::collections::hash_map::Entry::Vacant(vac) => {
+                    let value = f(vac.key(), None);
+                    self.order.push_back((vac.key().clone(), tick));
+                    vac.insert((value, tick));
+                }
+            }
+            self.compact_order_if_needed();
+            return;
+        }
         if let Some((slot, last_used)) = self.entries.get_mut(&id) {
-            *slot = value;
+            *slot = f(&id, Some(slot));
             *last_used = tick;
             self.order.push_back((id, tick));
             self.compact_order_if_needed();
@@ -83,6 +122,7 @@ impl<V> BoundedLruMap<V> {
                 break;
             }
         }
+        let value = f(&id, None);
         self.order.push_back((id.clone(), tick));
         self.entries.insert(id, (value, tick));
         self.compact_order_if_needed();
