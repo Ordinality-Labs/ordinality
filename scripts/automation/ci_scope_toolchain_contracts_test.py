@@ -8,11 +8,12 @@ from ci_scope_test_support import (
     ROOT,
     parse_kv,
 )
+from harness_helpers import read_check_workflow_suite_text
 
 
 class CiScopeToolchainContractsMixin:
     def test_compile_jobs_disable_debuginfo(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow_text = read_check_workflow_suite_text(ROOT)
         compile_jobs = (
             "linux_build",
             "linux_static",
@@ -70,7 +71,7 @@ class CiScopeToolchainContractsMixin:
                     self.assertIn("CARGO_PROFILE_TEST_STRIP: symbols", env_lines)
 
     def test_secondary_jobs_version_target_cache_keys_for_symbol_stripping(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow_text = read_check_workflow_suite_text(ROOT)
         awslc_expr = "${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}"
         zstd_expr = "${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}"
         toolchain_expr = "${{ hashFiles('rust-toolchain.toml') }}"
@@ -137,7 +138,7 @@ class CiScopeToolchainContractsMixin:
                     self.assertEqual(prefix_match.group(1), restore_keys[0])
 
     def test_prebuilt_shards_skip_toolchain_and_probe_cargo_nextest_directly(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow_text = read_check_workflow_suite_text(ROOT)
         for job_name in (
             "linux_shard",
             "linux_e5",

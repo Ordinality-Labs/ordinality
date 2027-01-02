@@ -2,7 +2,7 @@
 use super::find_on_path;
 use super::{
     command_for_script, find_powershell, fs, io, is_bare_program, parse_pathext,
-    powershell_command, resolve_executable, shell_command, windows_candidate_paths,
+    powershell_command, probe_windows_path_with, resolve_executable, shell_command,
     windows_shell_command, OsStr, Path, PathBuf,
 };
 use crate::env::EnvGuard;
@@ -42,12 +42,21 @@ fn parse_pathext_preserves_custom_order_and_ignores_empty_entries() {
 }
 
 #[test]
-fn windows_candidate_paths_respects_pathext_order_and_skips_extensionless() {
+fn probe_windows_path_respects_pathext_order_skips_extensionless_and_stops_lazily() {
     let exts = parse_pathext(Some(OsStr::new(".CMD;.EXE;.BAT")));
+    let collect_probe_order = |base: &Path| {
+        let mut probed = Vec::new();
+        let res = probe_windows_path_with(base, &exts, |candidate| {
+            probed.push(candidate.to_path_buf());
+            false
+        });
+        assert_eq!(res, None);
+        probed
+    };
 
     // Bare extensionless name: only PATHEXT candidates in order, never bare `code`.
     assert_eq!(
-        windows_candidate_paths(Path::new("bin/code"), &exts),
+        collect_probe_order(Path::new("bin/code")),
         vec![
             PathBuf::from("bin/code.CMD"),
             PathBuf::from("bin/code.EXE"),
@@ -55,20 +64,49 @@ fn windows_candidate_paths_respects_pathext_order_and_skips_extensionless() {
         ]
     );
 
-    // Explicit PATHEXT extension: exact path comes first.
-    let explicit = windows_candidate_paths(Path::new("bin/code.cmd"), &exts);
-    assert_eq!(explicit.first(), Some(&PathBuf::from("bin/code.cmd")));
+    // Explicit PATHEXT extension: exact path comes first, then PATHEXT suffixes.
+    let explicit = collect_probe_order(Path::new("bin/code.cmd"));
+    assert_eq!(
+        explicit,
+        vec![
+            PathBuf::from("bin/code.cmd"),
+            PathBuf::from("bin/code.cmd.CMD"),
+            PathBuf::from("bin/code.cmd.EXE"),
+            PathBuf::from("bin/code.cmd.BAT"),
+        ]
+    );
 
     // Dotted name without a PATHEXT extension: appends PATHEXT without
     // stripping `.tool`, then falls back to exact `bin/my.tool`.
     assert_eq!(
-        windows_candidate_paths(Path::new("bin/my.tool"), &exts),
+        collect_probe_order(Path::new("bin/my.tool")),
         vec![
             PathBuf::from("bin/my.tool.CMD"),
             PathBuf::from("bin/my.tool.EXE"),
             PathBuf::from("bin/my.tool.BAT"),
             PathBuf::from("bin/my.tool"),
         ]
+    );
+
+    // Lazy short-circuiting: explicit PATHEXT hit stops after 1 probe.
+    let mut explicit_probed = Vec::new();
+    let explicit_hit = probe_windows_path_with(Path::new("bin/code.cmd"), &exts, |candidate| {
+        explicit_probed.push(candidate.to_path_buf());
+        candidate == Path::new("bin/code.cmd")
+    });
+    assert_eq!(explicit_hit, Some(PathBuf::from("bin/code.cmd")));
+    assert_eq!(explicit_probed, vec![PathBuf::from("bin/code.cmd")]);
+
+    // Lazy short-circuiting: stops on the first matching PATHEXT entry.
+    let mut bare_probed = Vec::new();
+    let bare_hit = probe_windows_path_with(Path::new("bin/code"), &exts, |candidate| {
+        bare_probed.push(candidate.to_path_buf());
+        candidate == Path::new("bin/code.EXE")
+    });
+    assert_eq!(bare_hit, Some(PathBuf::from("bin/code.EXE")));
+    assert_eq!(
+        bare_probed,
+        vec![PathBuf::from("bin/code.CMD"), PathBuf::from("bin/code.EXE")]
     );
 }
 
