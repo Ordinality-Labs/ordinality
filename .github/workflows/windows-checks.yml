@@ -27,6 +27,9 @@ on:
       windows_pr_core_shard_matrix:
         required: true
         type: string
+      windows_static:
+        required: true
+        type: string
       binary_replay:
         required: true
         type: string
@@ -351,7 +354,7 @@ jobs:
 
   windows_static:
     name: check (windows static)
-    if: inputs.skip != 'true' && inputs.windows_rust == 'true'
+    if: inputs.skip != 'true' && inputs.windows_rust == 'true' && inputs.windows_static == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -1741,6 +1744,7 @@ jobs:
           SCOPE_SKIP: ${{ inputs.skip }}
           SCOPE_WINDOWS_RUST: ${{ inputs.windows_rust }}
           SCOPE_WINDOWS_PR_CORE: ${{ inputs.windows_pr_core }}
+          SCOPE_WINDOWS_STATIC: ${{ inputs.windows_static }}
           SCOPE_BINARY_REPLAY: ${{ inputs.binary_replay }}
           SCOPE_STATIC_SCRIPTS: ${{ inputs.static_scripts }}
           SCOPE_SENTRY_SIDECAR: ${{ inputs.sentry_sidecar }}

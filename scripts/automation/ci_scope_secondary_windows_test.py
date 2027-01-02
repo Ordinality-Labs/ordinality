@@ -500,6 +500,61 @@ WINDOWS_GATE_CASES = (
         1,
     ),
     (
+        "pr_without_full_ci_with_windows_static_disabled_and_skipped_passes",
+        {
+            **BASE_WINDOWS_PR_ENV,
+            "SCOPE_WINDOWS_STATIC": "false",
+            "WINDOWS_STATIC_RESULT": "skipped",
+        },
+        0,
+    ),
+    (
+        "pr_without_full_ci_with_windows_static_disabled_and_failed_fails",
+        {
+            **BASE_WINDOWS_PR_ENV,
+            "SCOPE_WINDOWS_STATIC": "false",
+            "WINDOWS_STATIC_RESULT": "failure",
+        },
+        1,
+    ),
+    (
+        "pr_without_full_ci_with_windows_static_empty_fails",
+        {
+            **BASE_WINDOWS_PR_ENV,
+            "SCOPE_WINDOWS_STATIC": "",
+            "WINDOWS_STATIC_RESULT": "skipped",
+        },
+        1,
+    ),
+    (
+        "full_ci_pr_with_windows_static_disabled_and_skipped_fails",
+        {
+            **BASE_WINDOWS_PR_ENV,
+            "FULL_CI": "true",
+            "SCOPE_WINDOWS_STATIC": "false",
+            "WINDOWS_BUILD_RESULT": "success",
+            "WINDOWS_STATIC_RESULT": "skipped",
+            "WINDOWS_PR_CORE_BUILD_RESULT": "skipped",
+            "WINDOWS_PR_CORE_SHARD_RESULT": "skipped",
+            "WINDOWS_SHARD_RESULT": "success",
+        },
+        1,
+    ),
+    (
+        "push_with_windows_static_disabled_and_skipped_fails",
+        {
+            **BASE_WINDOWS_PR_ENV,
+            "EVENT_NAME": "push",
+            "SCOPE_WINDOWS_STATIC": "false",
+            "WINDOWS_BUILD_RESULT": "success",
+            "WINDOWS_STATIC_RESULT": "skipped",
+            "WINDOWS_PR_CORE_BUILD_RESULT": "skipped",
+            "WINDOWS_PR_CORE_SHARD_RESULT": "skipped",
+            "WINDOWS_SHARD_RESULT": "success",
+        },
+        1,
+    ),
+    (
         "pr_without_full_ci_fails_closed_when_windows_static_failed",
         {**BASE_WINDOWS_PR_ENV, "SCOPE_FAULT": "true", "WINDOWS_STATIC_RESULT": "failure"},
         1,
