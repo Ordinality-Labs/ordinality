@@ -382,6 +382,156 @@
     const refreshLock = createLock([refreshBtn], signedOut);
     const stripeLock = createLock([stripeBtn], signedOut);
 
+    const previewGate = $('portal-preview-gate');
+    if (previewGate) {
+      const presetBtns = [...previewGate.querySelectorAll('[data-preview-preset]')];
+      const seatsIn = $('portal-preview-seats');
+      const reposIn = $('portal-preview-repos');
+      const expSel = $('portal-preview-expiry');
+      const mailto = $('portal-preview-mailto');
+      const idEl = $('portal-preview-id');
+      const tierEl = $('portal-preview-tier');
+      const quotasEl = $('portal-preview-quotas');
+      const expEl = $('portal-preview-expires');
+      const statusEl = $('portal-preview-status');
+      const dlBtn = $('portal-preview-download');
+
+      const modeBtns = [...previewGate.querySelectorAll('[data-install-mode]')];
+      const localFields = [...previewGate.querySelectorAll('[data-install-local-field]')];
+      const remoteFields = [...previewGate.querySelectorAll('[data-install-remote-field]')];
+      const licFileIn = $('portal-cmd-license-file');
+      const appDirIn = $('portal-cmd-appliance-dir');
+      const promoteCb = $('portal-cmd-promote');
+      const endpointIn = $('portal-cmd-admin-endpoint');
+      const caCertIn = $('portal-cmd-ca-cert');
+      const credsIn = $('portal-cmd-credentials');
+      const cmdOut = $('portal-cmd-output');
+
+      const st = {
+        preset: 'team-25',
+        licenseId: 'PREVIEW-TEAM-25',
+        tier: 'Team',
+        seats: 25,
+        repos: 15,
+        expiryDays: 365,
+        mode: 'local'
+      };
+
+      const shellArg = raw => (/[\s"'\\$`]/.test(raw) ? `'${raw.replace(/'/g, `'\\''`)}'` : raw);
+      const isChecked = el => Boolean(el && (typeof el.checked === 'boolean' ? el.checked : el.getAttribute('checked') !== null));
+      const expiryUtc = days => {
+        const d = new Date();
+        d.setUTCDate(d.getUTCDate() + days);
+        return d.toISOString().slice(0, 10);
+      };
+
+      function renderPreview(commit = false) {
+        const seats = clampInt(seatsIn?.value, 1, 50, st.seats);
+        const repos = clampInt(reposIn?.value, 1, 50, st.repos);
+        const days = clampInt(expSel?.value, 1, 365, st.expiryDays);
+        st.seats = seats;
+        st.repos = repos;
+        st.expiryDays = days;
+        if (commit) {
+          if (seatsIn) seatsIn.value = String(seats);
+          if (reposIn) reposIn.value = String(repos);
+        }
+        if (expSel) expSel.value = String(days);
+        const sLbl = plural(seats, 'seat');
+        const rLbl = plural(repos, 'repo');
+        const exp = expiryUtc(days);
+        const soon = days <= 14;
+
+        txt(idEl, st.licenseId);
+        txt(tierEl, st.tier);
+        txt(quotasEl, `${sLbl} / ${rLbl}`);
+        txt(expEl, exp);
+        if (statusEl) {
+          statusEl.textContent = soon ? `PREVIEW-UNSIGNED \u00b7 Expiring soon (${days}d)` : 'PREVIEW-UNSIGNED \u00b7 Active';
+          statusEl.classList.toggle('is-expiring', soon);
+        }
+        if (mailto) {
+          mailto.textContent = `Email ${SUPPORT} (${sLbl}, ${rLbl})`;
+          const subj = `Ordinality ${st.tier} License Request (${sLbl}, ${rLbl})`;
+          const body = `Hello Ordinality team,\n\nI would like to request a signed ${st.tier} license.txt:\n- Tier: ${st.tier}\n- Seats: ${seats}\n- Repositories: ${repos}\n- Target expiry horizon: ${days} days\n- Organization: \n- Appliance Tenant ID (32-char hex): `;
+          mailto.setAttribute('href', `mailto:${SUPPORT}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`);
+        }
+      }
+
+      function renderCmd() {
+        if (!cmdOut) return;
+        const licFile = (licFileIn?.value || '').trim() || './license.txt';
+        const lines = ['pqvcs-appliance license-install', `  --license-file ${shellArg(licFile)}`];
+        if (st.mode === 'remote') {
+          const ep = (endpointIn?.value || '').trim() || 'https://appliance.internal:8448';
+          const ca = (caCertIn?.value || '').trim() || '/etc/ordinality/ca.der';
+          const cr = (credsIn?.value || '').trim() || '/etc/ordinality/operator-credentials.conf';
+          lines.push(`  --admin-endpoint ${shellArg(ep)}`);
+          if (/\/\/127\.0\.0\.1(?:[:/]|$)/.test(ep)) lines.push('  --server-name appliance.ordinality.local');
+          lines.push(`  --ca-cert ${shellArg(ca)}`, `  --credentials ${shellArg(cr)}`);
+        } else {
+          const dir = (appDirIn?.value || '').trim() || '/var/lib/ordinality';
+          lines.push(`  --appliance-dir ${shellArg(dir)}`);
+          if (isChecked(promoteCb)) lines.push('  --promote-production');
+        }
+        cmdOut.textContent = lines.join(' \\\n');
+      }
+
+      function setMode(next) {
+        st.mode = next === 'remote' ? 'remote' : 'local';
+        const remote = st.mode === 'remote';
+        for (const b of modeBtns) b.setAttribute('aria-pressed', String(b.dataset.installMode === st.mode));
+        for (const el of localFields) el.hidden = remote;
+        for (const el of remoteFields) el.hidden = !remote;
+        renderCmd();
+      }
+
+      for (const b of presetBtns) {
+        on(b, 'click', () => {
+          st.preset = b.dataset.previewPreset || 'team-25';
+          st.licenseId = b.dataset.licenseId || 'PREVIEW-TEAM-25';
+          st.tier = b.dataset.tier || 'Team';
+          st.seats = clampInt(b.dataset.seats, 1, 50, 25);
+          st.repos = clampInt(b.dataset.repos, 1, 50, 15);
+          st.expiryDays = clampInt(b.dataset.expiry, 1, 365, 365);
+          for (const o of presetBtns) o.setAttribute('aria-pressed', String(o === b));
+          if (seatsIn) seatsIn.value = String(st.seats);
+          if (reposIn) reposIn.value = String(st.repos);
+          if (expSel) expSel.value = String(st.expiryDays);
+          renderPreview(true);
+        });
+      }
+
+      for (const el of [seatsIn, reposIn]) {
+        on(el, 'input', () => renderPreview(false));
+        on(el, 'blur', () => renderPreview(true));
+        on(el, 'change', () => renderPreview(true));
+      }
+      on(expSel, 'change', () => renderPreview(true));
+
+      on(dlBtn, 'click', () => {
+        const sample = [
+          '# ORDINALITY PREVIEW-UNSIGNED SAMPLE LICENSE ARTIFACT',
+          '# NOT ML-DSA-87 SIGNED - FOR LOCAL FORMAT INSPECTION ONLY',
+          'status=PREVIEW-UNSIGNED',
+          `license_id=${st.licenseId}`,
+          `tier=${st.tier}`,
+          `max_seats=${st.seats}`,
+          `max_repos=${st.repos}`,
+          `expires_utc=${expiryUtc(st.expiryDays)}`,
+          'signature=PREVIEW-UNSIGNED-NOT-VALID-FOR-PRODUCTION'
+        ].join('\n');
+        downloadFile(`license-${st.licenseId}.txt`, sample);
+      });
+
+      for (const b of modeBtns) on(b, 'click', () => setMode(b.dataset.installMode));
+      for (const el of [licFileIn, appDirIn, endpointIn, caCertIn, credsIn]) on(el, 'input', renderCmd);
+      on(promoteCb, 'change', renderCmd);
+
+      renderPreview(true);
+      setMode('local');
+    }
+
     if (consumeCheckout() === 'success' && live) {
       showBanner('portal-checkout-banner', 'Payment received. Sign in below with your billing owner email and appliance Tenant ID to download your ML-DSA-87 signed license.txt.', 'is-success');
     }
