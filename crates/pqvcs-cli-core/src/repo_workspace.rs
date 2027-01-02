@@ -106,8 +106,7 @@ pub(crate) fn try_discover_secondary_workspace_dir(
     dir_subject: &OwnerCheckSubject,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
 ) -> Option<Result<(WorkspacePointer, File), CliError>> {
-    let ws_path = dir.join(WORKSPACE_POINTER_FILE);
-    let (ws_file, ws_meta) = open_file_nofollow(&ws_path, FileAccess::Read).ok()?;
+    let (ws_path, ws_file, ws_meta) = pointer::open_workspace_pointer_file(dir)?;
     Some(discover_secondary_workspace_dir(
         dir,
         dir_subject,
@@ -147,8 +146,7 @@ pub(crate) fn try_open_secondary_workspace_nonblocking(
     dir_subject: &OwnerCheckSubject,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
 ) -> Option<Result<(Repo, LockProbeStatus), CliError>> {
-    let ws_path = dir.join(WORKSPACE_POINTER_FILE);
-    let (ws_file, ws_meta) = open_file_nofollow(&ws_path, FileAccess::Read).ok()?;
+    let (ws_path, ws_file, ws_meta) = pointer::open_workspace_pointer_file(dir)?;
     Some(open_secondary_workspace_nonblocking(
         root,
         dir,
@@ -213,8 +211,7 @@ pub(crate) fn try_open_secondary_workspace(
     oplog_check: OplogCheck,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
 ) -> Option<Result<Repo, CliError>> {
-    let ws_path = dir.join(WORKSPACE_POINTER_FILE);
-    let (ws_file, ws_meta) = open_file_nofollow(&ws_path, FileAccess::Read).ok()?;
+    let (ws_path, ws_file, ws_meta) = pointer::open_workspace_pointer_file(dir)?;
     Some(open_secondary_workspace(
         root,
         dir,

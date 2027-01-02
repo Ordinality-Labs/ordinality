@@ -394,6 +394,11 @@ class StorefrontAuditLogicTests(unittest.TestCase):
             mock.patch.object(storefront_audit, "check_walkthrough_url", return_value=(True, "HTTP 200")),
             mock.patch.object(storefront_audit, "check_domain_mx_records", return_value=(True, "3 MX record(s)")),
             mock.patch.object(storefront_audit.site_audit, "find_site_drift", return_value=[]),
+            mock.patch.object(
+                storefront_audit.production_site_env,
+                "find_production_site_env_drift",
+                return_value=[],
+            ),
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
@@ -512,6 +517,11 @@ class StorefrontAuditLogicTests(unittest.TestCase):
             mock.patch.object(storefront_audit, "check_walkthrough_url", return_value=(True, "HTTP 200")),
             mock.patch.object(storefront_audit, "check_domain_mx_records", return_value=(True, "3 MX record(s)")),
             mock.patch.object(storefront_audit.site_audit, "find_site_drift", return_value=[]),
+            mock.patch.object(
+                storefront_audit.production_site_env,
+                "find_production_site_env_drift",
+                return_value=[],
+            ),
             redirect_stdout(stdout_buf),
             redirect_stderr(stderr_buf),
         ):
@@ -555,6 +565,11 @@ class StorefrontAuditLogicTests(unittest.TestCase):
                 mock.patch.object(storefront_audit, "check_walkthrough_url", return_value=(True, "HTTP 200")),
                 mock.patch.object(storefront_audit, "check_domain_mx_records", return_value=(True, "3 MX record(s)")),
                 mock.patch.object(storefront_audit.site_audit, "find_site_drift", return_value=[]),
+                mock.patch.object(
+                    storefront_audit.production_site_env,
+                    "find_production_site_env_drift",
+                    return_value=[],
+                ),
                 redirect_stdout(stdout_buf),
                 redirect_stderr(stderr_buf),
             ):

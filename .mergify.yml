@@ -1,9 +1,10 @@
 # Merge queue for a user-owned repo, where GitHub's own merge queue is unavailable.
 # Every non-draft PR targeting main that passes all six required checks auto-queues
-# (add the `hold` label or convert to Draft to pause a PR). Core changes use one-PR
-# batches; the default queue batches 1–6 PRs with at most a one-minute wait to fill
-# a batch. Mergify runs speculative checks and bisects failed multi-PR batches.
-# The `trunk-fix` label gives trunk repairs priority and can interrupt queue checks.
+# (add the `hold` label or convert to Draft to pause a PR). `core-solo` uses 1-PR
+# batches for pqvcs-kernel, pqvcs-keystore, .mergify.yml, and the 5 required-check
+# workflows without interrupting running `default` batches. `default` batches 1–6 PRs
+# with up to a 3-minute wait and up to 6 parallel speculative checks, bisecting failed
+# batches. The `trunk-fix` label gives trunk repairs priority and can interrupt checks.
 merge_queue:
   max_parallel_checks: 6
 
@@ -24,7 +25,11 @@ queue_rules:
       - or:
           - files~=^crates/pqvcs-kernel/
           - files~=^crates/pqvcs-keystore/
-          - 'files~=^\.github/workflows/'
+          - files=.github/workflows/check.yml
+          - files=.github/workflows/full-ci.yml
+          - files=.github/workflows/gitleaks.yml
+          - files=.github/workflows/privacy-guard.yml
+          - files=.github/workflows/trunk-integrity-guard.yml
           - files=.mergify.yml
       - check-success=check (linux)
       - check-success=check (windows)
@@ -51,7 +56,7 @@ queue_rules:
     batch_size:
       min: 1
       max: 6
-    batch_max_wait_time: 1 min
+    batch_max_wait_time: 3 min
     queue_conditions:
       - base=main
       - -draft

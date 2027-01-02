@@ -9,7 +9,7 @@ use crate::model::{
     BranchListData, DescribeData, DiffData, EvologData, FileListData, LogData, OpLogData,
     OpRestoreData, OpShowData, ProofShowData, RebaseData, RedoOpData, RehearsePlanData,
     ResolveApplyData, ResolveListData, ResolveShowData, RestoreData, SaveData, SquashData,
-    StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData, WatchEvent, WorkspaceListData,
+    StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData, WorkspaceListData,
 };
 use crate::model_diff::DiffTarget;
 use crate::model_ext::{
@@ -23,8 +23,9 @@ use crate::model_lifecycle::{
 };
 use crate::model_remote::{
     GitFetchData, GitPushData, GitSyncData, PrCheckoutData, PrChecksData, PrCommentsData,
-    PrCreateData, PrListData, PrReadinessData, PrReadyData, PrStackStatusData, PrStatusData,
-    PrSyncData, PrViewData, PullData,
+    PrCreateData, PrDiffData, PrListData, PrMergeData, PrMergeParams, PrReadinessData, PrReadyData,
+    PrReplyData, PrReplyParams, PrResolveThreadData, PrResolveThreadParams, PrReviewData,
+    PrReviewParams, PrStackStatusData, PrStatusData, PrSyncData, PrViewData, PullData,
 };
 
 /// Monotonic identifier assigned to every background request.
@@ -57,6 +58,7 @@ pub enum CancelSlot {
     PrStackStatus,
     PrList,
     PrDetail,
+    PrDiff,
     PrChecks,
     PrComments,
     PrCheck,
@@ -169,6 +171,25 @@ pub enum RequestKind {
     PrReady {
         number: u64,
         undo: bool,
+        dry_run: bool,
+    },
+    PrDiff {
+        number: u64,
+    },
+    PrReview {
+        params: PrReviewParams,
+        dry_run: bool,
+    },
+    PrReply {
+        params: PrReplyParams,
+        dry_run: bool,
+    },
+    PrResolveThread {
+        params: PrResolveThreadParams,
+        dry_run: bool,
+    },
+    PrMerge {
+        params: PrMergeParams,
         dry_run: bool,
     },
     // Modal read-only loads
@@ -399,13 +420,18 @@ impl RequestKind {
             Self::PrStackStatus => CancelSlot::PrStackStatus,
             Self::PrList { .. } => CancelSlot::PrList,
             Self::PrView { .. } => CancelSlot::PrDetail,
+            Self::PrDiff { .. } => CancelSlot::PrDiff,
             Self::PrChecks { .. } => CancelSlot::PrChecks,
             Self::PrComments { .. } => CancelSlot::PrComments,
             Self::PrCheck { .. } => CancelSlot::PrCheck,
             Self::PrCreate { dry_run: true, .. }
             | Self::PrSync { dry_run: true }
             | Self::PrCheckout { dry_run: true, .. }
-            | Self::PrReady { dry_run: true, .. } => CancelSlot::PrAction,
+            | Self::PrReady { dry_run: true, .. }
+            | Self::PrReview { dry_run: true, .. }
+            | Self::PrReply { dry_run: true, .. }
+            | Self::PrResolveThread { dry_run: true, .. }
+            | Self::PrMerge { dry_run: true, .. } => CancelSlot::PrAction,
             Self::DescribePrefill
             | Self::BranchList { .. }
             | Self::LogRevsetFilter { .. }
@@ -440,6 +466,10 @@ impl RequestKind {
             | Self::PrSync { dry_run: false }
             | Self::PrCheckout { dry_run: false, .. }
             | Self::PrReady { dry_run: false, .. }
+            | Self::PrReview { dry_run: false, .. }
+            | Self::PrReply { dry_run: false, .. }
+            | Self::PrResolveThread { dry_run: false, .. }
+            | Self::PrMerge { dry_run: false, .. }
             | Self::Save { .. }
             | Self::Describe { .. }
             | Self::BranchCreate { .. }
@@ -562,6 +592,27 @@ pub enum WorkerPayload {
         undo: bool,
         dry_run: bool,
         result: Result<PrReadyData, ClientError>,
+    },
+    PrDiff(Result<PrDiffData, ClientError>),
+    PrReview {
+        params: PrReviewParams,
+        dry_run: bool,
+        result: Result<PrReviewData, ClientError>,
+    },
+    PrReply {
+        params: PrReplyParams,
+        dry_run: bool,
+        result: Result<PrReplyData, ClientError>,
+    },
+    PrResolveThread {
+        params: PrResolveThreadParams,
+        dry_run: bool,
+        result: Result<PrResolveThreadData, ClientError>,
+    },
+    PrMerge {
+        params: PrMergeParams,
+        dry_run: bool,
+        result: Result<PrMergeData, ClientError>,
     },
     DescribePrefill(Result<LogData, ClientError>),
     BranchList {
@@ -730,22 +781,4 @@ pub enum WorkerPayload {
     WorkspaceUpdateStale(Result<WorkspaceUpdateStaleData, ClientError>),
     /// Request was superseded or cancelled before completing.
     Skipped,
-}
-
-/// Incremental message emitted by the background `ord agent watch --all --json` stream.
-#[derive(Debug)]
-pub enum WatchStreamMessage {
-    /// One parsed NDJSON watch event from `ord agent watch --all --json`.
-    Event(WatchEvent),
-    /// The watch stream exited cleanly (e.g., all active runs ended or none were active).
-    Ended,
-    /// The watch stream terminated with an error.
-    Error(ClientError),
-}
-
-/// Response sent from the background worker pool back to the UI thread.
-#[derive(Debug)]
-pub struct WorkerResponse {
-    pub id: RequestId,
-    pub payload: WorkerPayload,
 }

@@ -205,8 +205,27 @@ fn plans_tea_commands_and_enforces_capabilities() {
     let err = adapter.diff(&target, 7).unwrap_err();
     assert!(err.to_string().contains("not supported"), "{err}");
 
-    // With native HTTP credentials, full REST v1 capabilities are unlocked (except merge queue).
+    // With native HTTP credentials, full REST v1 capabilities are unlocked (except merge queue)
+    // when native HTTPS (`forge-https`) or a loopback `http://` API base override is active.
     env.set("FORGEJO_TOKEN", "forgejo-test-token");
+    #[cfg(not(feature = "forge-https"))]
+    {
+        env.remove("ORD_FORGE_API_BASE");
+        assert_eq!(
+            adapter.capabilities(&target),
+            ForgeCapabilities {
+                checks: false,
+                reviews: true,
+                inline_comments: false,
+                thread_actions: false,
+                merge_queue: false,
+                draft_toggle: false,
+                diff: false,
+                edit: false,
+            }
+        );
+        env.set("ORD_FORGE_API_BASE", "http://127.0.0.1:18080");
+    }
     assert_eq!(
         adapter.capabilities(&target),
         ForgeCapabilities {
