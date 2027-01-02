@@ -53,6 +53,71 @@ fn paged_writer_does_not_spawn_pager_when_no_chunks_written() {
 }
 
 #[test]
+fn paged_writer_defers_pager_resolution_until_first_non_empty_write() {
+    let presentation = Presentation {
+        pager: true,
+        ..Presentation::plain()
+    };
+
+    // Even when resolution would return None (`configured_pager = "never"`),
+    // construction defers resolution and empty writes do not trigger it.
+    let mut env = crate::env::EnvGuard::new();
+    env.remove("ORD_PAGER");
+    env.remove("PAGER");
+    let mut writer = PagedWriter::stdout_or_pager(presentation, Some("never"));
+    assert!(matches!(
+        writer.target,
+        PagedTarget::PendingPager {
+            configured_pager: Some(ref pager)
+        } if pager == "never"
+    ));
+    writer.write_str("").unwrap();
+    assert!(writer.write_chunk("").unwrap());
+    assert!(matches!(writer.target, PagedTarget::PendingPager { .. }));
+
+    // First non-empty write triggers resolution and falls back cleanly to
+    // direct stdout when resolution returns None.
+    writer.write_str("hello\n").unwrap();
+    assert!(matches!(
+        writer.target,
+        PagedTarget::DirectStdoutUnbuffered { written: true }
+    ));
+    writer.finish().unwrap();
+
+    // Mutating ORD_PAGER after construction (before the first non-empty write)
+    // is observed on the first non-empty write, proving resolution is deferred.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::ops::test_support::TestDir::new();
+        let capture = dir.0.join("deferred-pager-out.txt");
+        let pager = dir.0.join("capture-pager");
+        std::fs::write(
+            &pager,
+            format!("#!/bin/sh\ncat > \"{}\"\n", capture.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&pager, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        env.set("ORD_PAGER", "");
+        let mut deferred = PagedWriter::stdout_or_pager(presentation, None);
+        assert!(matches!(deferred.target, PagedTarget::PendingPager { .. }));
+        deferred.write_str("").unwrap();
+        assert!(matches!(deferred.target, PagedTarget::PendingPager { .. }));
+
+        env.set("ORD_PAGER", pager.as_os_str());
+        deferred.write_str("deferred-output\n").unwrap();
+        assert!(matches!(deferred.target, PagedTarget::Pager { .. }));
+        deferred.finish().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&capture).unwrap(),
+            "deferred-output\n"
+        );
+    }
+}
+
+#[test]
 fn paged_writer_avoids_bufwriter_allocation_for_unpaged_and_single_write() {
     let mut writer = PagedWriter::stdout_or_pager(Presentation::plain(), None);
     assert!(matches!(

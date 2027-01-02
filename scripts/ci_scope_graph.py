@@ -140,7 +140,7 @@ E5_BINARY_REPLAY_PATTERNS = (
 NON_RUST_ALLOWLIST_PATTERNS = (
     ".github/workflows/*", "book.toml", "docs/*", "site/*", "*.md",
     ".kiro/*", ".agents/*", ".claude/*", ".codex/*", ".cursor/*", ".factory/*", ".opencode/*", ".pi/*", ".entire/*",
-    "scripts/automation/*", "scripts/ci-gate-*.sh", "scripts/ci-scope.sh", "scripts/ci_scope_helper.py", "scripts/ci_scope_lock_diff.py", "scripts/ci_scope_workflow_*.py",
+    "scripts/automation/*", "scripts/ci-gate-*.sh", "scripts/ci-scope.sh", "scripts/ci_scope_automation_head.py", "scripts/ci_scope_helper.py", "scripts/ci_scope_lock_diff.py", "scripts/ci_scope_workflow_*.py",
     "scripts/ci-runner/*", "scripts/ci_runner_staleness.py", "scripts/m8_lab/*",
     "LICENSE*", "NOTICE", ".gitignore", ".gitattributes", ".ignore", "crates/.ignore", "scripts/.ignore",
     ".spannercgignore", "spannercg.json", ".mergify.yml", ".githooks/*", "scripts/staged_rustfmt.py",
@@ -177,7 +177,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/rust_lexer.py",
     "scripts/check-python-imports.py",
     "scripts/check_python_imports.py",
-    "scripts/test_check_python_imports.py",
+    "scripts/test_check_python_imports.py", "scripts/audit_root.py", "scripts/test_audit_root_split_tree.py",
     "scripts/check-cli-mldsa-cfg.py",
     "scripts/check_cli_mldsa_cfg.py",
     "scripts/check-archive-bin-allowlist.py", "scripts/check_archive_bin_allowlist.py", "scripts/check-test-target-hygiene.py", "scripts/check_test_target_hygiene.py", "scripts/test_check_test_target_hygiene.py",
