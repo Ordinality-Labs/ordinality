@@ -133,6 +133,12 @@ threads-required = 1
 filter = 'package(=pqvcs-server-sim) & test(/^(atc12_at09_real_os_fault_runner::positive_real_os_process_kill_matrix_matches_crash_oracle|atc12_at09_windows_history_matrix::positive_real_process_history_matrix_matches_mland_model_and_bounded_witnesses)$/)'
 threads-required = 2
 
+# Isolate the cold-start entropy timing regression test so concurrent subprocess
+# suites do not inflate its wall-clock overhead measurement on CI runners.
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-sign) & test(/^cold_start_entropy::/)'
+threads-required = "num-test-threads"
+
 [profile.ci.junit]
 path = "junit.xml"
 store-success-output = false
@@ -322,3 +328,10 @@ test-group = "windows-ord-property"
 [[profile.ci-windows-shard.overrides]]
 filter = 'package(=pqvcs-server-sim) & test(/^(atc12_at09_real_os_fault_runner::positive_real_os_process_kill_matrix_matches_crash_oracle|atc12_at09_windows_history_matrix::positive_real_process_history_matrix_matches_mland_model_and_bounded_witnesses)$/)'
 threads-required = 1
+
+# Isolate the cold-start entropy timing regression test from parallel NTFS and
+# Git subprocess suites on Windows shards so runner contention does not trigger
+# false-positive overhead failures.
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-sign) & test(/^cold_start_entropy::/)'
+threads-required = "num-test-threads"
