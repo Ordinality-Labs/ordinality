@@ -394,7 +394,16 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         self.assertIn("- name: Download Linux ord binary", body)
         self.assertIn("name: linux-ord-binary", body)
         self.assertIn("path: ${{ runner.temp }}/ord-bin", body)
+        self.assertIn("- name: Compute ord binary cache key", body)
+        self.assertIn("id: ord_cache_key", body)
+        self.assertIn("python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli", body)
+        self.assertIn("- name: Restore ord binary cache", body)
+        self.assertIn("id: ord_cache", body)
+        self.assertIn("path: target/debug/ord", body)
+        self.assertIn("key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}", body)
         self.assertIn("- name: Verify downloaded ord binary", body)
+        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' || steps.ord_cache.outputs.cache-hit == 'true'", body)
+        self.assertIn('ord_bin="${GITHUB_WORKSPACE}/target/debug/ord"', body)
         self.assertIn('chmod +x "$ord_bin"', body)
         self.assertIn('if [[ ! -x "$ord_bin" ]]; then', body)
         self.assertIn("- name: Start local preview archive server", body)
@@ -430,13 +439,14 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
             body,
         )
         main_awslc_save_if = (
-            "if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'"
+            "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'"
+            " && runner.environment == 'github-hosted'"
             " && github.event_name == 'push' && github.ref == 'refs/heads/main'"
             " && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'"
         )
         self.assertIn("- name: Restore source mtimes from verify-proof target cache", body)
         self.assertIn(
-            "if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && steps.verify_proof_target_cache.outputs.cache-matched-key != ''",
+            "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.verify_proof_target_cache.outputs.cache-matched-key != ''",
             body,
         )
         self.assertIn(
@@ -660,6 +670,8 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         self.assertNotIn("linux-nextest-archive", verify_body)
         self.assertIn("name: linux-ord-binary", verify_lines)
         self.assertIn("path: ${{ runner.temp }}/ord-bin", verify_lines)
+        self.assertIn("key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}", verify_lines)
+        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' || steps.ord_cache.outputs.cache-hit == 'true'", verify_lines)
         self.assertIn('chmod +x "$ord_bin"', verify_body)
         self.assertIn('if [[ ! -x "$ord_bin" ]]; then', verify_body)
         self.assertIn("ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}", verify_lines)
@@ -694,6 +706,12 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         self.assertIn("VERIFY_PROVENANCE_BUILD_PROFILE: release", warm_lines)
         self.assertIn("uses: ./actions/verify-provenance", warm_lines)
         self.assertIn("name: linux-ord-binary", warm_lines)
+        self.assertIn("id: ord_cache_key", warm_lines)
+        self.assertIn("id: ord_cache", warm_lines)
+        self.assertIn("key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}", warm_lines)
+        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' || steps.ord_cache.outputs.cache-hit == 'true'", warm_lines)
+        self.assertIn("if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'", warm_lines)
+        self.assertIn('ord_bin="${GITHUB_WORKSPACE}/target/debug/ord"', warm_body)
         self.assertIn("ord-verify-provenance-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}-", warm_body)
         self.assertIn("revoked_signer", warm_body)
         self.assertIn('status == "verified"', warm_body)
