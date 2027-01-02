@@ -567,5 +567,7 @@ mod part_3;
 mod predecessor_and_drift_tests;
 mod ref_state_cache_raw_tag_tests;
 mod ref_state_cache_tests;
+#[cfg(windows)]
+mod ref_state_cache_windows_tests;
 mod sync_point_tests;
 mod worktree_tests;
