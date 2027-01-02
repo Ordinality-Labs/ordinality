@@ -516,6 +516,12 @@ impl App {
             PromptAction::PrCreateTitle { stack, draft } => {
                 self.handle_pr_create_title_submit(trimmed, stack, draft);
             }
+            PromptAction::PrReviewBody { number, action } => {
+                self.handle_pr_review_body_submit(number, action, trimmed);
+            }
+            PromptAction::PrReplyBody { number, thread_id } => {
+                self.handle_pr_reply_body_submit(number, thread_id, trimmed);
+            }
             _ => self.submit_lifecycle_or_ops_prompt(prompt),
         }
     }
@@ -574,7 +580,9 @@ impl App {
             }
             action @ (PickerAction::PullMode
             | PickerAction::PushMode
-            | PickerAction::PrCreateMode) => {
+            | PickerAction::PrCreateMode
+            | PickerAction::PrReviewVerdict { .. }
+            | PickerAction::PrMergeMode { .. }) => {
                 self.handle_remote_picker_submit(action, item.value);
             }
             PickerAction::SelectTheme => {
@@ -723,7 +731,11 @@ impl App {
             | ConfirmAction::PrSync
             | ConfirmAction::PrCreate { .. }
             | ConfirmAction::PrCheckout { .. }
-            | ConfirmAction::PrReady { .. }) => {
+            | ConfirmAction::PrReady { .. }
+            | ConfirmAction::PrReview(_)
+            | ConfirmAction::PrReply(_)
+            | ConfirmAction::PrResolveThread(_)
+            | ConfirmAction::PrMerge(_)) => {
                 self.execute_remote_confirm(action);
             }
             other => self.execute_lifecycle_or_ops_confirm(other),

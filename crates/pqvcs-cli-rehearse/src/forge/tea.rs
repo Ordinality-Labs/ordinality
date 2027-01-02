@@ -29,6 +29,9 @@ pub(crate) struct TeaAdapter {
 
 impl TeaAdapter {
     fn native_auth(&self, target: &ForgeTarget) -> Option<ForgeAuth> {
+        if !crate::forge::http::native_transport_available() {
+            return None;
+        }
         resolve_auth(self.kind, gitea_http::host_for(self.kind, target))
     }
 

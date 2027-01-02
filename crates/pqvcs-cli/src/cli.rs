@@ -67,7 +67,9 @@ use command_name::command_name;
 use dispatch::parse_lock_timeout;
 use fast_path::{execute_fast_path_binary, match_fast_path, run_fast_path, FastPath};
 use metadata::{command_label, supports_json};
-use startup::{StartupPrefsMode, StartupState, StartupUiContext};
+use startup::{cli_flags_decide_ui_prefs, StartupPrefsMode, StartupState, StartupUiContext};
+#[cfg(test)]
+use startup::{reset_startup_ui_prefs_loads, startup_ui_prefs_loads};
 
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::absorb::{self, AbsorbArgs};

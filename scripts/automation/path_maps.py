@@ -233,6 +233,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/github_api.py": (
         "test_github_api",
         "test_mergify_requeue_reconciler",
+        "test_production_site_env",
         "test_required_checks",
         "test_storefront_audit",
         "test_storefront_drift_issue",
@@ -242,6 +243,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/github_token.py": (
         "test_github_token",
         "test_mergify_requeue_reconciler",
+        "test_production_site_env",
         "test_required_checks",
         "test_storefront_audit",
         "test_storefront_drift_issue",
@@ -668,6 +670,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "site/docs.html": ("test_agent_navigation_hygiene", "test_site_try_smoke", "test_site_audit"),
     "site/try.html": ("test_agent_navigation_hygiene", "test_site_try_smoke", "test_site_audit"),
     "site/try-fixtures.generated.json": ("test_site_try_smoke", "test_site_audit"),
+    "scripts/automation/production_site_env.py": ("test_production_site_env", "test_storefront_audit"),
     "scripts/automation/site_audit.py": ("test_site_audit", "test_storefront_audit"),
     "scripts/automation/storefront_audit.py": (
         "test_storefront_audit",

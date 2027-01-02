@@ -479,7 +479,7 @@ impl MergedPackSnapshot {
         retained_pack_paths: &HashSet<&Path>,
         reachable: &HashSet<ObjectId>,
     ) -> Result<Vec<ObjectId>, KernelError> {
-        if superseded_pack_paths.is_empty() {
+        if superseded_pack_paths.is_empty() || reachable.is_empty() {
             return Ok(Vec::new());
         }
 
@@ -489,11 +489,12 @@ impl MergedPackSnapshot {
             let path = idx.pack_path();
             if superseded_pack_paths.contains(path) {
                 superseded_idxs.push(idx.as_ref());
-            } else if retained_pack_paths.contains(path) {
+            } else if retained_pack_paths.contains(path) && idx.entry_count() > 0 {
                 retained_idxs.push(idx.as_ref());
             }
         }
 
+        let mut retained_membership: Option<RetainedMembership<'_>> = None;
         let mut seen: HashSet<ObjectId> = HashSet::new();
         let mut out: Vec<ObjectId> = Vec::new();
         for idx in superseded_idxs {
@@ -506,19 +507,54 @@ impl MergedPackSnapshot {
                 if !reachable.contains(&id) || !seen.insert(id.clone()) {
                     continue;
                 }
-                let mut present_in_retained = false;
-                for retained in &retained_idxs {
-                    if retained.lookup(&id)?.is_some() {
-                        present_in_retained = true;
-                        break;
-                    }
-                }
-                if !present_in_retained {
+                let membership = match &retained_membership {
+                    Some(m) => m,
+                    None => retained_membership.insert(RetainedMembership::build(&retained_idxs)?),
+                };
+                if !membership.contains(&id)? {
                     out.push(id);
                 }
             }
         }
 
         Ok(out)
+    }
+}
+
+#[derive(Debug)]
+enum RetainedMembership<'a> {
+    Empty,
+    Single(&'a LoadedPackIndex),
+    Indexed(HashSet<(HashAlgorithm, &'a [u8])>),
+}
+
+impl<'a> RetainedMembership<'a> {
+    fn build(retained_idxs: &[&'a LoadedPackIndex]) -> io::Result<Self> {
+        match retained_idxs {
+            [] => Ok(Self::Empty),
+            [single] => Ok(Self::Single(single)),
+            many => {
+                let total_entries = many
+                    .iter()
+                    .fold(0usize, |acc, idx| acc.saturating_add(idx.entry_count()));
+                let mut entries = HashSet::with_capacity(total_entries);
+                for idx in many {
+                    let alg = idx.alg();
+                    for i in 0..idx.entry_count() {
+                        let (digest, _) = idx.entry_at(i)?;
+                        entries.insert((alg, digest));
+                    }
+                }
+                Ok(Self::Indexed(entries))
+            }
+        }
+    }
+
+    fn contains(&self, id: &ObjectId) -> io::Result<bool> {
+        match self {
+            Self::Empty => Ok(false),
+            Self::Single(retained) => Ok(retained.lookup(id)?.is_some()),
+            Self::Indexed(entries) => Ok(entries.contains(&(id.alg(), id.digest()))),
+        }
     }
 }
