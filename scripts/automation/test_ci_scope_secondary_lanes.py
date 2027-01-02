@@ -225,10 +225,17 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "missing Upload Linux build artifacts step in linux_build",
         )
         assert upload_linux_qual_match is not None
-        self.assertIn('"name": "linux-qualification-adapter"', upload_linux_qual_match.group(1))
+        self.assertNotIn('"name": "linux-qualification-adapter"', upload_linux_qual_match.group(1))
+        self.assertIn("pqvcs-feature-qualification-adapter", upload_linux_qual_match.group(1))
+        linux_agg = self._extract_check_workflow_job_body(workflow_text, "linux")
         self.assertIn(
-            '"enabled": ${{ needs.scope.outputs.linux_fault == \'true\' && needs.scope.outputs.linux_no_default == \'true\' }}',
-            upload_linux_qual_match.group(1),
+            "      - name: Download Linux qualification adapter\n"
+            "        if: steps.gate.outputs.verify == 'true'\n"
+            "        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n"
+            "        with:\n"
+            "          name: linux-nextest-helpers\n"
+            "          path: ${{ runner.temp }}/adapter\n",
+            linux_agg,
         )
         windows_e5 = self._extract_check_workflow_job_body(
             workflow_text, "windows_e5"

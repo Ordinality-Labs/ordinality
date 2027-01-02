@@ -6,18 +6,11 @@ import unittest
 from pathlib import Path
 
 from ci_scope_test_support import (
-    BASE_LINUX_GATE_ENV,
-    BASH,
-    CHECK_WORKFLOW,
-    CODEQL_CONFIG,
-    CODEQL_WORKFLOW,
-    LINUX_GATE_BASE_ENV,
-    ZERO_OID,
-    CiScopeTestBase,
-    assert_docs_static_workflow_contract,
-    git,
+    BASE_LINUX_GATE_ENV, BASH, CHECK_WORKFLOW, CODEQL_CONFIG, CODEQL_WORKFLOW,
+    LINUX_GATE_BASE_ENV, ZERO_OID, CiScopeTestBase,
+    assert_docs_static_workflow_contract, git,
 )
-from workflow_ui_parity_support import assert_windows_and_macos_ui_cache_and_sccache_parity
+from workflow_ui_parity_support import assert_ord_upload_guards_and_adapter_dedupe, assert_windows_and_macos_ui_cache_and_sccache_parity
 
 
 class CiScopeWorkflowsTest(CiScopeTestBase):
@@ -555,6 +548,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("SCOPE_CLI_SMOKE: ${{ needs.scope.outputs.cli_smoke }}", linux_body)
         self.assertIn("LINUX_CLI_SMOKE_RESULT: ${{ needs.linux_cli_smoke.result }}", linux_body)
         self.assertIn('if [[ "$SCOPE_CLI_SMOKE" == "true" || "$EVENT_NAME" != "pull_request" || "$FULL_CI" == "true" ]]; then', linux_body)
+
+    def test_check_workflow_ord_upload_guards_and_adapter_dedupe(self) -> None:
+        assert_ord_upload_guards_and_adapter_dedupe(self)
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
