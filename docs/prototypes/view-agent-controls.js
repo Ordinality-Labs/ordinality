@@ -27,36 +27,47 @@
     }
   }
 
+  function buildReviewDryRunInput(run, excludedPaths) {
+    var excluded = Array.isArray(excludedPaths) ? excludedPaths : [];
+    var files = (run.files || [])
+      .filter(function (f) { return excluded.indexOf(f.path) === -1; })
+      .map(function (f) { return { path: f.path, kind: 'text', hunks: 1 }; });
+    return { run_id: run.run_id, start_op: 'op_' + run.prefix + '_start', files: files };
+  }
+
+  function buildWatchEventInput(run, eventName) {
+    var isEnded = eventName === 'ended';
+    return {
+      event: eventName, run_id: run.run_id, workspace: 'agent-' + run.prefix,
+      status: run.discarded ? 'discarded' : (run.status || 'active'),
+      available: true, scope: run.scope || [], deny_paths: run.deny_paths || [],
+      files: isEnded ? [] : (run.files || []).map(function (f) {
+        return { path: f.path, action: f.kind || 'modified', in_scope: true, insertions: f.added || 0, deletions: f.removed || 0, binary: false };
+      }),
+      reverted: []
+    };
+  }
+
+  function makeModeBtn(id, pane, label) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm';
+    btn.id = id;
+    btn.setAttribute('data-agent-pane', pane);
+    btn.setAttribute('aria-pressed', 'false');
+    btn.textContent = label;
+    return btn;
+  }
+
   function mountStaticControls(ctx) {
     var modeGroup = document.querySelector('#view-agent-guardrails .card-header .inline-controls');
     if (modeGroup && !document.getElementById('agent-mode-review-btn')) {
       modeGroup.classList.add('agent-mode-group');
       modeGroup.setAttribute('role', 'group');
       modeGroup.setAttribute('aria-label', 'Agent run view mode');
-      var reviewBtn = document.createElement('button');
-      reviewBtn.type = 'button';
-      reviewBtn.className = 'btn btn-sm';
-      reviewBtn.id = 'agent-mode-review-btn';
-      reviewBtn.setAttribute('data-agent-pane', 'review');
-      reviewBtn.setAttribute('aria-pressed', 'false');
-      reviewBtn.textContent = 'Review Hunks';
-
-      var watchBtn = document.createElement('button');
-      watchBtn.type = 'button';
-      watchBtn.className = 'btn btn-sm';
-      watchBtn.id = 'agent-mode-watch-btn';
-      watchBtn.setAttribute('data-agent-pane', 'watch');
-      watchBtn.setAttribute('aria-pressed', 'false');
-      watchBtn.textContent = 'Watch Stream';
-
-      var compareBtn = document.createElement('button');
-      compareBtn.type = 'button';
-      compareBtn.className = 'btn btn-sm';
-      compareBtn.id = 'agent-mode-compare-btn';
-      compareBtn.setAttribute('data-agent-pane', 'compare');
-      compareBtn.setAttribute('aria-pressed', 'false');
-      compareBtn.textContent = 'Compare Runs';
-
+      var reviewBtn = makeModeBtn('agent-mode-review-btn', 'review', 'Review Hunks');
+      var watchBtn = makeModeBtn('agent-mode-watch-btn', 'watch', 'Watch Stream');
+      var compareBtn = makeModeBtn('agent-mode-compare-btn', 'compare', 'Compare Runs');
       modeGroup.appendChild(reviewBtn);
       modeGroup.appendChild(watchBtn);
       modeGroup.appendChild(compareBtn);
@@ -67,8 +78,8 @@
         var run = findSelectedRun(st);
         if (run) {
           ctx.appendCliLog(
-            '$ ord agent review ' + run.prefix + ' --json',
-            ctx.cliEnvelope('agent review', { run_id: run.run_id, prefix: run.prefix, hunks: run.files ? run.files.length : 1 })
+            '$ ord agent review ' + run.prefix + ' --dry-run --json',
+            global.OrdCliEnvelope.buildAgentReview(buildReviewDryRunInput(run))
           );
           ctx.announceStatus('Opened Review Hunks for ' + run.prefix + '.');
         }
@@ -82,9 +93,12 @@
         if (run) {
           ensureRunExtensionState(run);
           run.watchActive = true;
+          var watchPayload = run.status === 'active'
+            ? buildWatchEventInput(run, 'change')
+            : [buildWatchEventInput(run, 'change'), buildWatchEventInput(run, 'ended')];
           ctx.appendCliLog(
             '$ ord agent watch --stat --json',
-            ctx.cliEnvelope('agent watch', { run_id: run.run_id, prefix: run.prefix, streaming: true, events: run.watchEvents.length })
+            global.OrdCliEnvelope.buildAgentWatch(watchPayload)
           );
           ctx.announceStatus('Opened Watch Stream for ' + run.prefix + '.');
         }
@@ -205,10 +219,10 @@
           });
           st.agentPaneMode = 'watch';
         }
-        ctx.appendCliLog(
-          '$ ord agent watch --stat --json',
-          ctx.cliEnvelope('agent watch', { run_id: run.run_id, streaming: run.watchActive, events: run.watchEvents.length })
-        );
+        var toggleEvent = run.watchActive
+          ? (run.status === 'active' ? buildWatchEventInput(run, 'change') : [buildWatchEventInput(run, 'change'), buildWatchEventInput(run, 'ended')])
+          : buildWatchEventInput(run, 'ended');
+        ctx.appendCliLog('$ ord agent watch --stat --json', global.OrdCliEnvelope.buildAgentWatch(toggleEvent));
         var msg = run.watchActive ? 'Started Watch Stream for ' + run.prefix + '.' : 'Paused Watch Stream for ' + run.prefix + '.';
         var fb = document.getElementById('agent-action-feedback');
         if (fb) fb.textContent = msg;
@@ -242,8 +256,12 @@
         run.checkpoints.unshift({ id: cpId, label: label, age: 'just now', ops: run.ops });
         run.ops = (run.ops || 0) + 1;
         ctx.appendCliLog(
-          '$ ord agent checkpoint ' + run.prefix + ' -m "' + label + '" --json',
-          ctx.cliEnvelope('agent checkpoint', { run_id: run.run_id, checkpoint: cpId, message: label, ops: run.ops })
+          '$ ord agent checkpoint ' + cpId + ' -m "' + label + '" --json',
+          global.OrdCliEnvelope.buildAgentCheckpoint({
+            run_id: run.run_id, name: cpId, message: label,
+            op_id: 'op_' + run.prefix + '_' + cpId, view_id: 'view_' + run.prefix + '_' + cpId,
+            snapshot_recorded: true
+          })
         );
         var msg = 'Created checkpoint ' + cpId + ' for run ' + run.prefix + '.';
         var fb = document.getElementById('agent-action-feedback');
@@ -344,32 +362,14 @@
               title: 'Agent Winner Promoted',
               paths: winnerPaths.length > 0 ? winnerPaths : ['src/auth/token.rs'],
               summary: function (rev) {
-                return (
-                  'Promoted ' +
-                  winner.prefix +
-                  (loserPrefixes.length ? '; discarded ' + loserPrefixes.join(', ') : '') +
-                  ' (' +
-                  rev +
-                  ').'
-                );
+                return 'Promoted ' + winner.prefix + (loserPrefixes.length ? '; discarded ' + loserPrefixes.join(', ') : '') + ' (' + rev + ').';
               },
               summaryHtml: function (rev) {
-                return (
-                  '<span class="actor-human">Agent Guardrails</span> promoted <span class="summary-mono">' +
-                  ctx.escapeHtml(winner.prefix) +
-                  '</span>' +
-                  (loserPrefixes.length
-                    ? ' and discarded <span class="summary-mono">' + ctx.escapeHtml(loserPrefixes.join(', ')) + '</span>'
-                    : '') +
-                  ' (<span class="summary-mono">' +
-                  ctx.escapeHtml(rev) +
-                  '</span>)'
-                );
+                return '<span class="actor-human">Agent Guardrails</span> promoted <span class="summary-mono">' + ctx.escapeHtml(winner.prefix) + '</span>' +
+                  (loserPrefixes.length ? ' and discarded <span class="summary-mono">' + ctx.escapeHtml(loserPrefixes.join(', ')) + '</span>' : '') +
+                  ' (<span class="summary-mono">' + ctx.escapeHtml(rev) + '</span>)';
               },
-              opDescription:
-                'promote winner ' +
-                winner.prefix +
-                (loserPrefixes.length ? ' (discarded ' + loserPrefixes.join(', ') + ')' : '')
+              opDescription: 'promote winner ' + winner.prefix + (loserPrefixes.length ? ' (discarded ' + loserPrefixes.join(', ') + ')' : '')
             })
           : null;
       newRev = (mutation && mutation.revId) || '#4092';
@@ -540,9 +540,16 @@
             var cp = selected.checkpoints.find(function (c) { return c.id === cpId; });
             if (!cp) return;
             selected.ops = cp.ops;
+            var rbFiles = Array.isArray(selected.files) ? selected.files : [];
             ctx.appendCliLog(
-              '$ ord agent rollback --run ' + selected.prefix + ' --json',
-              ctx.cliEnvelope('agent rollback', { run_id: selected.run_id, target_checkpoint: cp.id, restored_ops: cp.ops })
+              '$ ord agent rollback ' + cp.id + ' --run ' + selected.prefix + ' --yes --json',
+              global.OrdCliEnvelope.buildAgentRollback({
+                dry_run: false, run_id: selected.run_id, to_start: false, checkpoint: cp.id,
+                op_id: 'op_rollback_' + selected.prefix + '_' + cp.id,
+                target_op_id: 'op_' + selected.prefix + '_' + cp.id,
+                view_id: 'view_' + selected.prefix + '_' + cp.id,
+                checkout: { written: rbFiles.filter(function (f) { return f.kind !== 'deleted'; }).length, removed: rbFiles.filter(function (f) { return f.kind === 'deleted'; }).length }
+              })
             );
             var msg = 'Rolled back run ' + selected.prefix + ' to checkpoint ' + cp.id + ' (' + cp.ops + ' ops).';
             var fb = document.getElementById('agent-action-feedback');
@@ -659,7 +666,7 @@
       var hunk = selected.hunkDecisions[0];
       var keptCount = selected.hunkDecisions.filter(function (h) { return h.decision !== 'drop'; }).length;
       if (labelEl) labelEl.textContent = 'REVIEW HUNKS' + (state.agentScopeFilter ? ' \u00b7 ' + state.agentScopeFilter : '');
-      if (cmdEl) cmdEl.textContent = 'ord agent review ' + selected.prefix + ' --json';
+      if (cmdEl) cmdEl.textContent = 'ord agent review ' + selected.prefix + ' --dry-run --json';
       ctx.preserveFocus(bodyEl, function () {
         bodyEl.innerHTML =
           '<div class="agent-hunk-card' + (hunk.decision === 'drop' ? ' is-dropped' : '') + '">' +
@@ -686,8 +693,8 @@
             hunk.decision = 'promoted';
             selected.ops = (selected.ops || 0) + 1;
             ctx.appendCliLog(
-              '$ ord agent review ' + selected.prefix + ' --save -m "promote reviewed hunks" --json',
-              ctx.cliEnvelope('agent review', { run_id: selected.run_id, promoted_hunks: keptCount, saved: true })
+              '$ ord agent review ' + selected.prefix + ' --save -m "promote reviewed hunks"',
+              'reviewed run ' + selected.prefix + ': kept ' + keptCount + ' hunk(s) and saved revision (interactive terminal)'
             );
             var msg = 'Promoted ' + keptCount + ' hunk from ' + selected.prefix + '.';
             var fb = document.getElementById('agent-action-feedback');
@@ -701,7 +708,7 @@
             hunk.decision = 'keep';
             ctx.appendCliLog(
               '$ ord agent review ' + selected.prefix + ' --dry-run --json',
-              ctx.cliEnvelope('agent review', { run_id: selected.run_id, path: hunk.path, decision: 'keep' })
+              global.OrdCliEnvelope.buildAgentReview(buildReviewDryRunInput(selected))
             );
             var fb = document.getElementById('agent-action-feedback');
             if (fb) fb.textContent = 'Marked hunk in ' + hunk.path + ' to keep for save.';
@@ -714,7 +721,7 @@
             hunk.decision = 'drop';
             ctx.appendCliLog(
               '$ ord agent review ' + selected.prefix + ' --exclude ' + hunk.path + ' --dry-run --json',
-              ctx.cliEnvelope('agent review', { run_id: selected.run_id, excluded: [hunk.path], decision: 'drop' })
+              global.OrdCliEnvelope.buildAgentReview(buildReviewDryRunInput(selected, [hunk.path]))
             );
             var fb = document.getElementById('agent-action-feedback');
             if (fb) fb.textContent = 'Dropped hunk in ' + hunk.path + ' from save promotion.';

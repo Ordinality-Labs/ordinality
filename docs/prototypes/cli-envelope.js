@@ -29,18 +29,12 @@
   };
 
   function normalizeCommand(command) {
-    return String(command || '')
-      .trim()
-      .replace(/^\$\s*/, '')
-      .replace(/^ord\s+/, '')
-      .replace(/\s+/g, ' ');
+    return String(command || '').trim().replace(/^\$\s*/, '').replace(/^ord\s+/, '').replace(/\s+/g, ' ');
   }
 
   function supportsJson(command) {
     var cmd = normalizeCommand(command);
-    if (!cmd) return false;
-    if (UNSUPPORTED_JSON_COMMANDS[cmd]) return false;
-    return true;
+    return Boolean(cmd && !UNSUPPORTED_JSON_COMMANDS[cmd]);
   }
 
   function serialize(obj, options) {
@@ -59,23 +53,24 @@
     var cmd = normalizeCommand(command);
     if (!supportsJson(cmd)) {
       var label = cmd || String(command || '');
-      return cliErrorEnvelope(
-        label,
-        'json_unsupported',
-        "'ord " + label + "' does not support --json output",
-        "Run 'ord " + label + "' without --json for human-readable output.",
-        options
-      );
+      return cliErrorEnvelope(label, 'json_unsupported', "'ord " + label + "' does not support --json output", "Run 'ord " + label + "' without --json for human-readable output.", options);
     }
     return serialize({ schema: SCHEMA, command: cmd, ok: true, data: data === undefined ? null : data }, options);
   }
 
   function prettyEnvelope(raw) {
     if (!raw) return '';
+    var text = String(raw);
     try {
-      return JSON.stringify(JSON.parse(raw), null, 2);
+      return JSON.stringify(JSON.parse(text), null, 2);
     } catch (_err) {
-      return String(raw);
+      var lines = text.split(/\r?\n/).filter(function (l) { return l.trim().length > 0; });
+      if (lines.length > 1) {
+        try {
+          return lines.map(function (l) { return JSON.stringify(JSON.parse(l), null, 2); }).join('\n');
+        } catch (_ndErr) {}
+      }
+      return text;
     }
   }
 
@@ -95,9 +90,7 @@
   /* ── Typed Builders matching Rust CLI serializers ───────────────────────── */
 
   function buildStatusData(input) {
-    var src = input || {};
-    var wc = String(src.working_copy || 'ord-change-4091');
-    var parent = optVal(src.parent);
+    var src = input || {}, wc = String(src.working_copy || 'ord-change-4091'), parent = optVal(src.parent);
     var changes = arrVal(src.changes).map(function (c) {
       var item = { path: String(c.path || ''), kind: String(c.kind || 'modified') };
       if (item.kind === 'modified') item.line_endings = c.line_endings || 'none';
@@ -106,21 +99,17 @@
     var conflicts = arrVal(src.conflicts).map(function (c) {
       return { path: String(c.path || ''), kind: String(c.kind || 'content'), origin: optVal(c.origin), current: String(c.current || 'file'), base: String(c.base || 'file'), other: String(c.other || 'file') };
     });
-    var git = src.git === null
-      ? null
-      : src.git || {
-          status: 'active',
-          head: { state: 'attached', branch: String(src.branch || 'main'), oid: src.head_oid || '8f2a9c41e0b74d3a1c92f8015a3b6e2d9041c7f2', oid_prefix: shortPrefix(src.head_oid || '8f2a9c41e0b74d3a1c92f8015a3b6e2d9041c7f2', 12) },
-          parked_branches: arrVal(src.parked_branches), pending_index: Boolean(src.pending_index),
-          operation: optVal(src.operation), sparse_paths: arrVal(src.sparse_paths)
-        };
+    var git = src.git === null ? null : src.git || {
+      status: 'active',
+      head: { state: 'attached', branch: String(src.branch || 'main'), oid: src.head_oid || '8f2a9c41e0b74d3a1c92f8015a3b6e2d9041c7f2', oid_prefix: shortPrefix(src.head_oid || '8f2a9c41e0b74d3a1c92f8015a3b6e2d9041c7f2', 12) },
+      parked_branches: arrVal(src.parked_branches), pending_index: Boolean(src.pending_index), operation: optVal(src.operation), sparse_paths: arrVal(src.sparse_paths)
+    };
     return {
       working_copy: wc, working_copy_prefix: src.working_copy_prefix || shortPrefix(wc, 12),
       parent: parent, parent_prefix: src.parent_prefix !== undefined ? src.parent_prefix : shortPrefix(parent, 12),
       changes: changes, conflicts: conflicts, unmaterialized_paths: arrVal(src.unmaterialized_paths),
       pending_paths: arrVal(src.pending_paths), too_large: arrVal(src.too_large), rescues: arrVal(src.rescues),
-      portability_warnings: arrVal(src.portability_warnings), git: git, bisect: optVal(src.bisect),
-      rebase: optVal(src.rebase), warnings: arrVal(src.warnings)
+      portability_warnings: arrVal(src.portability_warnings), git: git, bisect: optVal(src.bisect), rebase: optVal(src.rebase), warnings: arrVal(src.warnings)
     };
   }
 
@@ -248,13 +237,11 @@
 
   function buildProofCreateData(input) {
     var src = input || {};
-    var proofPath = src.proof_path || '.ord/proofs/pcc_local_01.ocp';
     return {
-      accepted: src.accepted !== undefined ? Boolean(src.accepted) : true,
-      code: src.code || 'OK',
+      accepted: src.accepted !== undefined ? Boolean(src.accepted) : true, code: src.code || 'OK',
       warrant_id: src.warrant_id !== undefined ? src.warrant_id : 'acw_4092_8f2a',
       warrant_path: src.warrant_path !== undefined ? src.warrant_path : '.ord/proofs/warrants/acw_4092_8f2a.acw',
-      proof_path: proofPath,
+      proof_path: src.proof_path || '.ord/proofs/pcc_local_01.ocp',
       proof_digest: src.proof_digest || 'sha384:7a91c4e0b82d33e2801f55a91d2c7e04',
       capsule_digest: src.capsule_digest || 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
       durable_receipt: src.durable_receipt || { operation_id: src.operation_id || 'op_91f4c2', position: typeof src.position === 'number' ? src.position : 14 },
@@ -266,47 +253,25 @@
   function buildProofCreate(input, options) { return cliEnvelope('proof create', buildProofCreateData(input), options); }
 
   function computeRehearseTotals(candidates, pairs) {
-    var cleanDisjoint = 0;
-    var cleanOverlap = 0;
-    var conflict = 0;
-    var error = 0;
+    var cleanDisjoint = 0, cleanOverlap = 0, conflict = 0, error = 0;
     (pairs || []).forEach(function (pair) {
       if (pair.class === 'clean-disjoint' || pair.class === 'clean_disjoint') cleanDisjoint += 1;
       else if (pair.class === 'clean-overlap' || pair.class === 'clean_overlap') cleanOverlap += 1;
       else if (pair.class === 'conflict') conflict += 1;
       else if (pair.class === 'error') error += 1;
     });
-    return {
-      candidates: (candidates || []).length,
-      pairs: (pairs || []).length,
-      clean_disjoint: cleanDisjoint,
-      clean_overlap: cleanOverlap,
-      conflict: conflict,
-      error: error
-    };
+    return { candidates: (candidates || []).length, pairs: (pairs || []).length, clean_disjoint: cleanDisjoint, clean_overlap: cleanOverlap, conflict: conflict, error: error };
   }
 
   function buildRehearsePairsData(input) {
-    var src = input || {};
-    var baseSrc = src.base || {};
-    var candidates = Array.isArray(src.candidates) ? src.candidates : [];
-    var pairs = Array.isArray(src.pairs) ? src.pairs : [];
-    var capBytes = typeof src.overlay_cap_bytes === 'number'
-      ? src.overlay_cap_bytes
-      : Math.round((Number(src.overlay_cap_mib) || 64) * MIB_BYTES);
+    var src = input || {}, baseSrc = src.base || {}, candidates = arrVal(src.candidates), pairs = arrVal(src.pairs);
+    var capBytes = typeof src.overlay_cap_bytes === 'number' ? src.overlay_cap_bytes : Math.round((Number(src.overlay_cap_mib) || 64) * MIB_BYTES);
     return {
-      schema: 'pqvcs/rehearsal/v1',
-      stage: 'pairs',
-      base: {
-        head: String(baseSrc.head || 'sha384:0123456789abcdef'),
-        tree: String(baseSrc.tree || 'sha384:fedcba9876543210')
-      },
+      schema: 'pqvcs/rehearsal/v1', stage: 'pairs',
+      base: { head: String(baseSrc.head || 'sha384:0123456789abcdef'), tree: String(baseSrc.tree || 'sha384:fedcba9876543210') },
       complete: src.complete !== undefined ? Boolean(src.complete) : true,
-      incomplete_reason: src.incomplete_reason !== undefined ? src.incomplete_reason : null,
-      overlay_cap_bytes: capBytes,
-      candidates: candidates,
-      pairs: pairs,
-      totals: src.totals || computeRehearseTotals(candidates, pairs)
+      incomplete_reason: optVal(src.incomplete_reason), overlay_cap_bytes: capBytes,
+      candidates: candidates, pairs: pairs, totals: src.totals || computeRehearseTotals(candidates, pairs)
     };
   }
 
@@ -615,21 +580,16 @@
           op_id: String(c.op_id || ('op_' + pfx + '_cp_' + (i + 1))), view_id: String(c.view_id || ('view_' + pfx + '_cp_' + (i + 1)))
         };
       });
-      var files = arrVal(item.files);
-      var paths = Array.isArray(item.changed_paths) ? item.changed_paths.map(String) : files.map(function (f) { return String((f && f.path) || ''); });
+      var files = arrVal(item.files), paths = Array.isArray(item.changed_paths) ? item.changed_paths.map(String) : files.map(function (f) { return String((f && f.path) || ''); });
       var added = typeof item.added_lines === 'number' ? item.added_lines : files.reduce(function (a, f) { return a + (Number(f && f.added) || 0); }, 0);
       var removed = typeof item.removed_lines === 'number' ? item.removed_lines : files.reduce(function (a, f) { return a + (Number(f && f.removed) || 0); }, 0);
       return {
-        run_id: runId, workload: optVal(item.workload), status: String(item.status || 'ended'),
-        started_at: String(item.started_at || '2026-12-23T14:00:00Z'), ended_at: optVal(item.ended_at),
+        run_id: runId, workload: optVal(item.workload), status: String(item.status || 'ended'), started_at: String(item.started_at || '2026-12-23T14:00:00Z'), ended_at: optVal(item.ended_at),
         start_op: String(item.start_op || ('op_' + pfx + '_start')), end_op: item.end_op !== undefined ? item.end_op : ('op_' + pfx + '_end'),
-        operations: typeof item.operations === 'number' ? item.operations : (Number(item.ops) || 0),
-        undone: Boolean(item.undone), duration_secs: optVal(item.duration_secs),
-        description: item.description !== undefined ? item.description : optVal(item.message),
-        command: Array.isArray(item.command) ? item.command.map(String) : null, exit_code: optVal(item.exit_code),
-        timed_out: Boolean(item.timed_out), timeout_ms: optVal(item.timeout_ms),
-        discarded: Boolean(item.discarded), workspace: String(item.workspace || ('agent-' + pfx)),
-        scope: strArr(item.scope), deny_paths: strArr(item.deny_paths),
+        operations: typeof item.operations === 'number' ? item.operations : (Number(item.ops) || 0), undone: Boolean(item.undone), duration_secs: optVal(item.duration_secs),
+        description: item.description !== undefined ? item.description : optVal(item.message), command: Array.isArray(item.command) ? item.command.map(String) : null,
+        exit_code: optVal(item.exit_code), timed_out: Boolean(item.timed_out), timeout_ms: optVal(item.timeout_ms), discarded: Boolean(item.discarded),
+        workspace: String(item.workspace || ('agent-' + pfx)), scope: strArr(item.scope), deny_paths: strArr(item.deny_paths),
         base_view_id: String(item.base_view_id || 'view_base_main_0001'), base_tree: String(item.base_tree || 'sha384:4a91e0c8f2a1d3b0917e44c2'),
         output_view_id: String(item.output_view_id || ('view_' + pfx + '_out')), output_tree: String(item.output_tree || ('sha384:' + pfx + '0000000000000000')),
         checkpoint_count: typeof item.checkpoint_count === 'number' ? item.checkpoint_count : cps.length, checkpoints: cps,
@@ -637,20 +597,11 @@
         added_lines: added, removed_lines: removed, binary_files: Number(item.binary_files) || 0, changed_paths: paths
       };
     });
-    var bases = (Array.isArray(ba.bases) ? ba.bases : runs).map(function (b) {
-      return { run_id: String(b.run_id || ''), workspace: String(b.workspace || ''), base_view_id: String(b.base_view_id || ''), base_tree: String(b.base_tree || '') };
-    });
+    var bases = (Array.isArray(ba.bases) ? ba.bases : runs).map(function (b) { return { run_id: String(b.run_id || ''), workspace: String(b.workspace || ''), base_view_id: String(b.base_view_id || ''), base_tree: String(b.base_tree || '') }; });
     var out = {
       runs: runs,
-      base_alignment: {
-        aligned: ba.aligned !== undefined ? Boolean(ba.aligned) : bases.every(function (b) { return b.base_tree === (bases[0] && bases[0].base_tree); }),
-        same_base_view: ba.same_base_view !== undefined ? Boolean(ba.same_base_view) : bases.every(function (b) { return b.base_view_id === (bases[0] && bases[0].base_view_id); }),
-        bases: bases
-      },
-      overlap: {
-        shared_paths: arrVal(ov.shared_paths).map(function (s) { return { path: String(s.path || ''), runs: strArr(s.runs), outputs_match: Boolean(s.outputs_match) }; }),
-        unique_paths: arrVal(ov.unique_paths).map(function (u) { return { run_id: String(u.run_id || ''), paths: strArr(u.paths) }; })
-      }
+      base_alignment: { aligned: ba.aligned !== undefined ? Boolean(ba.aligned) : bases.every(function (b) { return b.base_tree === (bases[0] && bases[0].base_tree); }), same_base_view: ba.same_base_view !== undefined ? Boolean(ba.same_base_view) : bases.every(function (b) { return b.base_view_id === (bases[0] && bases[0].base_view_id); }), bases: bases },
+      overlap: { shared_paths: arrVal(ov.shared_paths).map(function (s) { return { path: String(s.path || ''), runs: strArr(s.runs), outputs_match: Boolean(s.outputs_match) }; }), unique_paths: arrVal(ov.unique_paths).map(function (u) { return { run_id: String(u.run_id || ''), paths: strArr(u.paths) }; }) }
     };
     if (Array.isArray(src.comparisons)) {
       out.comparisons = src.comparisons.map(function (p) {
@@ -664,11 +615,7 @@
         });
         return {
           left_run_id: String(pair.left_run_id || ''), right_run_id: String(pair.right_run_id || ''), files: files,
-          summary: {
-            files: typeof sum.files === 'number' ? sum.files : files.length,
-            insertions: typeof sum.insertions === 'number' ? sum.insertions : files.reduce(function (a, f) { return a + (Number(f.insertions) || 0); }, 0),
-            deletions: typeof sum.deletions === 'number' ? sum.deletions : files.reduce(function (a, f) { return a + (Number(f.deletions) || 0); }, 0)
-          }
+          summary: { files: typeof sum.files === 'number' ? sum.files : files.length, insertions: typeof sum.insertions === 'number' ? sum.insertions : files.reduce(function (a, f) { return a + (Number(f.insertions) || 0); }, 0), deletions: typeof sum.deletions === 'number' ? sum.deletions : files.reduce(function (a, f) { return a + (Number(f.deletions) || 0); }, 0) }
         };
       });
     }
@@ -702,6 +649,63 @@
   }
 
   function buildAgentPromote(input, options) { return cliEnvelope('agent promote', buildAgentPromoteData(input), options); }
+
+  function buildAgentRollbackData(input) {
+    var src = input || {}, dryRun = Boolean(src.dry_run), toStart = Boolean(src.to_start);
+    var runId = String(src.run_id || ''), pfx = shortPrefix(runId, 8) || 'run';
+    var cpName = toStart ? null : String(src.checkpoint || src.name || 'cp_01');
+    var targetOp = String(src.target_op_id || ('op_' + pfx + '_' + (toStart ? 'start' : cpName)));
+    var viewId = String(src.view_id || ('view_' + pfx + '_' + (toStart ? 'start' : cpName)));
+    if (dryRun) {
+      var wc = buildWcDiffFields(src);
+      return { dry_run: true, run_id: runId, to_start: toStart, checkpoint: cpName, target_op_id: targetOp, view_id: viewId, working_copy_changes: wc.working_copy_changes, working_copy_summary: wc.working_copy_summary };
+    }
+    return { dry_run: false, run_id: runId, to_start: toStart, checkpoint: cpName, op_id: String(src.op_id || ('op_rollback_' + pfx)), target_op_id: targetOp, view_id: viewId, checkout: buildCheckout(src.checkout) };
+  }
+  function buildAgentRollback(input, options) { return cliEnvelope('agent rollback', buildAgentRollbackData(input), options); }
+
+  function buildAgentReviewData(input) {
+    var src = input || {}, runId = String(src.run_id || ''), pfx = shortPrefix(runId, 8) || 'run';
+    var files = arrVal(src.files).map(function (f) {
+      var it = f || {}, isWhole = it.kind === 'whole_file';
+      var entry = { path: String(it.path || ''), kind: isWhole ? 'whole_file' : 'text', hunks: isWhole ? 1 : (typeof it.hunks === 'number' ? it.hunks : 1) };
+      if (isWhole) entry.summary = String(it.summary || 'whole file');
+      return entry;
+    });
+    var changeCount = typeof src.change_count === 'number' ? src.change_count : files.reduce(function (a, f) { return a + (Number(f.hunks) || 0); }, 0);
+    return { dry_run: true, run_id: runId, start_op: String(src.start_op || ('op_' + pfx + '_start')), noop: src.noop !== undefined ? Boolean(src.noop) : files.length === 0, file_count: typeof src.file_count === 'number' ? src.file_count : files.length, change_count: changeCount, files: files };
+  }
+  function buildAgentReview(input, options) { return cliEnvelope('agent review', buildAgentReviewData(input), options); }
+
+  function buildAgentCheckpointData(input) {
+    var src = input || {}, runId = String(src.run_id || ''), pfx = shortPrefix(runId, 8) || 'run', name = String(src.name || src.checkpoint || 'cp_01');
+    return { run_id: runId, name: name, message: optVal(src.message), created_at: String(src.created_at || '2026-12-23T14:25:00Z'), op_id: String(src.op_id || ('op_' + pfx + '_' + name)), view_id: String(src.view_id || ('view_' + pfx + '_' + name)), snapshot_recorded: src.snapshot_recorded !== undefined ? Boolean(src.snapshot_recorded) : true };
+  }
+  function buildAgentCheckpoint(input, options) { return cliEnvelope('agent checkpoint', buildAgentCheckpointData(input), options); }
+
+  function buildAgentWatchEventData(input) {
+    var src = input || {}, runId = String(src.run_id || ''), pfx = shortPrefix(runId, 8) || 'run', available = src.available !== undefined ? Boolean(src.available) : true, includePatch = Boolean(src.include_patch);
+    var files = arrVal(src.files).map(function (f) {
+      var it = f || {}, inScope = it.in_scope !== undefined ? Boolean(it.in_scope) : true;
+      var entry = { path: String(it.path || ''), action: String(it.action || it.kind || 'modified'), in_scope: inScope, out_of_scope: !inScope };
+      if (it.insertions !== undefined || it.deletions !== undefined || it.added !== undefined || it.removed !== undefined || it.binary !== undefined) {
+        entry.insertions = it.insertions !== undefined ? it.insertions : (typeof it.added === 'number' ? it.added : null);
+        entry.deletions = it.deletions !== undefined ? it.deletions : (typeof it.removed === 'number' ? it.removed : null);
+        entry.binary = Boolean(it.binary);
+        if (includePatch || 'patch' in it) entry.patch = optVal(it.patch);
+      }
+      return entry;
+    });
+    var oos = typeof src.out_of_scope_count === 'number' ? src.out_of_scope_count : files.filter(function (f) { return f.out_of_scope; }).length;
+    var out = { event: String(src.event || 'change'), run_id: runId, workspace: String(src.workspace || ('agent-' + pfx)), status: String(src.status || 'active'), available: available, availability: available ? 'available' : 'unavailable' };
+    if (typeof src.unavailable_reason === 'string' && src.unavailable_reason.length > 0) out.unavailable_reason = src.unavailable_reason;
+    out.scope = strArr(src.scope); out.deny_paths = strArr(src.deny_paths); out.out_of_scope_count = oos; out.files = files; out.reverted = strArr(src.reverted);
+    if (includePatch || Array.isArray(src.diffs)) out.diffs = arrVal(src.diffs);
+    return out;
+  }
+  function buildAgentWatch(input) {
+    return (Array.isArray(input) ? input : [input || {}]).map(function (ev) { return JSON.stringify(buildAgentWatchEventData(ev)); }).join('\n') + '\n';
+  }
 
   function buildMergeData(input) {
     var src = input || {}, dryRun = Boolean(src.dry_run), upToDate = Boolean(src.up_to_date);
@@ -756,36 +760,23 @@
     supportsJson: supportsJson, cliEnvelope: cliEnvelope, cliErrorEnvelope: cliErrorEnvelope, prettyEnvelope: prettyEnvelope,
     buildStatusData: buildStatusData, buildStatus: buildStatus,
     /* @cli-envelope-builders-exports-start */
-    buildProofShowData: buildProofShowData, buildProofShow: buildProofShow,
-    buildProofVerifyData: buildProofVerifyData, buildProofVerify: buildProofVerify,
-    buildProofCreateData: buildProofCreateData, buildProofCreate: buildProofCreate,
-    buildRehearsePairsData: buildRehearsePairsData, buildRehearsePairs: buildRehearsePairs,
-    buildRehearsePlanData: buildRehearsePlanData, buildRehearsePlan: buildRehearsePlan,
-    buildRehearsePr: buildRehearsePr, buildPr: buildPr,
-    buildDoctorData: buildDoctorData, buildDoctor: buildDoctor,
-    buildVerifyData: buildVerifyData, buildVerify: buildVerify,
-    buildWhoData: buildWhoData, buildWho: buildWho,
-    buildVersionData: buildVersionData, buildVersion: buildVersion,
-    buildInitData: buildInitData, buildInit: buildInit,
-    buildGitColocateData: buildGitColocateData, buildGitColocate: buildGitColocate,
-    buildGitMappingData: buildGitMappingData, buildGitMapping: buildGitMapping,
-    buildSparseData: buildSparseData, buildSparse: buildSparse,
-    buildBisectStatusData: buildBisectStatusData, buildBisectStatus: buildBisectStatus,
-    buildAbsorbData: buildAbsorbData, buildAbsorb: buildAbsorb,
-    buildRebaseData: buildRebaseData, buildRebase: buildRebase,
-    buildKeyListData: buildKeyListData, buildKeyList: buildKeyList,
-    buildProvenanceData: buildProvenanceData, buildProvenance: buildProvenance,
-    buildKeyTrustData: buildKeyTrustData, buildKeyTrust: buildKeyTrust,
-    buildKeyUntrustData: buildKeyUntrustData, buildKeyUntrust: buildKeyUntrust,
-    buildKeyRotateData: buildKeyRotateData, buildKeyRotate: buildKeyRotate,
-    buildKeyRevokeData: buildKeyRevokeData, buildKeyRevoke: buildKeyRevoke,
-    buildKeyLabelData: buildKeyLabelData, buildKeyLabel: buildKeyLabel,
-    buildHostedData: buildHostedData, buildHosted: buildHosted,
-    buildAgentCompareData: buildAgentCompareData, buildAgentCompare: buildAgentCompare,
-    buildAgentPromoteData: buildAgentPromoteData, buildAgentPromote: buildAgentPromote,
-    buildMergeData: buildMergeData, buildMerge: buildMerge,
-    buildUndoData: buildUndoData, buildUndo: buildUndo,
-    buildLogData: buildLogData, buildLog: buildLog
+    buildProofShowData: buildProofShowData, buildProofShow: buildProofShow, buildProofVerifyData: buildProofVerifyData, buildProofVerify: buildProofVerify,
+    buildProofCreateData: buildProofCreateData, buildProofCreate: buildProofCreate, buildRehearsePairsData: buildRehearsePairsData, buildRehearsePairs: buildRehearsePairs,
+    buildRehearsePlanData: buildRehearsePlanData, buildRehearsePlan: buildRehearsePlan, buildRehearsePr: buildRehearsePr, buildPr: buildPr,
+    buildDoctorData: buildDoctorData, buildDoctor: buildDoctor, buildVerifyData: buildVerifyData, buildVerify: buildVerify,
+    buildWhoData: buildWhoData, buildWho: buildWho, buildVersionData: buildVersionData, buildVersion: buildVersion,
+    buildInitData: buildInitData, buildInit: buildInit, buildGitColocateData: buildGitColocateData, buildGitColocate: buildGitColocate,
+    buildGitMappingData: buildGitMappingData, buildGitMapping: buildGitMapping, buildSparseData: buildSparseData, buildSparse: buildSparse,
+    buildBisectStatusData: buildBisectStatusData, buildBisectStatus: buildBisectStatus, buildAbsorbData: buildAbsorbData, buildAbsorb: buildAbsorb,
+    buildRebaseData: buildRebaseData, buildRebase: buildRebase, buildKeyListData: buildKeyListData, buildKeyList: buildKeyList,
+    buildProvenanceData: buildProvenanceData, buildProvenance: buildProvenance, buildKeyTrustData: buildKeyTrustData, buildKeyTrust: buildKeyTrust,
+    buildKeyUntrustData: buildKeyUntrustData, buildKeyUntrust: buildKeyUntrust, buildKeyRotateData: buildKeyRotateData, buildKeyRotate: buildKeyRotate,
+    buildKeyRevokeData: buildKeyRevokeData, buildKeyRevoke: buildKeyRevoke, buildKeyLabelData: buildKeyLabelData, buildKeyLabel: buildKeyLabel,
+    buildHostedData: buildHostedData, buildHosted: buildHosted, buildAgentCompareData: buildAgentCompareData, buildAgentCompare: buildAgentCompare,
+    buildAgentPromoteData: buildAgentPromoteData, buildAgentPromote: buildAgentPromote, buildAgentRollbackData: buildAgentRollbackData, buildAgentRollback: buildAgentRollback,
+    buildAgentReviewData: buildAgentReviewData, buildAgentReview: buildAgentReview, buildAgentCheckpointData: buildAgentCheckpointData, buildAgentCheckpoint: buildAgentCheckpoint,
+    buildAgentWatchEventData: buildAgentWatchEventData, buildAgentWatch: buildAgentWatch, buildMergeData: buildMergeData, buildMerge: buildMerge,
+    buildUndoData: buildUndoData, buildUndo: buildUndo, buildLogData: buildLogData, buildLog: buildLog
     /* @cli-envelope-builders-exports-end */
   };
 
