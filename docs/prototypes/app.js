@@ -161,18 +161,10 @@
 
   var DEFAULT_REPO_ID = shellBus.DEFAULT_REPO_ID || 'my-team/app-repo@main';
 
-  function parseHashRoute(rawHash) {
+  function parseHashRoute(rawHash, rawSearch) {
+    if (window.OrdCommandPalette) return window.OrdCommandPalette.parseHashRoute(rawHash, rawSearch, ALL_VIEWS);
     var cleaned = String(rawHash || '').replace(/^#/, '');
-    if (!cleaned) return { view: null, repo: null, rev: null, cli: false, unknownView: null, search: '' };
-    var parts = cleaned.split('?'), rawView = parts[0] || null;
-    var unknownView = rawView && ALL_VIEWS.indexOf(rawView) === -1 ? rawView : null;
-    var repo = null, rev = null, cli = false;
-    if (parts[1]) {
-      var params = new URLSearchParams(parts[1]), rawCli = params.get('cli');
-      repo = params.get('repo'); rev = params.get('rev');
-      cli = rawCli === '1' || (rawCli !== null && rawCli.toLowerCase() === 'true');
-    }
-    return { view: unknownView ? 'working-copy' : rawView, repo: repo, rev: rev, cli: cli, unknownView: unknownView, search: parts[1] || '' };
+    return { view: cleaned || null, repo: null, rev: null, cli: false, unknownView: null, search: '' };
   }
 
   function serializeHashRoute(viewName, options) {
@@ -896,11 +888,18 @@
       cliDrawerOpenToken += 1;
       syncSharedOverlay('cli-drawer', false);
       setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' });
-      if (opts.syncHash !== false && parseHashRoute(window.location.hash).cli) window.history.replaceState({ view: state.activeView }, '', serializeHashRoute(state.activeView, { cli: false }));
+      if (opts.syncHash !== false && parseHashRoute(window.location.hash).cli) {
+        var nextHash = serializeHashRoute(state.activeView, { cli: false });
+        var nextUrl = window.OrdCommandPalette ? window.OrdCommandPalette.stripCliQueryFromUrl(nextHash) : nextHash;
+        window.history.replaceState({ view: state.activeView }, '', nextUrl);
+      }
     }
     closeCliDrawerRef = function (options) { if (cliDrawer.classList.contains('is-open')) closeCliDrawer(options); };
 
+    var paletteCtrl = window.OrdCommandPalette ? window.OrdCommandPalette.bindCommandPalette({ getState: function () { return state; }, escapeHtml: escapeHtml, announceStatus: announceStatus, coreHelpers: coreHelpers, mobileNavCtrl: mobileNavCtrl, onExecute: function (cmd) { return window.OrdShellCommandDispatcher(cmd); } }) : null;
+
     window.OrdShellCommandDispatcher = function (rawCmd) {
+      if (paletteCtrl) paletteCtrl.closeAutocomplete();
       var cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
       var paletteInput = document.getElementById('command-palette-input');
       if (paletteInput && cleaned) paletteInput.value = '$ ' + cleaned;
@@ -1132,7 +1131,7 @@
     mainEl.addEventListener('click', syncAfterUi); mainEl.addEventListener('change', syncAfterUi);
   }
   wireEvents(); if (window.OrdMobileChrome) window.OrdMobileChrome.initStickyMastheadObserver();
-  if (window.location.hash) applyHashRoute(window.location.hash);
+  if (window.location.hash || window.location.search) applyHashRoute(window.location.hash);
   else renderActiveView();
   if (window.OrdMobileChrome) window.OrdMobileChrome.syncMobileContextPill(state, VIEW_LABELS); if (VIEW_TITLES[state.activeView]) document.title = VIEW_TITLES[state.activeView];
   if (shellBus.registerAppBaseline) { shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); shellBus.updateHeaderIndicators(state); }
