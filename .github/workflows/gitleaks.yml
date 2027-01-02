@@ -49,6 +49,13 @@ jobs:
           set -euo pipefail
           args=(detect --source . --redact --verbose --exit-code 1)
           if [ "${EVENT_NAME}" = "pull_request" ]; then
+            if [ -z "${PR_BASE_SHA}" ]; then
+              echo "ERROR: PR_BASE_SHA must be set on pull_request events." >&2
+              exit 1
+            fi
+            base_config="${RUNNER_TEMP}/gitleaks-base.toml"
+            git show "${PR_BASE_SHA}:.gitleaks.toml" > "${base_config}"
+            args+=(--config "${base_config}")
             args+=(--log-opts "${PR_BASE_SHA}..${PR_HEAD_SHA}")
           elif [ "${EVENT_NAME}" = "push" ]; then
             if [ -n "${PUSH_BEFORE_SHA}" ] \

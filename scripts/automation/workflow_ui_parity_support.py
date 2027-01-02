@@ -2,13 +2,14 @@ import re
 import unittest
 
 from ci_scope_test_support import CHECK_WORKFLOW
+from harness_helpers import read_check_workflow_suite_text
 
 
 def assert_windows_and_macos_ui_cache_and_sccache_parity(
     test_case: unittest.TestCase,
 ) -> None:
     """Verify Windows/macOS builders publish ord-replay-* and all 4 UI jobs match Linux parity."""
-    workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+    workflow_text = read_check_workflow_suite_text(CHECK_WORKFLOW.parents[2])
     main_guard = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
     closure_cmd = "scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"
     cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
@@ -96,7 +97,7 @@ def assert_ord_upload_guards_and_adapter_dedupe(test_case: unittest.TestCase) ->
         512 * 1024,
         f".github/workflows/check.yml exceeds 512 KiB GitHub Actions limit ({len(workflow_bytes)} bytes)",
     )
-    workflow_text = workflow_bytes.decode("utf-8")
+    workflow_text = read_check_workflow_suite_text(CHECK_WORKFLOW.parents[2])
 
     windows_build = test_case._extract_check_workflow_job_body(workflow_text, "windows_build")
     win_ord_match = re.search(
@@ -108,7 +109,7 @@ def assert_ord_upload_guards_and_adapter_dedupe(test_case: unittest.TestCase) ->
     assert win_ord_match is not None
     win_ord_block = win_ord_match.group(0)
     test_case.assertIn(
-        "\"enabled\": ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' || needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true' }}",
+        "\"enabled\": ${{ inputs.e5 == 'true' || inputs.binary_replay == 'true' || inputs.ord_tui == 'true' || inputs.vscode_extension == 'true' }}",
         win_ord_block,
     )
     test_case.assertIn('"compressionLevel": 0', win_ord_block)
@@ -123,14 +124,14 @@ def assert_ord_upload_guards_and_adapter_dedupe(test_case: unittest.TestCase) ->
     assert mac_ord_match is not None
     mac_ord_block = mac_ord_match.group(0)
     test_case.assertIn(
-        "\"enabled\": ${{ needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true' }}",
+        "\"enabled\": ${{ inputs.ord_tui == 'true' || inputs.vscode_extension == 'true' }}",
         mac_ord_block,
     )
     test_case.assertIn('"compressionLevel": 0', mac_ord_block)
 
     macos_pr_core = test_case._extract_check_workflow_job_body(workflow_text, "macos_pr_core_build")
     test_case.assertIn(
-        "INCLUDE_ORD_BINARY: ${{ (needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true') && 'true' || 'false' }}",
+        "INCLUDE_ORD_BINARY: ${{ (inputs.ord_tui == 'true' || inputs.vscode_extension == 'true') && 'true' || 'false' }}",
         macos_pr_core,
     )
     test_case.assertIn("run: bash scripts/macos-pr-core-build.sh", macos_pr_core)

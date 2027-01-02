@@ -115,6 +115,9 @@ pub struct GitConfig {
     pub ref_storage: RefStorage,
     /// Whether sparse checkout is enabled in Git config.
     pub sparse_checkout: bool,
+    /// Whether sparse checkout cone mode is enabled (`core.sparseCheckoutCone`),
+    /// if explicitly configured.
+    pub sparse_checkout_cone: Option<bool>,
     /// Configured partial-clone promisor remote, if this repository is a partial clone.
     pub partial_clone_remote: Option<Vec<u8>>,
     /// Configured partial-clone filter spec (`remote.<name>.partialclonefilter`).
@@ -621,38 +624,11 @@ fn effective_config_in(
     let mut local_matcher =
         local_dirs.map(|(root, common_dir)| LocalConfigMatcher::new(root, common_dir));
     let mut config = GitConfig {
-        autocrlf: AutoCrlf::False,
-        eol: Eol::Native,
-        symlinks: true,
-        ignorecase: false,
-        normalization: Normalization::None,
-        name: None,
-        email: None,
-        editor: None,
-        commit_template: None,
         excludes_file: default_config_file("ignore"),
         attributes_file: default_config_file("attributes"),
         attributes_file_exists: true,
         info_attributes_exists: true,
-        object_format: ObjectFormat::Sha1,
-        ref_storage: RefStorage::Files,
-        sparse_checkout: false,
-        partial_clone_remote: None,
-        partial_clone_filter: None,
-        worktree: None,
-        bare: false,
-        filters: BTreeMap::new(),
-        filter_required: BTreeSet::new(),
-        non_deterministic_filters: BTreeSet::new(),
-        lfs_storage: None,
-        hooks_path: None,
-        branch_remotes: BTreeMap::new(),
-        branch_merges: BTreeMap::new(),
-        local_tracking_branches: BTreeSet::new(),
-        remote_fetches: BTreeMap::new(),
-        remote_urls: BTreeMap::new(),
-        remote_push_urls: BTreeMap::new(),
-        has_url_rewrites: false,
+        ..GitConfig::default()
     };
     for entry in entries {
         if apply_remote_and_branch_entry(&mut config, entry, local_matcher.as_mut()) {
@@ -713,6 +689,8 @@ fn effective_config_in(
             config.ref_storage = parse_ref_storage(&entry.value)?;
         } else if key == b"core.sparsecheckout" {
             config.sparse_checkout = parse_entry_bool(entry)?;
+        } else if key == b"core.sparsecheckoutcone" {
+            config.sparse_checkout_cone = Some(parse_entry_bool(entry)?);
         } else if cache_codec::apply_partial_clone_entry(&mut config, &key, entry)? {
         } else if key == b"core.worktree" {
             config.worktree = Some(entry.value.clone());

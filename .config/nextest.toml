@@ -82,40 +82,176 @@ fail-fast = false
 slow-timeout = { period = "30s", terminate-after = 10, grace-period = "10s" }
 leak-timeout = "500ms"
 
+# Priority 100: slowest 10s-17s property suites start immediately across all CI runners.
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(agent|export|import|index)|prop_roundtrip|prop_undo_run)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(agent|drift|export|import|index|smudge|undo)|prop_undo_run)::/)'
 priority = 100
 
+# Priority 95: 10s-16s non-property suites and M6 offline integration journeys.
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(drift|smudge|undo)|prop_verify)::/)'
+filter = 'package(=pqvcs-kernel) & test(/^log_file_backend_tests::/)'
 priority = 95
 
-# Schedule M6 offline integration tests, slow pqvcs-server-sim tail modules,
-# and slow kernel durability/recovery property tests early so they never clump
-# at the tail of a shard.
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-hosted-service) & test(/^(appliance::admin_audit_tests|unit::appliance_siem_forwarder_perf)::/)'
+priority = 95
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^cli_monorepo_auto_sync::/)'
+priority = 95
+
 [[profile.ci.overrides]]
 filter = 'package(=pqvcs-server-sim) & test(/^(m6_journey|m6_export|m6_pilot)::m6_(journey|export|pilot)_/)'
 priority = 95
 
+# Priority 90: slow pqvcs-server-sim fault/history suites and remaining heavy CLI property suites.
 [[profile.ci.overrides]]
 filter = 'package(=pqvcs-server-sim) & test(/^(at09_group_hwm|at15_floor_custody|atc12_at09_real_os_fault_runner|atc12_at09_windows_history_matrix)::/)'
 priority = 90
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_checkout_safety|prop_git_(objects|verify|wc)|prop_undo|prop_unmaterialized)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_checkout_safety|prop_git_(objects|verify|wc))::/)'
 priority = 90
 
+# Priority 85: kernel durability/recovery property suites and medium-duration CLI property suites.
 [[profile.ci.overrides]]
 filter = 'package(=pqvcs-kernel) & test(/^(backend_prop_oplog|backend_prop_log|backend_prop_verify|backend_prop_identity)::/)'
 priority = 85
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(clean|ignore|no_panic)|prop_no_escape|prop_undo_revision)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(clean|ignore|no_panic)|prop_no_escape|prop_roundtrip|prop_undo_revision|prop_verify)::/)'
 priority = 85
 
+# Priority 80: 5.5s-8s non-property suites and slow non-CLI property suites.
 [[profile.ci.overrides]]
 filter = 'package(=pqvcs-bench) & test(/^harness_integration::/)'
 priority = 80
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(git::import::tests|cli_git_import|unit_git_import)::/)'
+priority = 80
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-git) & test(/^(git_sync|git_import|git_export)::/)'
+priority = 80
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-kernel-store) & test(/^store_pack::locality::/)'
+priority = 80
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(backend_agent_watch_and_gates|cli_resolution_cache_commands|cli_branch_rename_track|cli_sparse_partial|cli_auto_pack_counter|cli_promisor_sparse)::/)'
+priority = 80
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-rehearse) & test(/^rehearse::saved_tests::/)'
+priority = 80
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-inspect) & test(/^commands::(file::(scoped_tests|search::search_parallel_tests)|status::lfs_tests|log::git_tests|log::template::immutable_tests)::/)'
+priority = 80
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-wc) & test(/^wc::scan::tests::replay::/)'
+priority = 80
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-mutate) & test(/^commands::edit::tests::/)'
+priority = 80
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-kernel) & test(/^prop_history_targets::/)'
+priority = 80
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-kernel-store) & test(/^prop_store::/)'
+priority = 80
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-sign) & test(/^backend_prop_keystore::/)'
+priority = 80
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-keystore) & test(/^backend_prop_keystore::/)'
+priority = 80
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-kernel) & test(/^(backend_prop_no_panic|backend_prop_onramp_verify|backend_prop_signing|prop_chunking)::/)'
+priority = 80
+
+# Priority 75: 4s-5.5s non-property integration and tail suites.
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-git) & test(/^(git_objects_pack|git_tree_summary_cache|git_index::dirc_v3_sparse)::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(cli_git_(colocate|export|import|push|reshape|status_log|sync|verify)|cli_submodule|git_(commands|common|windows)|unit_git_(binary|import|objects|sync))::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(cli_daily_vcs|cli_gc(_[a-z0-9_]+)?|cli_git_stale_gating|cli_rehearse_workspace_merge|cli_tag(_[a-z0-9_]+)?|cli_workspace(_[a-z0-9_]+)?|m8_protected|unit_proof)::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-wc) & test(/^(wc::scan::tests::(parallel|replay|syncfs_coalesce|dirfd_and_lookup)|wc::checkout::tests::windows_fast_path_tests)::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-hosted-service) & test(/^m7_protected_journey::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-proof) & test(/^commands::(proof_protect|proof_verify)::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-inspect) & test(/^commands::(status::fast_path_tests|verify::tests)::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-core) & test(/^wc::tree::(budget_memo_tests|diff_budget_tests)::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-hosted-service) & test(/^(unit::appliance_jwks_rotation|daemon_concurrency)::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(cli_bisect|cli_apply|cli_branch_tracking_undo|cli_checkout_tx_migration|cli_fix|cli_bundle|cli_bundle_v2|cli_revert|cli_shelve|cli::complete_resolve_fix_pr_tests)::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-git) & test(/^(git_attributes|git_index_refresh_safety)::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-rehearse) & test(/^rehearse::pairs_tests::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-wc) & test(/^(wc::checkout::plan_tests::budget_tests|wc::scan::tests::batch)::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-bench) & test(/^output::tests::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-mutate) & test(/^commands::sparse::tests::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-engine) & test(/^commands::integrate::merge_base_tests::/)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-kernel) & test(/^(chunk::part_2|log_checkpoint_backend_tests)::/)'
+priority = 75
+
+# Priority 70: fast windows-ord-property suites (<=4.1s) placed below slower suites.
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(prop_undo|prop_unmaterialized)::/)'
+priority = 70
 
 [[profile.ci.overrides]]
 filter = '(package(=pqvcs-cli) & test(/prop_/)) | (package(=pqvcs-kernel-store) & test(/^prop_store::/))'
@@ -169,142 +305,6 @@ windows-git-integration = { max-threads = 3 }
 # leaving an unreserved slot for fast non-property tests to backfill.
 [profile.ci-windows-shard]
 inherits = "ci"
-
-# Promote late-finishing heavy property modules to top priority on Windows
-# shards so they start immediately instead of queueing behind shorter tests.
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge)|prop_no_escape|prop_roundtrip|prop_undo|prop_undo_run|prop_unmaterialized|prop_verify)::/)'
-priority = 100
-
-# Start heavy non-sharded Git import tests early in their assigned shard so
-# they backfill the non-property slots instead of landing in the shard tail.
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(git::import::tests|cli_git_import|unit_git_import)::/)'
-priority = 80
-
-# Prioritize the heaviest non-property PR-core suites so long-running modules
-# start at the beginning of each shard rather than creating tail spikes.
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-git) & test(/^(git_sync|git_import|git_export)::/)'
-priority = 80
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-bench) & test(/^harness_integration::/)'
-priority = 80
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-hosted-service) & test(/^unit::appliance_siem_forwarder_perf::/)'
-priority = 80
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-kernel-store) & test(/^store_pack::locality::/)'
-priority = 80
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(cli_resolution_cache_commands|cli_branch_rename_track|cli_sparse_partial|cli_auto_pack_counter|cli_monorepo_auto_sync|cli_promisor_sparse)::/)'
-priority = 80
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-rehearse) & test(/^rehearse::saved_tests::/)'
-priority = 80
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-inspect) & test(/^commands::(status::lfs_tests|log::git_tests|log::template::immutable_tests)::/)'
-priority = 80
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-wc) & test(/^wc::scan::tests::replay::/)'
-priority = 80
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-mutate) & test(/^commands::edit::tests::/)'
-priority = 80
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-git) & test(/^(git_objects_pack|git_tree_summary_cache)::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(cli_git_(colocate|export|import|push|reshape|status_log|sync|verify)|cli_submodule|git_(commands|common|windows)|unit_git_(binary|import|objects|sync))::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(cli_daily_vcs|cli_gc(_[a-z0-9_]+)?|cli_git_stale_gating|cli_rehearse_workspace_merge|cli_tag(_[a-z0-9_]+)?|cli_workspace(_[a-z0-9_]+)?|m8_protected|unit_proof)::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-wc) & test(/^(wc::scan::tests::(parallel|replay|syncfs_coalesce|dirfd_and_lookup)|wc::checkout::tests::windows_fast_path_tests)::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-hosted-service) & test(/^m7_protected_journey::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-kernel) & test(/^prop_history_targets::/)'
-priority = 80
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-kernel-store) & test(/^prop_store::/)'
-priority = 80
-
-# Prioritize slow non-CLI property suites and slow tail non-property tests so
-# they start early and avoid single-slot tail stalls on Windows shards.
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-sign) & test(/^backend_prop_keystore::/)'
-priority = 80
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-keystore) & test(/^backend_prop_keystore::/)'
-priority = 80
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-kernel) & test(/^(backend_prop_no_panic|backend_prop_onramp_verify|backend_prop_signing|prop_chunking)::/)'
-priority = 80
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-kernel) & test(/^log_file_backend_tests::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-proof) & test(/^commands::(proof_protect|proof_verify)::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-inspect) & test(/^commands::verify::tests::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-core) & test(/^wc::tree::(budget_memo_tests|diff_budget_tests)::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-hosted-service) & test(/^(unit::appliance_jwks_rotation|daemon_concurrency)::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(cli_bisect|cli_apply|cli_branch_tracking_undo|cli_checkout_tx_migration|cli_fix|cli_bundle|cli_bundle_v2|cli_revert|cli_shelve|cli::complete_resolve_fix_pr_tests)::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-git) & test(/^(git_attributes|git_index_refresh_safety)::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-rehearse) & test(/^rehearse::pairs_tests::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-wc) & test(/^(wc::checkout::plan_tests::budget_tests|wc::scan::tests::batch)::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-bench) & test(/^output::tests::/)'
-priority = 75
-
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-mutate) & test(/^commands::sparse::tests::/)'
-priority = 75
 
 # Bound concurrent subprocess-heavy non-property Git integration tests to three
 # slots on 4-vCPU Windows runners to avoid NTFS contention spikes while leaving

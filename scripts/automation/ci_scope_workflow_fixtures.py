@@ -34,7 +34,7 @@ def remove_site_wiring_from_check_yml(workflow_text: str) -> str:
             skip_linux_site_job = True
             continue
         if skip_linux_site_job:
-            if line.startswith("  linux_appliance_container:\n"):
+            if line.startswith("  linux_build:\n"):
                 skip_linux_site_job = False
             else:
                 continue
@@ -115,12 +115,10 @@ def build_check_workflow_pr_shas(
     pulumi_text = inject_comment_in_job(workflow_text, "linux_pulumi")
     fixtures: tuple[tuple[str, str, dict[str, str] | None], ...] = (
         ("pulumi", pulumi_text, None),
-        ("appliance", inject_comment_in_job(workflow_text, "linux_appliance_container"), None),
-        ("win_core", inject_comment_in_job(workflow_text, "windows_pr_core_build"), None),
+        ("satellites", inject_comment_in_job(workflow_text, "linux_satellites"), None),
+        ("win_checks", inject_comment_in_job(workflow_text, "windows_checks"), None),
         ("linux_sec", inject_comment_in_job(workflow_text, "linux_secondary"), None),
-        ("macos_build", inject_comment_in_job(workflow_text, "macos_build"), None),
-        ("macos_clippy", inject_comment_in_job(workflow_text, "macos_clippy"), None),
-        ("macos_pr_core_build", inject_comment_in_job(workflow_text, "macos_pr_core_build"), None),
+        ("macos_checks", inject_comment_in_job(workflow_text, "macos_checks"), None),
         ("fc_on_header", workflow_text.replace("  push:\n", "  push: # edited\n", 1), None),
         ("fc_concurrency_header", workflow_text.replace("concurrency:\n", "concurrency: # edited\n", 1), None),
         ("fc_scope_job", inject_comment_in_job(workflow_text, "scope"), None),
@@ -158,10 +156,11 @@ def build_check_workflow_pr_shas(
             None,
         ),
         (
-            "win_sentry_wire",
-            _remove_second_occurrence(
-                workflow_text,
+            "lin_sentry_wire",
+            workflow_text.replace(
                 "          SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}\n",
+                "",
+                1,
             ),
             None,
         ),

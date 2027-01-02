@@ -535,6 +535,8 @@ class CiScopeTestBase(unittest.TestCase):
         )
 
     def extract_linux_gate_script(self, linux_body: str) -> str:
+        if "run: scripts/ci-gate-linux.sh" in linux_body:
+            return (ROOT / "scripts" / "ci-gate-linux.sh").read_text(encoding="utf-8")
         gate_run_match = re.search(
             r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
             linux_body,
