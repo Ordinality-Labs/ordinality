@@ -10,15 +10,14 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use super::super::integrate::{
-    descendants_of_any_in_repo_cached, ensure_no_existing_conflicts, load_change, rev_prefix,
-    topo_sort,
+    ancestors_excluding_in_repo_cached, descendants_of_any_in_repo_cached,
+    ensure_no_existing_conflicts, load_change, rev_prefix, topo_sort,
 };
 use super::{replay_set, RebasePlan};
 use crate::error::CliError;
 use crate::keys::LazySigner;
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::Repo;
-use crate::revset;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
@@ -72,12 +71,14 @@ fn compute_stack_rebase(
     let mut auto_resolved_paths: Vec<Vec<u8>> = Vec::new();
 
     if !stack_tips.is_empty() {
-        let dest_ancestors = revset::ancestors_of_with(store, destinations.clone())?;
-        let stack_ancestors = revset::ancestors_of_with(store, stack_tips.to_vec())?;
-        let stack_only: HashSet<ObjectId> = stack_ancestors
-            .difference(&dest_ancestors)
-            .cloned()
-            .collect();
+        let mut changes: HashMap<ObjectId, Change> = HashMap::new();
+        let stack_only = ancestors_excluding_in_repo_cached(
+            repo,
+            store,
+            stack_tips,
+            &destinations,
+            &mut changes,
+        )?;
 
         if !stack_only.is_empty() {
             let mut roots = HashSet::new();
@@ -87,7 +88,6 @@ fn compute_stack_rebase(
                     roots.insert(rev_id.clone());
                 }
             }
-            let mut changes: HashMap<ObjectId, Change> = HashMap::new();
             let mut to_rebase =
                 descendants_of_any_in_repo_cached(repo, store, view, &roots, &mut changes)?;
             to_rebase.extend(stack_only);
