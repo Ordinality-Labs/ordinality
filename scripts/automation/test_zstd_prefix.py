@@ -189,6 +189,18 @@ class ZstdPrefixTest(unittest.TestCase):
                     self.assertEqual(manifest["zstd_sys_version"], "2.2.1+zstd.1.6.0")
                     self.assertEqual(manifest["libzstd_version"], "1.6.0")
                     self.assertEqual(manifest["archive_filename"], expected_archive)
+                    shim_path = prefix / "bin" / "pkg-config.exe"
+                    if target_os == "windows":
+                        self.assertTrue(shim_path.is_file())
+                        self.assertEqual(manifest["pkg_config_shim_filename"], "bin/pkg-config.exe")
+                        self.assertEqual(
+                            manifest["pkg_config_shim_sha256"],
+                            hashlib.sha256(shim_path.read_bytes()).hexdigest(),
+                        )
+                    else:
+                        self.assertFalse(shim_path.exists())
+                        self.assertNotIn("pkg_config_shim_filename", manifest)
+                        self.assertNotIn("pkg_config_shim_sha256", manifest)
 
                     with mock.patch.dict(os.environ, {"PKG_CONFIG_PATH": "/existing/pc"}, clear=False):
                         rc = self.mod.main([
@@ -211,6 +223,8 @@ class ZstdPrefixTest(unittest.TestCase):
                         env_lines["PKG_CONFIG_PATH"],
                         f"{prefix.resolve() / 'lib' / 'pkgconfig'}{os.pathsep}/existing/pc",
                     )
+                    if target_os == "windows":
+                        self.assertEqual(env_lines["PKG_CONFIG"], str(prefix.resolve() / "bin" / "pkg-config.exe"))
                     self.assertIn("valid=true", gh_out.read_text(encoding="utf-8"))
 
     def test_verify_rejects_missing_corrupt_and_mismatched_prefixes(self) -> None:
@@ -329,6 +343,194 @@ class ZstdPrefixTest(unittest.TestCase):
             ok, msg = self.mod.probe_pkg_config(self.root)
             self.assertFalse(ok)
             self.assertIn("timed out", msg)
+
+    def test_windows_only_cache_key_shim_discriminator(self) -> None:
+        cc = "cl 19.44"
+        linux = self.mod.compute_cache_key(
+            cargo_lock=self.cargo_lock,
+            cargo_toml=self.cargo_toml,
+            runner_os="Linux",
+            runner_arch="X64",
+            compiler_version=cc,
+        )
+        expected_linux_hash = hashlib.sha256(
+            f"v1|linux|x64|x86_64-unknown-linux-gnu|2.2.1+zstd.1.6.0|opt=1|{cc}".encode()
+        ).hexdigest()[:16]
+        self.assertEqual(linux["compiler_hash"], expected_linux_hash)
+
+        macos = self.mod.compute_cache_key(
+            cargo_lock=self.cargo_lock,
+            cargo_toml=self.cargo_toml,
+            runner_os="macOS",
+            runner_arch="ARM64",
+            compiler_version=cc,
+        )
+        expected_macos_hash = hashlib.sha256(
+            f"v1|macos|arm64|aarch64-apple-darwin|2.2.1+zstd.1.6.0|opt=1|{cc}".encode()
+        ).hexdigest()[:16]
+        self.assertEqual(macos["compiler_hash"], expected_macos_hash)
+
+        win = self.mod.compute_cache_key(
+            cargo_lock=self.cargo_lock,
+            cargo_toml=self.cargo_toml,
+            runner_os="Windows",
+            runner_arch="X64",
+            compiler_version=cc,
+        )
+        legacy_win_hash = hashlib.sha256(
+            f"v1|windows|x64|x86_64-pc-windows-msvc|2.2.1+zstd.1.6.0|opt=1|{cc}".encode()
+        ).hexdigest()[:16]
+        expected_win_hash = hashlib.sha256(
+            f"v1|windows|x64|x86_64-pc-windows-msvc|2.2.1+zstd.1.6.0|opt=1|{cc}|{self.mod.WINDOWS_SHIM_SCHEMA}".encode()
+        ).hexdigest()[:16]
+        self.assertNotEqual(win["compiler_hash"], legacy_win_hash)
+        self.assertEqual(win["compiler_hash"], expected_win_hash)
+
+    def test_windows_prefix_local_shim_discovery_and_legacy_fallback(self) -> None:
+        target_dir, cargo_home = self._create_fake_build(layout="nested", target_os="windows")
+        prefix = self.root / "win_prefix"
+        self.mod.extract_prefix(
+            prefix=prefix,
+            target_dir=target_dir,
+            profile="debug",
+            cargo_lock=self.cargo_lock,
+            cargo_home=cargo_home,
+            repo_root=self.root,
+            target_os="windows",
+            target_arch="x64",
+        )
+        bundled_shim = prefix / "bin" / "pkg-config.exe"
+        self.assertTrue(bundled_shim.is_file())
+
+        # Even when PATH only has a .BAT wrapper, Windows verify --require-pkg-config
+        # probes <prefix>/bin/pkg-config.exe first and exports PKG_CONFIG to GITHUB_ENV.
+        gh_env = self.root / "win_verify.env"
+        gh_out = self.root / "win_verify.out"
+        with mock.patch.dict(os.environ, {"PKG_CONFIG": "", "PATH": ""}, clear=False), \
+                mock.patch.object(self.mod.shutil, "which", return_value=r"C:\Strawberry\perl\bin\pkg-config.BAT"):
+            rc = self.mod.main([
+                "verify",
+                "--prefix", str(prefix),
+                "--cargo-lock", str(self.cargo_lock),
+                "--os", "Windows",
+                "--arch", "X64",
+                "--fast",
+                "--require-pkg-config",
+                "--allow-missing",
+                "--github-env", str(gh_env),
+                "--github-output", str(gh_out),
+            ])
+        self.assertEqual(rc, 0)
+        self.assertIn("valid=true", gh_out.read_text(encoding="utf-8"))
+        env_lines = dict(
+            line.split("=", 1)
+            for line in gh_env.read_text(encoding="utf-8").splitlines()
+            if "=" in line
+        )
+        self.assertEqual(env_lines["ZSTD_SYS_USE_PKG_CONFIG"], "1")
+        self.assertEqual(env_lines["PKG_CONFIG"], str(bundled_shim.resolve()))
+
+        # Tampering with the shim is rejected even in --fast mode.
+        orig_shim = bundled_shim.read_bytes()
+        bundled_shim.write_bytes(b"tampered")
+        ok_tamper, msg_tamper = self.mod.verify_prefix(
+            prefix=prefix, cargo_lock=self.cargo_lock, target_os="windows", target_arch="x64", fast=True
+        )
+        self.assertFalse(ok_tamper)
+        self.assertIn("pkg-config shim SHA-256 mismatch", msg_tamper)
+        bundled_shim.write_bytes(orig_shim)
+
+        # Legacy Windows cache without shim metadata falls back cleanly to valid=false (zstd0).
+        manifest_path = prefix / "zstd-prefix.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest.pop("pkg_config_shim_filename")
+        manifest.pop("pkg_config_shim_sha256")
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        bundled_shim.unlink()
+        legacy_out = self.root / "win_legacy.out"
+        rc_legacy = self.mod.main([
+            "verify",
+            "--prefix", str(prefix),
+            "--cargo-lock", str(self.cargo_lock),
+            "--os", "Windows",
+            "--arch", "X64",
+            "--fast",
+            "--require-pkg-config",
+            "--allow-missing",
+            "--github-output", str(legacy_out),
+        ])
+        self.assertEqual(rc_legacy, 0)
+        self.assertIn("valid=false", legacy_out.read_text(encoding="utf-8"))
+
+    def test_compiled_pkg_config_shim_flags_forward_slashes_and_unknown_packages(self) -> None:
+        shim = self.mod.compile_pkg_config_shim(self.root / "shim" / "pkg-config.exe", self.root)
+        pc_dir = self.root / "pc_prefix" / "lib" / "pkgconfig"
+        pc_dir.mkdir(parents=True)
+        (pc_dir / "libzstd.pc").write_text(
+            self.mod.render_pkgconfig("2.2.1+zstd.1.6.0"), encoding="utf-8"
+        )
+        env = {"PKG_CONFIG_PATH": str(pc_dir)}
+
+        # --static --libs --cflags emits forward-slash -I and -L paths with resolved .. segments.
+        proc = subprocess.run(
+            [str(shim), "--static", "--libs", "--cflags", "libzstd"],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = proc.stdout.strip()
+        expected_prefix = (self.root / "pc_prefix").as_posix()
+        self.assertIn(f"-I{expected_prefix}/include", out)
+        self.assertIn(f"-L{expected_prefix}/lib", out)
+        self.assertIn("-lzstd", out)
+        self.assertNotIn("\\", out)
+        self.assertNotIn("..", out)
+
+        # --modversion returns 1.6.0
+        ver = subprocess.run(
+            [str(shim), "--modversion", "libzstd"],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(ver.returncode, 0, ver.stderr)
+        self.assertEqual(ver.stdout.strip(), "1.6.0")
+
+        # Backslash paths inside .pc variables are normalized to forward slashes for pkg-config-rs split_flags.
+        win_pc_dir = self.root / "win_slashes_pc"
+        win_pc_dir.mkdir(parents=True)
+        (win_pc_dir / "libzstd.pc").write_text(
+            "prefix=C:\\cache\\zstd-prefix\\lib\\pkgconfig\\..\\..\n"
+            "libdir=${prefix}\\lib\n"
+            "includedir=${prefix}\\include\n"
+            "Name: libzstd\n"
+            "Version: 1.6.0\n"
+            "Libs: -L${libdir} -lzstd\n"
+            "Cflags: -I${includedir}\n",
+            encoding="utf-8",
+        )
+        win_proc = subprocess.run(
+            [str(shim), "--static", "--libs", "--cflags", "libzstd"],
+            env={"PKG_CONFIG_PATH": str(win_pc_dir)}, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(win_proc.returncode, 0, win_proc.stderr)
+        self.assertEqual(
+            win_proc.stdout.strip(),
+            "-IC:/cache/zstd-prefix/include -LC:/cache/zstd-prefix/lib -lzstd",
+        )
+
+        # Unknown packages, extra packages, or missing PKG_CONFIG_PATH exit with status 1.
+        for bad_args in (
+            ["--libs", "openssl"],
+            ["--modversion", "libcrypto"],
+            ["--libs", "--cflags", "aws-lc"],
+            ["--libs", "libzstd", "openssl"],
+            ["--libs"],
+        ):
+            bad = subprocess.run([str(shim), *bad_args], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(bad.returncode, 1, f"expected rc=1 for {bad_args}, got {bad.returncode}")
+
+        no_pc = subprocess.run(
+            [str(shim), "--libs", "libzstd"], env={"PKG_CONFIG_PATH": ""}, capture_output=True, text=True, check=False
+        )
+        self.assertEqual(no_pc.returncode, 1)
 
     def test_cli_shim_cache_key_subcommand(self) -> None:
         gh_out = self.root / "cli_key.out"

@@ -47,6 +47,103 @@ PREFIX_SCHEMA_VERSION = "v1"
 MANIFEST_FILENAME = "zstd-prefix.json"
 PKGCONFIG_FILENAME = "libzstd.pc"
 ZSTD_HEADERS = ("zstd.h", "zdict.h", "zstd_errors.h")
+WINDOWS_SHIM_FILENAME = "pkg-config.exe"
+WINDOWS_SHIM_SCHEMA = "win-pkgconfig-shim-v1"
+
+PKG_CONFIG_SHIM_RS = r"""use std::{collections::HashMap, env, fs, process};
+
+fn norm_slashes(raw: &str) -> String {
+    let s = raw.replace('\\', "/");
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in s.split('/').filter(|p| !p.is_empty() && *p != ".") {
+        if seg == ".." && !stack.is_empty() && !(stack.len() == 1 && stack[0].ends_with(':')) {
+            stack.pop();
+        } else {
+            stack.push(seg);
+        }
+    }
+    if s.starts_with('/') { format!("/{}", stack.join("/")) }
+    else if stack.is_empty() { ".".into() }
+    else { stack.join("/") }
+}
+
+fn expand(val: &str, vars: &HashMap<String, String>) -> String {
+    let mut out = val.to_string();
+    for _ in 0..8 {
+        let prev = out.clone();
+        for (k, v) in vars { out = out.replace(&format!("${{{k}}}"), v); }
+        if out == prev { break; }
+    }
+    out
+}
+
+fn main() {
+    let (mut libs, mut cflags, mut statik, mut modver, mut skip_ver) = (false, false, false, false, false);
+    let (mut var_q, mut pkgs): (Option<String>, Vec<String>) = (None, Vec::new());
+    for arg in env::args().skip(1) {
+        if skip_ver { skip_ver = false; continue; }
+        match arg.as_str() {
+            "--static" => statik = true,
+            "--libs" => libs = true,
+            "--cflags" => cflags = true,
+            "--modversion" => modver = true,
+            ">=" | "<=" | "=" | ">" | "<" => skip_ver = true,
+            a if a.starts_with("--variable=") => var_q = Some(a[11..].into()),
+            a if a.starts_with('-') => {}
+            a => if let Some(tok) = a.split_whitespace().next() { pkgs.push(tok.into()); },
+        }
+    }
+    if pkgs.len() != 1 || pkgs[0] != "libzstd" { process::exit(1); }
+    let pc_paths = env::var_os("PKG_CONFIG_PATH").unwrap_or_default();
+    let Some(dir) = env::split_paths(&pc_paths).find(|d| d.join("libzstd.pc").is_file()) else { process::exit(1); };
+    let abs_dir = if dir.is_absolute() { dir } else { env::current_dir().map(|c| c.join(&dir)).unwrap_or(dir) };
+    let Ok(text) = fs::read_to_string(abs_dir.join("libzstd.pc")) else { process::exit(1); };
+    let mut vars = HashMap::from([("pcfiledir".into(), norm_slashes(&abs_dir.to_string_lossy()))]);
+    let (mut ver, mut f_libs, mut f_priv, mut f_cflags) = (String::new(), String::new(), String::new(), String::new());
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let (eq, col) = (line.find('='), line.find(':'));
+        if let Some(i) = eq.filter(|&i| col.map_or(true, |c| i < c)) {
+            vars.insert(line[..i].trim().into(), norm_slashes(&expand(line[i + 1..].trim(), &vars)));
+        } else if let Some(i) = col {
+            let v = expand(line[i + 1..].trim(), &vars);
+            match line[..i].trim() {
+                "Version" => ver = v, "Libs" => f_libs = v, "Libs.private" => f_priv = v, "Cflags" => f_cflags = v, _ => {}
+            }
+        }
+    }
+    if let Some(k) = var_q {
+        match vars.get(&k) { Some(v) => println!("{v}"), None => process::exit(1) }
+        return;
+    }
+    if modver { if ver.is_empty() { process::exit(1); } println!("{ver}"); return; }
+    let mut out = Vec::new();
+    if cflags && !f_cflags.is_empty() { out.push(f_cflags.as_str()); }
+    if libs && !f_libs.is_empty() {
+        out.push(f_libs.as_str());
+        if statik && !f_priv.is_empty() { out.push(f_priv.as_str()); }
+    }
+    if !out.is_empty() { println!("{}", out.join(" ")); }
+}
+"""
+
+
+def compile_pkg_config_shim(out_path: Path, repo_root: Path) -> Path:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    rustc = shutil.which("rustc")
+    if not rustc:
+        raise RuntimeError("rustc not found in PATH; cannot compile Windows pkg-config shim")
+    src_path = out_path.parent / "_pkg_config_shim.rs"
+    src_path.write_text(PKG_CONFIG_SHIM_RS, encoding="utf-8", newline="\n")
+    try:
+        cmd = [rustc, "-O", "-C", "debuginfo=0", "-C", "strip=symbols", "-o", str(out_path), str(src_path)]
+        proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise RuntimeError(f"failed to compile Windows pkg-config shim (rc={proc.returncode}): {detail}")
+    finally:
+        src_path.unlink(missing_ok=True)
+        out_path.with_suffix(".pdb").unlink(missing_ok=True)
+    return out_path
 
 
 def default_target_triple(target_os: str, target_arch: str) -> str:
@@ -163,6 +260,8 @@ def compute_cache_key(
         f"{PREFIX_SCHEMA_VERSION}|{norm_os}|{norm_arch}|{resolved_target}"
         f"|{version}|opt={opt_level}|{cc_ver}"
     )
+    if norm_os == "windows":
+        digest_input = f"{digest_input}|{WINDOWS_SHIM_SCHEMA}"
     cc_hash = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()[:16]
     key = f"zstd-prefix-{PREFIX_SCHEMA_VERSION}-{runner_os}-{runner_arch}-{version}-{cc_hash}"
     return {
@@ -250,29 +349,36 @@ def find_zstd_headers_dir(
     return None
 
 
-def probe_pkg_config(pkgconfig_dir: Path) -> tuple[bool, str]:
+def resolve_pkg_config_bin(*, prefix: Path | None = None, target_os: str = "") -> tuple[str | None, str]:
+    if target_os == "windows" and prefix is not None:
+        bundled = prefix / "bin" / WINDOWS_SHIM_FILENAME
+        if bundled.is_file():
+            return (str(bundled), "")
     pkg_config_bin = os.environ.get("PKG_CONFIG", "").strip() or shutil.which("pkg-config")
     if not pkg_config_bin:
-        return (False, "pkg-config binary not found in PATH")
+        return (None, "pkg-config binary not found in PATH")
     if pkg_config_bin.lower().endswith((".bat", ".cmd")):
         # Python's shutil.which finds Windows batch wrappers that Cargo's
         # pkg-config crate cannot invoke by the bare name "pkg-config".
-        # Prefer a native executable elsewhere on PATH, otherwise build from source.
         native = None
         if not os.environ.get("PKG_CONFIG", "").strip():
             for directory in os.environ.get("PATH", "").split(os.pathsep):
-                if not directory:
-                    continue
-                candidate = Path(directory) / "pkg-config.exe"
-                if candidate.is_file():
+                candidate = Path(directory) / WINDOWS_SHIM_FILENAME if directory else None
+                if candidate and candidate.is_file():
                     native = str(candidate)
                     break
         if native is None:
-            return (
-                False,
-                f"pkg-config batch wrapper cannot be used by Cargo ({pkg_config_bin})",
-            )
+            return (None, f"pkg-config batch wrapper cannot be used by Cargo ({pkg_config_bin})")
         pkg_config_bin = native
+    return (pkg_config_bin, "")
+
+
+def probe_pkg_config(
+    pkgconfig_dir: Path, *, prefix: Path | None = None, target_os: str = ""
+) -> tuple[bool, str]:
+    pkg_config_bin, err = resolve_pkg_config_bin(prefix=prefix, target_os=target_os)
+    if not pkg_config_bin:
+        return (False, err)
     env = os.environ.copy()
     env["PKG_CONFIG_PATH"] = str(pkgconfig_dir)
     try:
@@ -399,8 +505,24 @@ def verify_prefix(
                 f"expected {manifest.get('archive_sha256')}, got {actual_sha256}",
             )
 
+    if target_os == "windows":
+        shim_rel = manifest.get("pkg_config_shim_filename")
+        expected_shim_sha = manifest.get("pkg_config_shim_sha256")
+        if not isinstance(shim_rel, str) or not shim_rel or not isinstance(expected_shim_sha, str) or not expected_shim_sha:
+            return (False, f"manifest missing Windows pkg-config shim metadata: {manifest_path}")
+        shim_path = prefix / shim_rel
+        if not shim_path.is_file() or shim_path.stat().st_size == 0:
+            return (False, f"missing or empty Windows pkg-config shim: {shim_path}")
+        actual_shim_sha = hashlib.sha256(shim_path.read_bytes()).hexdigest()
+        if actual_shim_sha != expected_shim_sha:
+            return (
+                False,
+                f"pkg-config shim SHA-256 mismatch for {shim_path}: "
+                f"expected {expected_shim_sha}, got {actual_shim_sha}",
+            )
+
     if require_pkg_config:
-        pc_ok, pc_msg = probe_pkg_config(pkgconfig_dir)
+        pc_ok, pc_msg = probe_pkg_config(pkgconfig_dir, prefix=prefix, target_os=target_os)
         if not pc_ok:
             return (False, pc_msg)
 
@@ -487,6 +609,10 @@ def extract_prefix(
             "pkgconfig_filename": f"lib/pkgconfig/{PKGCONFIG_FILENAME}",
             "pkgconfig_sha256": hashlib.sha256(pc_bytes).hexdigest(),
         }
+        if target_os == "windows":
+            shim_dst = compile_pkg_config_shim(staging / "bin" / WINDOWS_SHIM_FILENAME, repo_root)
+            manifest["pkg_config_shim_filename"] = f"bin/{WINDOWS_SHIM_FILENAME}"
+            manifest["pkg_config_shim_sha256"] = hashlib.sha256(shim_dst.read_bytes()).hexdigest()
         (staging / MANIFEST_FILENAME).write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
@@ -619,10 +745,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "verify":
         prefix = Path(os.path.expanduser(args.prefix)).resolve()
+        target_os = normalize_os(args.runner_os)
         ok, msg = verify_prefix(
             prefix=prefix,
             cargo_lock=Path(args.cargo_lock),
-            target_os=normalize_os(args.runner_os),
+            target_os=target_os,
             target_arch=normalize_arch(args.runner_arch),
             target_triple=args.target_triple,
             fast=args.fast,
@@ -635,13 +762,14 @@ def main(argv: list[str] | None = None) -> int:
         if ok:
             if args.github_env:
                 pkgconfig_dir = prefix / "lib" / "pkgconfig"
-                _append_kv(
-                    Path(args.github_env),
-                    [
-                        ("ZSTD_SYS_USE_PKG_CONFIG", "1"),
-                        ("PKG_CONFIG_PATH", _merged_pkg_config_path(pkgconfig_dir)),
-                    ],
-                )
+                env_pairs = [
+                    ("ZSTD_SYS_USE_PKG_CONFIG", "1"),
+                    ("PKG_CONFIG_PATH", _merged_pkg_config_path(pkgconfig_dir)),
+                ]
+                resolved_pc, _ = resolve_pkg_config_bin(prefix=prefix, target_os=target_os)
+                if resolved_pc:
+                    env_pairs.append(("PKG_CONFIG", resolved_pc))
+                _append_kv(Path(args.github_env), env_pairs)
             return 0
         return 0 if args.allow_missing else 1
 
