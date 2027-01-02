@@ -285,6 +285,7 @@
 }
 
 .code-line {
+  position: relative;
   display: flex;
   align-items: flex-start;
   white-space: pre;

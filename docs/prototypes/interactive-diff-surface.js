@@ -32,11 +32,13 @@
     var currentFile = defaultFilePath || '';
     var hunks = [];
     var current = null;
+    var pendingMeta = [];
 
     src.forEach(function (line) {
       if (!line) return;
       var text = String(line.text !== undefined ? line.text : line.code !== undefined ? line.code : '');
       if (line.type === 'meta') {
+        pendingMeta.push(text);
         var plusMatch = text.match(/^\+\+\+\s+(?:b\/)?(.+)$/);
         if (plusMatch && plusMatch[1] && plusMatch[1] !== '/dev/null') {
           currentFile = plusMatch[1].trim();
@@ -48,8 +50,10 @@
           id: 'hunk-' + hunks.length,
           header: text,
           filePath: currentFile || defaultFilePath || '',
+          metaLines: pendingMeta,
           lines: []
         };
+        pendingMeta = [];
         hunks.push(current);
         return;
       }
@@ -58,8 +62,10 @@
           id: 'hunk-' + hunks.length,
           header: currentFile ? '@@ ' + currentFile + ' @@' : '@@ diff hunk @@',
           filePath: currentFile || defaultFilePath || '',
+          metaLines: pendingMeta,
           lines: []
         };
+        pendingMeta = [];
         hunks.push(current);
       }
       var lType = normalizeLineType(line.type || line.kind);
@@ -146,11 +152,15 @@
     if ((lType === 'add' || lType === 'del') && (textVal.charAt(0) === '+' || textVal.charAt(0) === '-')) {
       textVal = textVal.slice(1);
     }
+    var signHtml =
+      lType === 'add' || lType === 'del' || showLineNumbers
+        ? '<span class="udiff-sign" aria-hidden="true">' + escapeHtml(sign) + '</span>'
+        : '';
     return (
       '<div class="' + rowCls + '">' +
       numHtml +
       srLabelHtml +
-      '<span class="udiff-sign" aria-hidden="true">' + escapeHtml(sign) + '</span>' +
+      signHtml +
       '<span class="udiff-text">' + escapeHtml(textVal) + '</span>' +
       '</div>'
     );
@@ -299,6 +309,15 @@
               .join('');
 
             var headerCls = lineClassPrefix === 'udiff' ? 'udiff-hunk-head ids-hunk-header' : 'ids-hunk-header';
+            var rangeCls = lineClassPrefix === 'udiff' && !showLineNumbers ? 'ids-hunk-range udiff-line udiff-hunk' : 'ids-hunk-range';
+            var metaHtml =
+              lineClassPrefix === 'udiff' && Array.isArray(hunk.metaLines) && hunk.metaLines.length > 0
+                ? hunk.metaLines
+                    .map(function (m) {
+                      return '<div class="udiff-line udiff-meta">' + escapeHtml(m) + '</div>';
+                    })
+                    .join('')
+                : '';
             var linesHtml = (hunk.lines || [])
               .map(function (line) {
                 return lineClassPrefix === 'diff'
@@ -309,10 +328,11 @@
 
             return (
               '<div class="ids-hunk-block" data-ids-hunk-block="' + escapeHtml(hunk.id) + '">' +
+              metaHtml +
               '<div class="' + headerCls + '">' +
               '<div class="ids-hunk-left">' +
               cbHtml +
-              '<span class="ids-hunk-range" title="' + escapeHtml(hunk.header) + '">' +
+              '<span class="' + rangeCls + '" title="' + escapeHtml(hunk.header) + '">' +
               escapeHtml(hunk.header) +
               '</span>' +
               '</div>' +
