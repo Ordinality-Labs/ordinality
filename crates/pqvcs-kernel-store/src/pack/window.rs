@@ -84,6 +84,13 @@ impl PayloadBytes {
             Self::Shared(buf) => buf,
         }
     }
+
+    pub(crate) fn reclaim_if_requested(self, reclaim: Option<&mut Vec<Vec<u8>>>) {
+        if let (Self::Owned(mut buf), Some(bufs)) = (self, reclaim) {
+            buf.clear();
+            bufs.push(buf);
+        }
+    }
 }
 
 impl Deref for PayloadBytes {
@@ -234,6 +241,7 @@ impl DeltaWindow {
         target_ref: u64,
         best_non_delta_len: usize,
         delta_codec: DeltaCodec,
+        reclaim: Option<&mut Vec<Vec<u8>>>,
     ) -> Option<SelectedDelta> {
         let &bucket_id = self.key_to_id.get(key)?;
         if best_non_delta_len <= OFS_DELTA_HEADER_LEN {
@@ -320,7 +328,7 @@ impl DeltaWindow {
 
         if added_index_bytes > 0 {
             self.total_bytes = self.total_bytes.saturating_add(added_index_bytes);
-            self.evict_to_cap();
+            self.evict_to_cap(reclaim);
         }
 
         let (base_ref, depth, delta) = best_raw?;
@@ -370,14 +378,17 @@ impl DeltaWindow {
         base_ref: u64,
         depth: usize,
         raw: impl Into<PayloadBytes>,
+        mut reclaim: Option<&mut Vec<Vec<u8>>>,
     ) {
         let raw = raw.into();
         let len = raw.len();
         if len > MAX_DELTA_OBJECT_LEN || len > self.max_total_bytes {
+            raw.reclaim_if_requested(reclaim);
             return;
         }
         // Only insert entries that can still serve as delta bases.
         if depth >= MAX_DELTA_CHAIN_DEPTH {
+            raw.reclaim_if_requested(reclaim);
             return;
         }
 
@@ -399,19 +410,22 @@ impl DeltaWindow {
                 && let Some(evicted) = slot.entries.pop_front()
             {
                 self.total_bytes = self.total_bytes.saturating_sub(evicted.retained_bytes());
+                evicted.raw.reclaim_if_requested(reclaim.as_deref_mut());
                 popped_per_bucket = true;
             }
             slot.entries.push_back(entry);
             self.total_bytes = self.total_bytes.saturating_add(len);
             self.eviction_queue.push_back((seq, bucket_id));
+        } else {
+            entry.raw.reclaim_if_requested(reclaim.as_deref_mut());
         }
         if popped_per_bucket {
             self.prune_stale_front();
         }
-        self.evict_to_cap();
+        self.evict_to_cap(reclaim);
     }
 
-    fn evict_to_cap(&mut self) {
+    fn evict_to_cap(&mut self, mut reclaim: Option<&mut Vec<Vec<u8>>>) {
         while self.total_bytes > self.max_total_bytes {
             let Some((queued_seq, evict_id)) = self.eviction_queue.pop_front() else {
                 break;
@@ -421,6 +435,7 @@ impl DeltaWindow {
                     if let Some(evicted) = slot.entries.pop_front() {
                         self.total_bytes =
                             self.total_bytes.saturating_sub(evicted.retained_bytes());
+                        evicted.raw.reclaim_if_requested(reclaim.as_deref_mut());
                     }
                     slot.entries.is_empty()
                 } else {
@@ -553,7 +568,7 @@ impl DeltaWindowProbe {
             tag,
             size_bucket: size_bucket(raw.len()),
         };
-        self.0.insert(key, offset, depth, raw);
+        self.0.insert(key, offset, depth, raw, None);
     }
 
     /// Returns the tracked total retained bytes (`raw.len() + index.memory_bytes()`).
@@ -585,7 +600,14 @@ impl DeltaWindowProbe {
             size_bucket: size_bucket(target.len()),
         };
         self.0
-            .find_best_delta(&key, target, target_ref, target.len(), DeltaCodec::Zstd)
+            .find_best_delta(
+                &key,
+                target,
+                target_ref,
+                target.len(),
+                DeltaCodec::Zstd,
+                None,
+            )
             .is_some()
     }
 
