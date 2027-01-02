@@ -561,3 +561,77 @@ class PosixShimLauncherMixin:
             self.assertEqual(override_env["CI_SCOPE_HELPER_ADDR"], "")
             self.assertEqual(override_env["CI_SCOPE_HELPER_TOKEN"], "")
         _ = ROOT
+
+    @unittest.skipIf(os.name == "nt", "python3_noop_shim_script is a POSIX sh wrapper")
+    def test_python3_noop_shim_short_circuits_windows_env_stripper_and_falls_through_arbitrary_c(self):
+        sh_bin = shutil.which("sh")
+        self.assertIsNotNone(sh_bin, "sh is required to test python3_noop_shim_script")
+        snippet_1 = self.extract_python_snippet("without_hook_git_environment", hook_name="pre-push")
+        snippet_2 = self.extract_python_snippet("without_hook_git_environment_command", hook_name="pre-push")
+        self.assertEqual(snippet_1, self.extract_python_snippet("without_hook_git_environment", hook_name="pre-commit"))
+        self.assertEqual(
+            snippet_2, self.extract_python_snippet("without_hook_git_environment_command", hook_name="pre-commit")
+        )
+
+        with tempfile.TemporaryDirectory() as temp:
+            tmp_root = Path(temp)
+            fake_python = tmp_root / "fake_python"
+            write_executable(fake_python, "#!/bin/sh\nprintf 'FELL_THROUGH:%s\\n' \"$*\"\nexit 99\n")
+            shim = tmp_root / "python3"
+            write_executable(
+                shim,
+                python3_noop_shim_script().replace(
+                    shell_path(sys.executable),
+                    shell_path(fake_python),
+                ),
+            )
+            probe_cmd = tmp_root / "probe_cmd"
+            write_executable(
+                probe_cmd,
+                "#!/bin/sh\n"
+                'printf "args=%s|git_dir=%s|git_idx=%s|multi=%s\\n" '
+                '"$*" "${GIT_DIR-<unset>}" "${GIT_INDEX_FILE-<unset>}" "${MULTILINE_NON_GIT:+set}"\n'
+                'printf "probe-err\\n" >&2\n'
+                "exit 37\n",
+            )
+            polluted = dict(
+                os.environ,
+                GIT_DIR=str(tmp_root / "fake.git"),
+                GIT_INDEX_FILE=str(tmp_root / "fake.index"),
+                MULTILINE_NON_GIT="line1\nexport GIT_FAKE=1\n*",
+            )
+
+            def run_shim(*args: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [sh_bin, str(shim), *args],
+                    cwd=tmp_root,
+                    env=polluted,
+                    capture_output=True,
+                    text=True,
+                )
+
+            # 1. Exact without_hook_git_environment snippet strips GIT_*, propagates exit code, avoids fake_python.
+            res1 = run_shim("-c", snippet_1, str(probe_cmd), "--flag", "val")
+            self.assertEqual(res1.returncode, 37, res1.stdout + res1.stderr)
+            self.assertEqual(res1.stdout.strip(), "args=--flag val|git_dir=<unset>|git_idx=<unset>|multi=set")
+            self.assertEqual(res1.stderr.strip(), "probe-err")
+            self.assertNotIn("FELL_THROUGH", res1.stdout)
+
+            # 2. Exact without_hook_git_environment_command snippet strips GIT_*, propagates exit code, avoids fake_python.
+            res2 = run_shim("-c", snippet_2, "hook-environment-launcher", str(probe_cmd), "run", "build")
+            self.assertEqual(res2.returncode, 37, res2.stdout + res2.stderr)
+            self.assertEqual(res2.stdout.strip(), "args=run build|git_dir=<unset>|git_idx=<unset>|multi=set")
+            self.assertEqual(res2.stderr.strip(), "probe-err")
+            self.assertNotIn("FELL_THROUGH", res2.stdout)
+
+            # 3. Missing command args, wrong sentinel, or arbitrary -c code still fall through to fake_python.
+            for label, argv in (
+                ("missing_cmd_1", ("-c", snippet_1)),
+                ("missing_cmd_2", ("-c", snippet_2, "hook-environment-launcher")),
+                ("wrong_sentinel", ("-c", snippet_2, "other-sentinel", str(probe_cmd))),
+                ("arbitrary_c", ("-c", "print('hello')")),
+            ):
+                with self.subTest(fallthrough=label):
+                    res_fb = run_shim(*argv)
+                    self.assertEqual(res_fb.returncode, 99, res_fb.stdout + res_fb.stderr)
+                    self.assertIn("FELL_THROUGH:-c ", res_fb.stdout)
