@@ -38,6 +38,7 @@ mod merge_base;
 mod prefetch;
 mod stats_index;
 mod stats_journal;
+mod stats_v4;
 pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex, TreeStatsRecord};
 #[cfg(test)]
 pub(crate) use stats_index::{ConflictState, TREE_STATS_CACHE_FILE};
@@ -288,6 +289,7 @@ pub struct TreeCache<'a> {
     pub(super) stats: BoundedLruMap<Option<TreeStats>>,
     pub(super) dirty_stats_keys: HashSet<ObjectId>,
     pub(super) conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
+    local_stats: Option<stats_v4::LocalStatsStore>,
     pub(super) blobs: HashMap<ObjectId, Rc<[u8]>>,
     pub(super) blob_bytes: usize,
     blob_budget: usize,
@@ -320,21 +322,12 @@ impl<'a> TreeCache<'a> {
 
     #[cfg(test)]
     pub(crate) fn with_max_entries(store: &'a dyn ObjectStore, max_entries: usize) -> Self {
-        Self {
-            store,
-            trees: BoundedLruMap::new(max_entries),
-            kinds: BoundedLruMap::new(max_entries),
-            stats: BoundedLruMap::new(max_entries),
-            dirty_stats_keys: HashSet::new(),
-            conflict_summaries: BoundedLruMap::new(max_entries),
-            blobs: HashMap::new(),
-            blob_bytes: 0,
-            blob_budget: DEFAULT_BLOB_CACHE_BUDGET,
-            max_blob_bytes: DEFAULT_MAX_CACHED_BLOB_BYTES,
-            #[cfg(test)]
-            peak_blob_bytes: 0,
-            merge_base: merge_base::MergeBaseCache::default(),
-        }
+        let mut cache = Self::new(store);
+        cache.trees = BoundedLruMap::new(max_entries);
+        cache.kinds = BoundedLruMap::new(max_entries);
+        cache.stats = BoundedLruMap::new(max_entries);
+        cache.conflict_summaries = BoundedLruMap::new(max_entries);
+        cache
     }
 
     /// Creates an empty cache backed by `store` with explicit decoded-blob budgets.
@@ -350,6 +343,7 @@ impl<'a> TreeCache<'a> {
             stats: BoundedLruMap::new(DEFAULT_STATS_CACHE_CAPACITY),
             dirty_stats_keys: HashSet::new(),
             conflict_summaries: BoundedLruMap::new(DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY),
+            local_stats: None,
             blobs: HashMap::new(),
             blob_bytes: 0,
             blob_budget,
@@ -615,7 +609,7 @@ impl<'a> TreeCache<'a> {
         empty_dirs: EmptyDirs,
         budget: &mut TreeBudget,
     ) -> Result<bool, CliError> {
-        if let Some(&cached) = self.stats.get(target) {
+        if let Some(cached) = self.lookup_stats(target) {
             let Some(stats) = cached else {
                 // Opaque non-tree Directory target stays a single leaf entry.
                 return Ok(true);

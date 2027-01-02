@@ -81,7 +81,6 @@ pub(super) fn scan_revision_read_only_scoped(
     };
 
     let mut tree_cache = TreeCache::new(scan_store);
-    tree_cache.load_local_stats(repo);
     let mut old = FlatEntries::new();
     let mut opaque = Vec::new();
     // Descend only along `path_scope` so sibling directory trees are never decoded.
@@ -181,6 +180,7 @@ pub(super) fn scan_revision_read_only_scoped(
     let (changed, created) = if entry_delta.is_empty() {
         (None, Vec::new())
     } else {
+        tree_cache.load_local_stats(repo);
         let root = tree_cache.patch_tree(scan_store, base_tree_id, &entry_delta)?;
         if root != *base_tree_id {
             let stored = store_changed_view(

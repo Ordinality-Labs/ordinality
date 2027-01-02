@@ -590,7 +590,7 @@ impl TreeCache<'_> {
         }
 
         let budget = TreeBudget::default();
-        if let Some(&cached) = self.stats.get(root_id) {
+        if let Some(cached) = self.lookup_stats(root_id) {
             if let Some(stats) = cached {
                 budget.check_depth(initial_depth)?;
                 if !stats.needs_exact_depth_at(initial_depth) {
@@ -662,7 +662,7 @@ impl TreeCache<'_> {
                 };
                 while let Some((name_len, child_id)) = frame.pending_dirs.pop() {
                     let child_depth = frame.depth.saturating_add(1);
-                    if let Some(&cached) = self.stats.get(&child_id) {
+                    if let Some(cached) = self.lookup_stats(&child_id) {
                         if let Some(child_stats) = cached {
                             budget.check_depth(child_depth)?;
                             if !child_stats.needs_exact_depth_at(child_depth) {
