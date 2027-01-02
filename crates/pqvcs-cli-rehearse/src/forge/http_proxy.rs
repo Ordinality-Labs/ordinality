@@ -6,14 +6,18 @@
 //! - Reads `CONNECT` response headers byte-by-byte so no tunneled TLS bytes are over-read.
 
 use std::fmt;
+#[cfg(any(feature = "forge-https", test))]
 use std::io::{ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream};
+#[cfg(any(feature = "forge-https", test))]
+use std::net::TcpStream;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::process::{Command, Stdio};
 
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::http_util::base64_encode;
 
+#[cfg(any(feature = "forge-https", test))]
 const MAX_CONNECT_HEADER_BYTES: usize = 16 * 1024;
 const DISABLE_GIT_PROXY_ENV: &str = "ORD_DISABLE_GIT_PROXY";
 
@@ -324,6 +328,7 @@ fn matches_cidr(ip: IpAddr, net_str: &str, prefix_str: &str) -> bool {
 }
 
 /// Establishes an HTTP `CONNECT` tunnel through `proxy` to `target_host:target_port`.
+#[cfg(any(feature = "forge-https", test))]
 pub(crate) fn establish_connect_tunnel(
     stream: &mut TcpStream,
     target_host: &str,
@@ -400,6 +405,7 @@ pub(crate) fn establish_connect_tunnel(
     Ok(())
 }
 
+#[cfg(any(feature = "forge-https", test))]
 fn parse_connect_status(status_line: &str) -> Result<u16, CliError> {
     let mut parts = status_line.split_whitespace();
     let version = parts
