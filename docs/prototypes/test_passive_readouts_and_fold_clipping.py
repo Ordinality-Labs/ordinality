@@ -212,39 +212,72 @@ def run_suite() -> None:
             )
             clip_page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-            # 6a. #conflict-resolver: #resolver-proof-cmd wraps cleanly inside 260px rail, has title, and copies
+            # 6a. #conflict-resolver: #resolver-proof-cmd starts single-line with expand toggle, has full title, wraps when expanded, and copies full command
             clip_page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
             clip_page.wait_for_selector("#view-conflict-resolver.is-active")
             resolver_cmd_metrics = clip_page.evaluate(
                 """() => {
                     const cmd = document.getElementById('resolver-proof-cmd');
                     const rail = document.getElementById('resolver-proof-rail');
+                    const toggleBtn = document.getElementById('resolver-toggle-cmd-btn');
                     const copyBtn = document.getElementById('resolver-copy-cmd-btn');
                     return {
                         text: (cmd?.textContent || '').trim(),
                         title: (cmd?.getAttribute('title') || '').trim(),
                         clientWidth: cmd ? cmd.clientWidth : 0,
                         scrollWidth: cmd ? cmd.scrollWidth : 0,
+                        collapsedHeight: cmd ? Math.ceil(cmd.getBoundingClientRect().height) : 0,
                         railWidth: rail ? Math.ceil(rail.getBoundingClientRect().width) : 0,
+                        hasToggleBtn: Boolean(toggleBtn),
+                        toggleExpanded: toggleBtn ? toggleBtn.getAttribute('aria-expanded') : null,
                         hasCopyBtn: Boolean(copyBtn),
                         docScrollWidth: document.documentElement.scrollWidth,
                     };
                 }"""
             )
+            assert resolver_cmd_metrics["hasToggleBtn"], f"Missing #resolver-toggle-cmd-btn: {resolver_cmd_metrics}"
+            assert resolver_cmd_metrics["toggleExpanded"] == "false", resolver_cmd_metrics
             assert resolver_cmd_metrics["hasCopyBtn"], f"Missing #resolver-copy-cmd-btn: {resolver_cmd_metrics}"
             assert resolver_cmd_metrics["text"].startswith("ord proof verify "), resolver_cmd_metrics
             assert resolver_cmd_metrics["title"] == resolver_cmd_metrics["text"], resolver_cmd_metrics
-            assert resolver_cmd_metrics["scrollWidth"] <= resolver_cmd_metrics["clientWidth"], (
-                f"#resolver-proof-cmd clipped: {resolver_cmd_metrics}"
+            assert resolver_cmd_metrics["collapsedHeight"] <= 28, (
+                f"#resolver-proof-cmd not single-line when collapsed: {resolver_cmd_metrics}"
             )
             assert resolver_cmd_metrics["railWidth"] <= 260, f"Right rail exceeded 260px: {resolver_cmd_metrics}"
             assert resolver_cmd_metrics["docScrollWidth"] <= 1280, resolver_cmd_metrics
 
+            # Copy while collapsed still copies the full command
             clip_page.click("#resolver-copy-cmd-btn")
             clip_page.wait_for_function(
                 "() => (document.getElementById('resolver-copy-cmd-btn')?.textContent || '').trim() === 'Copied'"
             )
             assert clip_page.evaluate("() => window.__ordClipboardWrites.at(-1)") == resolver_cmd_metrics["text"]
+
+            # Expanding wraps cleanly inside the 260px rail without horizontal clipping
+            clip_page.click("#resolver-toggle-cmd-btn")
+            expanded_cmd_metrics = clip_page.evaluate(
+                """() => {
+                    const cmd = document.getElementById('resolver-proof-cmd');
+                    const toggleBtn = document.getElementById('resolver-toggle-cmd-btn');
+                    return {
+                        toggleExpanded: toggleBtn ? toggleBtn.getAttribute('aria-expanded') : null,
+                        clientWidth: cmd ? cmd.clientWidth : 0,
+                        scrollWidth: cmd ? cmd.scrollWidth : 0,
+                        expandedHeight: cmd ? Math.ceil(cmd.getBoundingClientRect().height) : 0,
+                        docScrollWidth: document.documentElement.scrollWidth,
+                    };
+                }"""
+            )
+            assert expanded_cmd_metrics["toggleExpanded"] == "true", expanded_cmd_metrics
+            assert expanded_cmd_metrics["scrollWidth"] <= expanded_cmd_metrics["clientWidth"], (
+                f"#resolver-proof-cmd clipped when expanded: {expanded_cmd_metrics}"
+            )
+            assert expanded_cmd_metrics["expandedHeight"] > resolver_cmd_metrics["collapsedHeight"], (
+                f"#resolver-proof-cmd did not expand: {expanded_cmd_metrics}"
+            )
+            assert expanded_cmd_metrics["docScrollWidth"] <= 1280, expanded_cmd_metrics
+            clip_page.click("#resolver-toggle-cmd-btn")
+            assert clip_page.locator("#resolver-toggle-cmd-btn").get_attribute("aria-expanded") == "false"
 
             # Clipboard permission denial falls back to Copy failed + is-warn status
             clip_page.evaluate("() => { window.__ordAllowClipboard = false; }")
