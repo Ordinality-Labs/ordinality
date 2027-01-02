@@ -517,6 +517,13 @@ def audit_portal_appliance_cli(site_dir: Path, repo_root: Path = REPO_ROOT) -> l
     return check_html_appliance_commands(portal_path, "site/portal.html", repo_root)
 
 
+def audit_commercial_billing_parity(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify commercial docs match the billing mode configured in .github/workflows/site-deploy.yml."""
+    from scripts.doc_honesty_billing import check_commercial_billing_doc_parity
+
+    return check_commercial_billing_doc_parity(repo_root)
+
+
 def run_audit(
     site_dir: Path = SITE_DIR,
     summary_md: Path | None = None,
@@ -546,6 +553,7 @@ def run_audit(
         "tablist_aria": audit_tablist_aria(site_dir),
         "try_fixtures": audit_try_fixtures(site_dir),
         "appliance_cli_parity": audit_portal_appliance_cli(site_dir, repo_root),
+        "commercial_billing_parity": audit_commercial_billing_parity(repo_root),
     }
     if not skip_build:
         checks["cli_contract"] = audit_cli_contract(site_dir, repo_root)
