@@ -648,6 +648,34 @@ assert.ok(
   workbenchCoreCss.includes('var(--control-disabled-bg)'),
   'GET /workbench/: missing --control-disabled-bg rule from control-states.css in inlined <style>'
 );
+assert.ok(
+  workbenchCoreCss.includes('.btn-hunk') && workbenchCoreCss.includes('#view-action-log'),
+  'GET /workbench/: expected unpruned workbench selectors (.btn-hunk, #view-action-log) in inlined <style>'
+);
+const controlStatesAssetPath = assetRedirects['/assets/control-states.css'];
+const controlStatesAssetCss = new TextDecoder().decode(bodiesByRoute.get(controlStatesAssetPath));
+assert.ok(
+  controlStatesAssetCss.includes('.btn-hunk') && controlStatesAssetCss.includes('#view-action-log'),
+  `GET ${controlStatesAssetPath}: expected unpruned /assets/control-states.css to retain .btn-hunk and #view-action-log`
+);
+for (const [route, html] of htmlByRoute) {
+  if (route === '/workbench/') continue;
+  const styleMatch = html.match(/<style>([\s\S]*?)<\/style>/i);
+  assert.ok(styleMatch && styleMatch[1].length > 0, `GET ${route}: missing inline <style> block`);
+  const inlineCss = styleMatch[1];
+  assert.ok(
+    !inlineCss.includes('.btn-hunk') && !inlineCss.includes('#view-action-log'),
+    `GET ${route}: marketing inline <style> must prune workbench-only selectors (.btn-hunk, #view-action-log)`
+  );
+  assert.ok(
+    inlineCss.includes('@layer control-primitives,site-base,control-states,site-overrides;'),
+    `GET ${route}: marketing inline <style> missing @layer order declaration`
+  );
+  assert.ok(
+    inlineCss.includes('--control-hover-bg') && inlineCss.includes('--control-disabled-bg'),
+    `GET ${route}: marketing inline <style> missing --control-hover-bg or --control-disabled-bg`
+  );
+}
 const wbScripts = workbenchHtml.match(/<script\b[^>]*src="[^"]+"[^>]*>/gi) || [];
 assert.equal(wbScripts.length, 1, 'GET /workbench/: expected exactly 1 script tag');
 assert.match(
