@@ -355,13 +355,17 @@ if (byId('status-profile-controls')) {
     composite: ['software-keys'],
     strict: ['compliance', 'software-keys']
   };
+  const macBase = 'Clear Gatekeeper quarantine for ad-hoc signed archives; ord agent uses macOS Seatbelt (sandbox-exec) by default (--sandbox off opts out)';
+  const linBase = 'ord agent fails closed without unprivileged userns or bwrap (--sandbox off opts out)';
+  const winBase = 'ord agent uses Windows AppContainer + Job Objects (preview, --sandbox off opts out)';
+  const strictNote = 'strict ML-DSA-87 is not CNSA 2.0 or FIPS compliant';
   const summaries = {
-    'macos:composite': 'macOS + Composite ML-DSA-87 + P-384: Clear Gatekeeper quarantine for ad-hoc signed archives; ord agent uses macOS Seatbelt (sandbox-exec) by default (--sandbox off opts out); device keys are software-only and formats are unfrozen drafts.',
-    'macos:strict': 'macOS + Strict ML-DSA-87: Clear Gatekeeper quarantine for ad-hoc signed archives; ord agent uses macOS Seatbelt (sandbox-exec) by default (--sandbox off opts out); strict ML-DSA-87 is not CNSA 2.0 or FIPS compliant and uses software-only keys.',
-    'linux:composite': 'Linux + Composite ML-DSA-87 + P-384: ord agent fails closed without unprivileged userns or bwrap (--sandbox off opts out); prebuilt archives and GHCR containers are evaluation-only with draft formats and software-only keys.',
-    'linux:strict': 'Linux + Strict ML-DSA-87: ord agent fails closed without unprivileged userns or bwrap (--sandbox off opts out); strict ML-DSA-87 is not CNSA 2.0 or FIPS compliant and uses software-only keys.',
-    'windows:composite': 'Windows + Composite ML-DSA-87 + P-384: ord agent uses Windows AppContainer + Job Objects (preview, --sandbox off opts out); file formats are unfrozen drafts and device keys are software-only.',
-    'windows:strict': 'Windows + Strict ML-DSA-87: ord agent uses Windows AppContainer + Job Objects (preview, --sandbox off opts out); strict ML-DSA-87 is not CNSA 2.0 or FIPS compliant, device keys are software-only, and formats are drafts.'
+    'macos:composite': `macOS + Composite ML-DSA-87 + P-384: ${macBase}; device keys are software-only and formats are unfrozen drafts.`,
+    'macos:strict': `macOS + Strict ML-DSA-87: ${macBase}; ${strictNote} and uses software-only keys.`,
+    'linux:composite': `Linux + Composite ML-DSA-87 + P-384: ${linBase}; prebuilt archives and GHCR containers are evaluation-only with draft formats and software-only keys.`,
+    'linux:strict': `Linux + Strict ML-DSA-87: ${linBase}; ${strictNote} and uses software-only keys.`,
+    'windows:composite': `Windows + Composite ML-DSA-87 + P-384: ${winBase}; file formats are unfrozen drafts and device keys are software-only.`,
+    'windows:strict': `Windows + Strict ML-DSA-87: ${winBase}; ${strictNote}, device keys are software-only, and formats are drafts.`
   };
 
   let activePlatform = 'macos';
