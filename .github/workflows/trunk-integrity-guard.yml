@@ -3,7 +3,7 @@ name: Trunk Integrity Guard
 on:
   pull_request_target:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
 permissions:
   contents: read
@@ -52,6 +52,9 @@ jobs:
                   or path.startswith("scripts/")
                   or path == "site/site_audit.py"
                   or path == ".gitleaks.toml"
+                  or path == ".mergify.yml"
+                  or path == ".config"
+                  or path.startswith(".config/")
               )
 
 
@@ -190,8 +193,9 @@ jobs:
                   print(f"  - {path}", file=sys.stderr)
               print(
                   "Fork pull requests cannot modify .github/workflows/, actions/, scripts/, "
-                  "site/site_audit.py, or .gitleaks.toml directly. A maintainer must apply "
-                  "CI workflow, action, script, or scanner config changes on an internal branch.",
+                  "site/site_audit.py, .gitleaks.toml, .mergify.yml, or .config/ directly. "
+                  "A maintainer must apply CI workflow, action, script, merge-queue, or "
+                  "config changes on an internal branch.",
                   file=sys.stderr,
               )
               sys.exit(1)
