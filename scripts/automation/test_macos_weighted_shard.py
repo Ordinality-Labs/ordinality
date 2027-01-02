@@ -522,24 +522,11 @@ class MacosWeightedShardTest(unittest.TestCase):
             # Fail-closed CLI --shard-overhead-secs cases (negative, non-finite, malformed, out-of-range).
             for bad_arg in ("4=-1.0", "4=nan", "4=inf", "4=-inf", "0=5.0", "5=5.0", "4", "abc=1.0", "4=abc"):
                 with self.subTest(bad_cli_overhead=bad_arg):
-                    bad_res = _run_cli_in_process(
-                        [
-                            "--test-list-json",
-                            str(list_path),
-                            "--weights-file",
-                            str(MACOS_WEIGHTS_FILE),
-                            "--shard",
-                            "4",
-                            "--shard-count",
-                            "4",
-                            "--shard-overhead-secs",
-                            bad_arg,
-                            "--base-config",
-                            str(BASE_NEXTEST_CONFIG),
-                            "--output-config",
-                            str(tmp_path / "bad-out.toml"),
-                        ]
-                    )
+                    bad_res = _run_cli_in_process([
+                        "--test-list-json", str(list_path), "--weights-file", str(MACOS_WEIGHTS_FILE),
+                        "--shard", "4", "--shard-count", "4", "--shard-overhead-secs", bad_arg,
+                        "--base-config", str(BASE_NEXTEST_CONFIG), "--output-config", str(tmp_path / "bad-out.toml"),
+                    ])
                     self.assertNotEqual(bad_res.returncode, 0, f"expected failure for {bad_arg!r}")
                     self.assertIn("error:", bad_res.stderr)
 
@@ -733,26 +720,12 @@ class MacosWeightedShardTest(unittest.TestCase):
             out_cfg = tmp_path / "shard-4.toml"
             res = subprocess.run(
                 [
-                    sys.executable,
-                    str(CLI_SHIM),
-                    "--test-list-json",
-                    str(list_path),
-                    "--weights-file",
-                    str(MACOS_WEIGHTS_FILE),
-                    "--shard",
-                    "4",
-                    "--shard-count",
-                    "4",
-                    "--runner-concurrency",
-                    "3",
-                    "--base-config",
-                    str(BASE_NEXTEST_CONFIG),
-                    "--output-config",
-                    str(out_cfg),
+                    sys.executable, str(CLI_SHIM), "--test-list-json", str(list_path),
+                    "--weights-file", str(MACOS_WEIGHTS_FILE), "--shard", "4", "--shard-count", "4",
+                    "--runner-concurrency", "3", "--base-config", str(BASE_NEXTEST_CONFIG),
+                    "--output-config", str(out_cfg),
                 ],
-                capture_output=True,
-                text=True,
-                check=False,
+                capture_output=True, text=True, check=False,
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("macos weighted shard 4/4:", res.stdout)
@@ -766,29 +739,51 @@ class MacosWeightedShardTest(unittest.TestCase):
             for bad_cli_c in ("0", "-2"):
                 bad_res = subprocess.run(
                     [
-                        sys.executable,
-                        str(CLI_SHIM),
-                        "--test-list-json",
-                        str(list_path),
-                        "--weights-file",
-                        str(MACOS_WEIGHTS_FILE),
-                        "--shard",
-                        "1",
-                        "--shard-count",
-                        "4",
-                        "--runner-concurrency",
-                        bad_cli_c,
-                        "--base-config",
-                        str(BASE_NEXTEST_CONFIG),
-                        "--output-config",
-                        str(tmp_path / "bad-c.toml"),
+                        sys.executable, str(CLI_SHIM), "--test-list-json", str(list_path),
+                        "--weights-file", str(MACOS_WEIGHTS_FILE), "--shard", "1", "--shard-count", "4",
+                        "--runner-concurrency", bad_cli_c, "--base-config", str(BASE_NEXTEST_CONFIG),
+                        "--output-config", str(tmp_path / "bad-c.toml"),
                     ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
+                    capture_output=True, text=True, check=False,
                 )
                 self.assertNotEqual(bad_res.returncode, 0)
                 self.assertIn("error:", bad_res.stderr)
+
+    def test_affinity_first_sort_balances_narrow_affinity_binaries_before_wide_atomic_units(self) -> None:
+        # 3 split binaries (80s each, 16 x 5s tests -> k=2 affinity shards) + 14 atomic binaries
+        # (40s each -> k=1, all 4 shards): sorting by len(affinity) ascending places restricted
+        # tests first so wide atomic binaries backfill evenly (200s per shard, 0ms spread).
+        tests = [
+            mws.ListedTest("pqvcs-cli", f"split_{lbl}", f"mod_{lbl}::case_{i}", False)
+            for lbl in ("a", "b", "c")
+            for i in range(16)
+        ] + [
+            mws.ListedTest("pqvcs-atom", f"atom_{i:02d}", "unit::case_0", False)
+            for i in range(14)
+        ]
+        weights = mws.ShardWeights(
+            default_weight_ms=250,
+            test_weights_ms={},
+            module_weights_ms={
+                "pqvcs-cli::mod_a": 5_000,
+                "pqvcs-cli::mod_b": 5_000,
+                "pqvcs-cli::mod_c": 5_000,
+                "pqvcs-atom::unit": 40_000,
+            },
+            binary_weights_ms={},
+            shard_overhead_ms={},
+        )
+        plan = mws.partition_tests_lpt(tests, 4, weights, runner_concurrency=1)
+        self.assertEqual(plan.shard_loads_ms, (200_000, 200_000, 200_000, 200_000))
+        self.assertEqual(plan.estimated_spread_ms, 0)
+        self.assertEqual(plan, mws.partition_tests_lpt(list(reversed(tests)), 4, weights, runner_concurrency=1))
+
+        # Edge cases: shard_count=1 and single-binary suites share identical affinity width and fall back to weight.
+        plan_single_shard = mws.partition_tests_lpt(tests, 1, weights, runner_concurrency=1)
+        self.assertEqual(plan_single_shard.shard_loads_ms, (800_000,))
+        single_bin_tests = [mws.ListedTest("pqvcs-cli", "only_bin", f"mod_a::t_{i}", False) for i in range(8)]
+        plan_single_bin = mws.partition_tests_lpt(single_bin_tests, 4, weights, runner_concurrency=1)
+        self.assertEqual(plan_single_bin.shard_loads_ms, (10_000, 10_000, 10_000, 10_000))
 
 
 if __name__ == "__main__":
