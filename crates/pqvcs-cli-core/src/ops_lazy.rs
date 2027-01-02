@@ -115,7 +115,7 @@ pub(crate) struct LazyReadOnlyIndex {
     pub(crate) last_git_sync: Option<ObjectId>,
     pub(crate) git_sync_count: usize,
     pub(crate) total_op_count: usize,
-    pub(crate) last_op: OnceLock<Option<IndexedOp>>,
+    pub(crate) recent_window: OnceLock<Option<Vec<IndexedOp>>>,
     pub(crate) full: OnceLock<Result<FullIndex, LazyLoadError>>,
 }
 
@@ -182,12 +182,12 @@ pub(crate) fn build_streamed_tail_op(
     })
 }
 
-/// O(1) summary fields stored in the v6 checkpoint header.
+/// O(1) summary fields stored in the v7 checkpoint header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HeaderSummary {
     pub(crate) git_sync_count: u64,
     pub(crate) rescue_count: u64,
-    pub(crate) last_op_unique_creator: bool,
+    pub(crate) recent_window_unique_mask: u32,
     pub(crate) has_open_agent_run: bool,
 }
 
@@ -215,8 +215,8 @@ fn ops_have_open_agent_run(ops: &[IndexedOp]) -> bool {
     })
 }
 
-/// Computes `(git_sync_count, rescue_count, last_op_unique_creator, has_open_agent_run)`
-/// for the v6 checkpoint header so encoder and lazy reader share the exact same
+/// Computes `(git_sync_count, rescue_count, recent_window_unique_mask, has_open_agent_run)`
+/// for the v7 checkpoint header so encoder and lazy reader share the exact same
 /// summary rules.
 pub(crate) fn compute_header_summary(
     index: &IndexData,
@@ -231,21 +231,22 @@ pub(crate) fn compute_header_summary(
             .count(),
     )
     .ok()?;
-    let lookback = recent_window_count.min(4);
-    let candidate = index
-        .ops
-        .iter()
-        .rev()
-        .take(lookback)
-        .find(|op| op.op_type != op_type::GIT_EXPORT);
-    let last_op_unique_creator = candidate.is_some_and(|op| {
-        !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT)
+    let window_start = index.ops.len().checked_sub(recent_window_count)?;
+    let window = index.ops.get(window_start..)?;
+    let mut recent_window_unique_mask = 0u32;
+    for (i, op) in window.iter().enumerate() {
+        if !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT)
             && !op.created.is_empty()
             && op
                 .created
                 .iter()
                 .all(|rev| index.revision_creator.get(rev) == Some(&op.position))
-    });
+            && let Ok(bit) = u32::try_from(i)
+            && let Some(flag) = 1u32.checked_shl(bit)
+        {
+            recent_window_unique_mask |= flag;
+        }
+    }
     // Compacted logs starting with `op_type::CHECKPOINT` may carry open agent
     // runs in the checkpoint blob, so mark `has_open_agent_run = true` to force
     // exact verification rather than ever returning a false negative.
@@ -257,7 +258,7 @@ pub(crate) fn compute_header_summary(
     Some(HeaderSummary {
         git_sync_count,
         rescue_count,
-        last_op_unique_creator,
+        recent_window_unique_mask,
         has_open_agent_run,
     })
 }
@@ -322,35 +323,36 @@ impl LazyReadOnlyIndex {
         Ok(FullIndex { log, index })
     }
 
-    /// Checks whether `revision` was uniquely created by the last checkpointed
-    /// operation without hydrating the full checkpoint body.
+    /// Checks whether `revision` was uniquely created by an operation in the
+    /// checkpoint's recent-ops tail window without hydrating the full body.
     pub(crate) fn fast_last_op_creator(&self, revision: &ObjectId) -> Option<&IndexedOp> {
         if self.full.get().is_some()
-            || !self.tail_ops.is_empty()
-            || !self.header.last_op_unique_creator
+            || self.has_tail_undo
+            || self.header.recent_window_unique_mask == 0
         {
             return None;
         }
-        let last = self
-            .last_op
+        let window = self
+            .recent_window
             .get_or_init(|| {
-                let lookback = self.header.recent_window_count.min(4);
-                decode_checkpoint_tail_ops(&self.header, &self.ckpt_file, lookback).and_then(
-                    |ops| {
-                        ops.into_iter()
-                            .rev()
-                            .find(|op| op.op_type != op_type::GIT_EXPORT)
-                    },
+                decode_checkpoint_tail_ops(
+                    &self.header,
+                    &self.ckpt_file,
+                    self.header.recent_window_count,
                 )
             })
             .as_ref()?;
-        if !matches!(last.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT)
-            && last.created.contains(revision)
-        {
-            Some(last)
-        } else {
-            None
+        for (i, op) in window.iter().enumerate().rev() {
+            if let Ok(bit) = u32::try_from(i)
+                && let Some(flag) = 1u32.checked_shl(bit)
+                && (self.header.recent_window_unique_mask & flag) != 0
+                && !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT)
+                && op.created.contains(revision)
+            {
+                return Some(op);
+            }
         }
+        None
     }
 
     fn recent_ops(&self, limit: usize) -> Vec<IndexedOp> {
@@ -452,24 +454,20 @@ impl OpIndex {
         {
             return Some(op);
         }
-        let index = self.index_data();
-        match index.unhydrated_git_syncs.first() {
-            None => index
+        if let Some(hydrated) = self.hydrated.get() {
+            return hydrated
                 .revision_creator
                 .get(revision)
-                .and_then(|&p| index.ops.get(p)),
-            Some(&(earliest_unhydrated, _)) => {
-                if let Some(&pos) = index.revision_creator.get(revision)
-                    && pos < earliest_unhydrated
-                {
-                    return index.ops.get(pos);
-                }
-                let hydrated = self.get_or_hydrate();
-                hydrated
-                    .revision_creator
-                    .get(revision)
-                    .and_then(|&p| hydrated.ops.get(p))
-            }
+                .and_then(|&p| hydrated.ops.get(p));
+        }
+        let index = self.index_data();
+        if index.unhydrated_git_syncs.is_empty() {
+            index
+                .revision_creator
+                .get(revision)
+                .and_then(|&p| index.ops.get(p))
+        } else {
+            self.selective_git_sync_creator(index, revision)
         }
     }
 
@@ -789,6 +787,7 @@ impl OpIndex {
                 state: OpIndexState::Eager(Box::new(FullIndex { log, index })),
                 store: self.store,
                 hydrated: OnceLock::new(),
+                partial_git_syncs: std::sync::Mutex::new(Default::default()),
                 log_file_len: header.oplog_offset,
                 chain_state,
                 git_recovery_interference: self.git_recovery_interference,
