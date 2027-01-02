@@ -1,6 +1,7 @@
 //! Integration tests verifying `--help` / `-h` handling and flag parity for
 //! every `pqvcs-appliance` subcommand.
 
+use std::path::PathBuf;
 use std::process::Command;
 
 const REMOTE_FLAGS: &[&str] = &[
@@ -178,8 +179,15 @@ const SUBCOMMANDS: &[(&str, &[&str], bool)] = &[
     ),
 ];
 
+fn appliance_binary() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_pqvcs-appliance")
+        .or_else(|| std::env::var_os("CARGO_BIN_EXE_pqvcs-appliance"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-appliance")))
+}
+
 fn run_appliance(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_pqvcs-appliance"))
+    Command::new(appliance_binary())
         .args(args)
         .output()
         .expect("spawn pqvcs-appliance binary")
