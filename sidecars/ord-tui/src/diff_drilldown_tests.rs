@@ -6,19 +6,22 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 
-use crate::app::{App, Tab};
+use crate::app::{App, PaneFocus, Tab};
 use crate::client::{parse_envelope, OrdClient};
 use crate::client_args::{
     build_diff_args, build_diff_range_args, build_op_diff_patch_args, build_op_show_patch_args,
 };
 use crate::client_lifecycle::build_agent_diff_args;
+use crate::config::DiffLayout;
 use crate::keymap::{Action, Keymap};
 use crate::model::{
     AgentListData, AgentRunSummary, DiffData, DiffFile, DiffSummary, EvologData, EvologEntry,
     OpEntry, OpLogData,
 };
 use crate::model_diff::{AgentDiffData, DiffTarget, OpDiffData, OpShowPatchData};
+use crate::theme::Theme;
 use crate::ui::draw;
+use crate::ui_diff_split::{project_patch_lines_call_count, reset_project_patch_lines_call_count};
 
 fn offline_app() -> App {
     let client = OrdClient::new(PathBuf::from("ord"), PathBuf::from("."), "5s".to_owned());
@@ -547,4 +550,220 @@ fn open_diff_action_is_remappable_and_scoped() {
         km.resolve(key(KeyCode::Char('v')), Tab::Status),
         Some(Action::OpenDiff)
     );
+}
+
+fn synthetic_rust_patch(total_body_lines: usize) -> String {
+    let mut patch = String::from(
+        "diff --ord a/src/large_module.rs b/src/large_module.rs\n--- a/src/large_module.rs\n+++ b/src/large_module.rs\n",
+    );
+    let (mut old_ln, mut new_ln, mut emitted) = (1usize, 1usize, 0usize);
+    while emitted < total_body_lines {
+        let count = (total_body_lines - emitted).min(500);
+        patch.push_str(&format!(
+            "@@ -{old_ln},{count} +{new_ln},{count} @@ fn process_chunk_{emitted}()\n"
+        ));
+        for i in 0..count {
+            let idx = emitted + i;
+            match idx % 6 {
+                0 => {
+                    patch.push_str(&format!(
+                        "-    let prev_value_{idx}: usize = compute_metric(alpha_{idx}, beta_{idx});\n"
+                    ));
+                    old_ln += 1;
+                }
+                1 => {
+                    patch.push_str(&format!(
+                        "+    let next_value_{idx}: usize = compute_metric(alpha_{idx}, gamma_{idx});\n"
+                    ));
+                    new_ln += 1;
+                }
+                _ => {
+                    patch.push_str(&format!(
+                        "     // context line {idx}: verify state transition for item_{idx}\n"
+                    ));
+                    old_ln += 1;
+                    new_ln += 1;
+                }
+            }
+        }
+        emitted += count;
+    }
+    patch
+}
+
+#[test]
+fn bench_diff_scroll_and_render_200_cycles() {
+    let patch = synthetic_rust_patch(3_000);
+    for layout in [DiffLayout::Unified, DiffLayout::SideBySide] {
+        let mut app = offline_app();
+        app.active_tab = Tab::Diff;
+        app.focused_pane = PaneFocus::Right;
+        app.diff_layout = layout;
+        app.diff.files = vec![make_diff_file("src/large_module.rs", false, Some(&patch))];
+        let mut terminal = Terminal::new(TestBackend::new(140, 36)).expect("test terminal");
+        terminal.draw(|frame| draw(frame, &app)).expect("init draw");
+
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            app.handle_key(key(KeyCode::Char('j')));
+            terminal.draw(|frame| draw(frame, &app)).expect("draw");
+        }
+        let elapsed = start.elapsed();
+        eprintln!(
+            "[bench] layout={layout:?} steps=200 total={:.2}ms per_step={:.1}us",
+            elapsed.as_secs_f64() * 1_000.0,
+            elapsed.as_secs_f64() * 1_000_000.0 / 200.0
+        );
+        assert!(app.diff_scroll > 0);
+    }
+}
+
+fn make_diff_file(path: &str, binary: bool, patch: Option<&str>) -> DiffFile {
+    DiffFile {
+        path: path.to_owned(),
+        change: "modified".to_owned(),
+        binary,
+        insertions: patch.map(|_| 2),
+        deletions: patch.map(|_| 2),
+        old_path: None,
+        patch: patch.map(str::to_owned),
+    }
+}
+
+fn assert_cached_matches_uncached(app: &App, width: u16, height: u16) {
+    let warm_screen = render_text(app, width, height);
+    let inner_width = app.diff_right_pane_inner_width();
+    let warm_proj = crate::ui_diff::project_selected_diff_patch(app, &app.theme, inner_width);
+    let warm_offsets = app.diff_hunk_row_offsets();
+
+    *app.diff_projection_cache.borrow_mut() = None;
+    let cold_screen = render_text(app, width, height);
+    let cold_proj = crate::ui_diff::project_selected_diff_patch(app, &app.theme, inner_width);
+
+    assert_eq!(warm_screen, cold_screen);
+    assert_eq!(warm_proj.lines, cold_proj.lines);
+    assert_eq!(warm_offsets, cold_proj.hunk_row_offsets);
+}
+
+#[test]
+fn diff_projection_cache_invalidates_across_all_state_transitions() {
+    let patch_a = concat!(
+        "diff --ord a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n",
+        "@@ -1,3 +1,3 @@\n-let alpha_long_identifier_name = 1;\n+let alpha_long_identifier_name = 2;\n ctx_a\n",
+        "@@ -20,3 +20,3 @@\n-let beta_old = 10;\n+let beta_new = 20;\n ctx_b\n"
+    );
+    let patch_b = concat!(
+        "diff --ord a/src/b.rs b/src/b.rs\n--- a/src/b.rs\n+++ b/src/b.rs\n",
+        "@@ -1,2 +1,2 @@\n-fn old_b() {}\n+fn new_b() {}\n"
+    );
+
+    let mut app = offline_app();
+    app.active_tab = Tab::Diff;
+    app.focused_pane = PaneFocus::Right;
+
+    // Placeholder states: None -> binary -> no textual patch -> real patch.
+    assert!(render_text(&app, 120, 24).contains("No diff selected."));
+    assert_cached_matches_uncached(&app, 120, 24);
+
+    app.diff.files = vec![
+        make_diff_file("assets/logo.png", true, None),
+        make_diff_file("empty.txt", false, None),
+        make_diff_file("src/a.rs", false, Some(patch_a)),
+        make_diff_file("src/b.rs", false, Some(patch_b)),
+    ];
+    assert!(render_text(&app, 120, 24).contains("Binary file changed"));
+    assert_cached_matches_uncached(&app, 120, 24);
+    app.diff_selected = 1;
+    assert!(render_text(&app, 120, 24).contains("(no textual patch)"));
+    assert_cached_matches_uncached(&app, 120, 24);
+
+    // File switches, layout toggles, terminal resizes (including narrow fallback).
+    for sel in [2, 3, 2] {
+        app.diff_selected = sel;
+        assert_cached_matches_uncached(&app, 120, 24);
+    }
+    app.diff_layout = DiffLayout::SideBySide;
+    for width in [140, 50, 120] {
+        assert_cached_matches_uncached(&app, width, 24);
+    }
+
+    // Wrap toggles and horizontal scroll (SideBySide slicing + Unified).
+    app.wrap_code = true;
+    assert_cached_matches_uncached(&app, 120, 24);
+    app.wrap_code = false;
+    app.diff_hscroll = 12;
+    assert_cached_matches_uncached(&app, 140, 24);
+    app.diff_layout = DiffLayout::Unified;
+    assert_cached_matches_uncached(&app, 120, 24);
+    app.diff_hscroll = 0;
+
+    // Theme changes must invalidate styled output.
+    let dark_lines = crate::ui_diff::project_selected_diff_patch(&app, &app.theme, 80)
+        .lines
+        .clone();
+    app.theme = Theme::light();
+    let light_lines = crate::ui_diff::project_selected_diff_patch(&app, &app.theme, 80)
+        .lines
+        .clone();
+    assert_ne!(dark_lines, light_lines);
+    assert_cached_matches_uncached(&app, 120, 24);
+    app.theme = Theme::high_contrast();
+    assert_cached_matches_uncached(&app, 120, 24);
+
+    // Hunk focus & selection changes: geometry helpers reuse cache, render updates markers.
+    let _ = render_text(&app, 120, 24);
+    reset_project_patch_lines_call_count();
+    app.diff_focused_hunk = 1;
+    app.diff_selected_hunks
+        .entry("src/a.rs".to_owned())
+        .or_default()
+        .insert(2);
+    let _ = app.diff_hunk_row_offsets();
+    let _ = app.diff_rendered_line_count();
+    assert_eq!(project_patch_lines_call_count(), 0);
+    let rendered = render_text(&app, 120, 24);
+    assert_eq!(project_patch_lines_call_count(), 1);
+    assert!(rendered.contains(">[x] #2"));
+    assert_cached_matches_uncached(&app, 120, 24);
+
+    // Direct app.diff replacement with the same file path invalidates via content fingerprint.
+    let updated_patch =
+        "diff --ord a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-x\n+brand_new_token\n";
+    app.diff = DiffData {
+        from: Some("rev1".to_owned()),
+        to: "rev2".to_owned(),
+        to_tree: None,
+        files: vec![make_diff_file("src/a.rs", false, Some(updated_patch))],
+        summary: DiffSummary {
+            files: 1,
+            insertions: 1,
+            deletions: 1,
+        },
+    };
+    app.diff_selected = 0;
+    assert!(render_text(&app, 120, 24).contains("brand_new_token"));
+    assert_cached_matches_uncached(&app, 120, 24);
+}
+
+#[test]
+fn diff_projection_cache_runs_once_across_100_in_hunk_scroll_and_render_steps() {
+    let patch = synthetic_rust_patch(3_000);
+    for layout in [DiffLayout::Unified, DiffLayout::SideBySide] {
+        let mut app = offline_app();
+        app.active_tab = Tab::Diff;
+        app.focused_pane = PaneFocus::Right;
+        app.diff_layout = layout;
+        app.diff.files = vec![make_diff_file("src/large_module.rs", false, Some(&patch))];
+        let mut terminal = Terminal::new(TestBackend::new(140, 36)).expect("test terminal");
+        terminal.draw(|frame| draw(frame, &app)).expect("init draw");
+
+        *app.diff_projection_cache.borrow_mut() = None;
+        reset_project_patch_lines_call_count();
+        for _ in 0..100 {
+            app.handle_key(key(KeyCode::Char('j')));
+            terminal.draw(|frame| draw(frame, &app)).expect("draw");
+        }
+        assert_eq!(app.diff_focused_hunk, 0);
+        assert_eq!(project_patch_lines_call_count(), 1);
+    }
 }
