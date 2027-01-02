@@ -267,7 +267,7 @@ impl App {
         self.mouse.list_scroll_offsets[tab.index()].set(0);
         match tab {
             Tab::Status => self.sync_status_preview_after_filter(),
-            Tab::Log => self.log_scroll = 0,
+            Tab::Log => self.sync_log_stat_preview_after_filter(),
             Tab::Diff => {
                 self.diff_scroll = 0;
                 self.diff_hscroll = 0;
@@ -372,18 +372,9 @@ impl App {
                     count
                 }
             }
-            (Tab::Log, _) => match self.selected_log_revision() {
-                Some(rev) => {
-                    let header = 5 + usize::from(rev.agent_run.is_some());
-                    let desc = if rev.description.is_empty() {
-                        1
-                    } else {
-                        rev.description.lines().count()
-                    };
-                    header + desc
-                }
-                None => 1,
-            },
+            (Tab::Log, _) => crate::ui_detail_lines::build_log_detail_lines(self, &self.theme)
+                .len()
+                .max(1),
             (Tab::Diff, _) => self.diff_rendered_line_count(),
             (Tab::Blame, _) => self.blame.lines.len().max(1),
             (Tab::Conflicts, _) => self.conflict_rendered_line_count(),
@@ -551,6 +542,7 @@ impl App {
                     self.log_selected = next;
                     self.log_scroll = 0;
                     self.clear_cached_pane_scroll_bounds();
+                    self.schedule_log_stat_preview_debounce();
                 }
             }
             Tab::Diff => {

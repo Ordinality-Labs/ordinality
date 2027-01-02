@@ -4,6 +4,8 @@
 use std::sync::Arc;
 
 use crate::client::{ClientError, OrdClient, ProcessHandle};
+use crate::client_args::build_op_restore_args;
+use crate::model::OpRestoreData;
 use crate::model_ext::{
     CleanData, GitColocateData, MergeData, RevertData, SplitData, StashApplyData, StashDropData,
     StashListData, StashPushData,
@@ -130,6 +132,17 @@ impl OrdClient {
         let args = build_stash_target_args("drop", target, dry_run);
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         self.call_json_cancellable(&refs, handle)
+    }
+
+    /// Runs `ord op restore [--dry-run | --yes] -- <op> --json` with cancellation support.
+    pub(crate) fn op_restore_cancellable(
+        &self,
+        op: &str,
+        dry_run: bool,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<OpRestoreData, ClientError> {
+        let args = build_op_restore_args(op, dry_run);
+        self.call_json_owned_cancellable(&args, handle)
     }
 }
 
