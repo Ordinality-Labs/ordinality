@@ -16,7 +16,7 @@
 //! signature bytes (Requirement 5.7; E1).
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyId;
@@ -37,6 +37,8 @@ use crate::wc::tree::TreeCache;
 
 mod boundary;
 use boundary::is_undoable_op;
+pub(crate) mod git_sync_cache;
+use git_sync_cache::PartialGitSyncCache;
 mod scope;
 pub use scope::{
     collect_operation_changed_paths, delegation_scope_patterns, enforce_agent_scope,
@@ -113,18 +115,11 @@ use crate::ops_lazy::OpIndexState;
 #[derive(Debug)]
 pub struct OpIndex {
     pub(crate) state: OpIndexState,
-    /// Object store handle used for on-demand `GitSyncRecord` hydration.
     pub(crate) store: FsStore,
-    /// Cached hydrated view populated at most once when `index.unhydrated_git_syncs`
-    /// is non-empty and a caller queries `revisions()`, `creator()`, or
-    /// `created_revisions()` for a Git sync operation.
     pub(crate) hydrated: OnceLock<HydratedGitSyncs>,
-    /// Byte length of `.ord/oplog` when this index was last synced.
+    pub(crate) partial_git_syncs: Mutex<PartialGitSyncCache>,
     pub(crate) log_file_len: u64,
-    /// Verified chained per-frame digest covering `0..oplog_offset`.
     pub(crate) chain_state: Option<ChainDigestState>,
-    /// Process-local notice that export recovery just preserved Git-side
-    /// interference. Never persisted; a crash or a new command clears it.
     pub(crate) git_recovery_interference: bool,
 }
 
@@ -262,6 +257,9 @@ impl OpIndex {
         git_sync: Option<(ObjectId, GitSyncRecord)>,
     ) {
         self.hydrated.take();
+        if let Ok(mut partial) = self.partial_git_syncs.lock() {
+            partial.clear();
+        }
         let sync_apply = match git_sync {
             Some((sync_id, sync)) => GitSyncApply::Hydrated(sync_id, sync),
             None => GitSyncApply::None,
