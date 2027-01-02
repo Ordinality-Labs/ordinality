@@ -21,7 +21,7 @@
 //! without returning an error.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::atomic_rename::rename_with_retry;
@@ -32,8 +32,9 @@ use crate::temp_name::{create_prefixed_temp_file, TREE_STATS_CACHE_JOURNAL_TEMP_
 
 use super::stats_index::{
     ConflictState, TreeStatsRecord, MAX_PERSISTED_TREE_STATS_ENTRIES, MAX_STATS_INDEX_BYTES,
-    STATS_INDEX_MAGIC, TREE_STATS_CACHE_FILE,
+    TREE_STATS_CACHE_FILE,
 };
+use super::stats_v4::{parse_v4_header, STATS_INDEX_MAGIC_V3, V4_HEADER_LEN};
 use super::TreeStats;
 
 /// File name of the delta journal inside `.ord/`.
@@ -83,8 +84,10 @@ pub(crate) fn journal_path_for(base_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Probes `.ord/tree-stats.cache` in O(1) I/O (16 bytes read) to extract its
-/// generation metadata `(base_len, base_crc32c)` without reading the full file.
+/// Probes a v4 `.ord/tree-stats.cache` in O(1) I/O (48-byte header read) to
+/// extract its generation metadata `(base_len, generation_crc32c)` without
+/// reading the full file. Legacy v3 files return `None` so the next write
+/// compacts and upgrades them to v4.
 pub(super) fn probe_base_snapshot(base_path: &Path) -> Option<BaseSnapshotMeta> {
     let mut file = File::open(base_path).ok()?;
     let meta = file.metadata().ok()?;
@@ -92,23 +95,14 @@ pub(super) fn probe_base_snapshot(base_path: &Path) -> Option<BaseSnapshotMeta> 
         return None;
     }
     let len = meta.len();
-    if !(BASE_SNAPSHOT_MIN_LEN..=MAX_STATS_INDEX_BYTES).contains(&len) {
+    let min_len = u64::try_from(V4_HEADER_LEN).ok()?;
+    if !(min_len..=MAX_STATS_INDEX_BYTES).contains(&len) {
         return None;
     }
-    let mut head = [0u8; 12];
-    file.read_exact(&mut head).ok()?;
-    if head.get(..8)? != STATS_INDEX_MAGIC {
-        return None;
-    }
-    let count = usize::try_from(u32::from_le_bytes(head.get(8..12)?.try_into().ok()?)).ok()?;
-    if count > MAX_PERSISTED_TREE_STATS_ENTRIES {
-        return None;
-    }
-    file.seek(SeekFrom::Start(len.checked_sub(4)?)).ok()?;
-    let mut crc_bytes = [0u8; 4];
-    file.read_exact(&mut crc_bytes).ok()?;
-    let crc32c = u32::from_le_bytes(crc_bytes);
-    Some(BaseSnapshotMeta { len, crc32c })
+    let mut hdr = [0u8; V4_HEADER_LEN];
+    file.read_exact(&mut hdr).ok()?;
+    let header = parse_v4_header(&hdr, len)?;
+    Some(header.base_meta())
 }
 
 /// Encodes the 24-byte journal header bound to `base`.
@@ -391,17 +385,20 @@ pub(super) fn decode_records_payload(
     rest.is_empty().then_some(())
 }
 
-/// Validates a full `.ord/tree-stats.cache` buffer (CRC32C, magic, and every
-/// record) without allocating, returning `(base_meta, entry_count, payload)`.
-pub(super) fn parse_base_bytes(bytes: &[u8]) -> Option<(BaseSnapshotMeta, usize, &[u8])> {
+/// Validates a full legacy v3 `.ord/tree-stats.cache` buffer (CRC32C, magic,
+/// and every record) without allocating, returning `(base_meta, entry_count, payload)`.
+pub(super) fn parse_v3_base_bytes(bytes: &[u8]) -> Option<(BaseSnapshotMeta, usize, &[u8])> {
+    if u64::try_from(bytes.len()).ok()? < BASE_SNAPSHOT_MIN_LEN {
+        return None;
+    }
     let body_len = bytes.len().checked_sub(4)?;
     let (body, crc_bytes) = bytes.split_at_checked(body_len)?;
     let expected_crc = u32::from_le_bytes(crc_bytes.try_into().ok()?);
     if pqvcs_kernel::crc32c(body) != expected_crc {
         return None;
     }
-    let (magic, payload) = body.split_at_checked(STATS_INDEX_MAGIC.len())?;
-    if magic != STATS_INDEX_MAGIC {
+    let (magic, payload) = body.split_at_checked(STATS_INDEX_MAGIC_V3.len())?;
+    if magic != STATS_INDEX_MAGIC_V3 {
         return None;
     }
     let count = validate_records_payload(payload)?;
@@ -416,6 +413,29 @@ pub(super) fn parse_base_bytes(bytes: &[u8]) -> Option<(BaseSnapshotMeta, usize,
     ))
 }
 
+/// Merges two [`TreeStatsRecord`] values for the same `ObjectId`, preserving
+/// exact `max_depth` and known conflict states when `(entries, path_bytes)` match.
+pub(super) fn merge_stats_records(
+    existing: TreeStatsRecord,
+    incoming: TreeStatsRecord,
+) -> TreeStatsRecord {
+    if existing.stats.entries == incoming.stats.entries
+        && existing.stats.path_bytes == incoming.stats.path_bytes
+    {
+        let merged_stats = existing.stats.merge_same_tree(incoming.stats);
+        let merged_conflict = match incoming.conflict {
+            ConflictState::Unknown => existing.conflict,
+            other => other,
+        };
+        TreeStatsRecord {
+            stats: merged_stats,
+            conflict: merged_conflict,
+        }
+    } else {
+        incoming
+    }
+}
+
 fn conflict_state_to_tag(state: ConflictState) -> u8 {
     match state {
         ConflictState::Unknown => 0,
@@ -424,7 +444,7 @@ fn conflict_state_to_tag(state: ConflictState) -> u8 {
     }
 }
 
-fn tag_to_conflict_state(tag: u8) -> Option<ConflictState> {
+pub(super) fn tag_to_conflict_state(tag: u8) -> Option<ConflictState> {
     match tag {
         0 => Some(ConflictState::Unknown),
         1 => Some(ConflictState::Clean),

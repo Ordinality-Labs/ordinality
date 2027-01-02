@@ -21,9 +21,10 @@ use crate::temp_name::{create_prefixed_temp_file, TREE_STATS_CACHE_TEMP_PREFIX};
 use crate::wc::tree_snapshot::BoundedLruMap;
 
 use super::stats_journal::{
-    decode_records_payload, encode_record, journal_path_for, parse_base_bytes, replay_journal_into,
+    decode_records_payload, journal_path_for, parse_v3_base_bytes, replay_journal_into,
     try_append_journal, STATS_JOURNAL_HEADER_LEN, TREE_STATS_CACHE_JOURNAL_FILE,
 };
+use super::stats_v4::{encode_v4, parse_v4_bytes, LocalStatsStore};
 use super::{SubtreeConflictSummary, TreeCache, TreeStats, MAX_DEPTH, MAX_ENTRIES, MAX_PATH_BYTES};
 
 /// File name of the local `TreeStats` index inside `.ord/`.
@@ -31,9 +32,6 @@ pub(crate) const TREE_STATS_CACHE_FILE: &str = "tree-stats.cache";
 
 /// Maximum number of `(ObjectId, TreeStats)` entries persisted on disk.
 pub(crate) const MAX_PERSISTED_TREE_STATS_ENTRIES: usize = 65_536;
-
-/// Magic header and schema version for `.ord/tree-stats.cache`.
-pub(super) const STATS_INDEX_MAGIC: &[u8; 8] = b"ORDTST\x00\x03";
 
 /// Persisted subtree conflict state stored alongside [`TreeStats`] in
 /// `.ord/tree-stats.cache`.
@@ -289,24 +287,34 @@ impl TreeStatsIndex {
     }
 
     /// Loads an index from an explicit `path` (replaying any matching sibling
-    /// `.journal` file), bounded to `max_entries`. Any I/O, checksum, or
-    /// structural failure on the base file returns an empty index; invalid
-    /// journal tails stop replay cleanly while keeping all prior valid entries.
+    /// `.journal` file), bounded to `max_entries`. Supports both v4
+    /// (`ORDTST\x00\x04`) and legacy v3 (`ORDTST\x00\x03`) base snapshots. Any
+    /// I/O, checksum, or structural failure on the base file returns an empty
+    /// index; invalid journal tails stop replay cleanly while keeping all prior
+    /// valid entries.
     pub fn load_from(path: &Path, max_entries: usize) -> Self {
         let Ok(BoundedFile::Bytes(bytes)) = read_bounded(path, MAX_STATS_INDEX_BYTES) else {
             return Self::new(max_entries);
         };
-        let Some((base_meta, count, payload)) = parse_base_bytes(&bytes) else {
+        let (base_meta, mut index) = if let Some(decoded) = parse_v4_bytes(&bytes) {
+            let mut idx = Self::with_capacity(max_entries, decoded.entries.len());
+            for (id, record) in decoded.entries {
+                idx.insert_record(id, record.stats, record.conflict);
+            }
+            (decoded.base_meta, idx)
+        } else if let Some((base_meta, count, payload)) = parse_v3_base_bytes(&bytes) {
+            let mut idx = Self::with_capacity(max_entries, count);
+            if decode_records_payload(payload, |id, stats, conflict| {
+                idx.insert_record(id, stats, conflict);
+            })
+            .is_none()
+            {
+                return Self::new(max_entries);
+            }
+            (base_meta, idx)
+        } else {
             return Self::new(max_entries);
         };
-        let mut index = Self::with_capacity(max_entries, count);
-        if decode_records_payload(payload, |id, stats, conflict| {
-            index.insert_record(id, stats, conflict);
-        })
-        .is_none()
-        {
-            return Self::new(max_entries);
-        }
         let remaining_budget = MAX_STATS_INDEX_BYTES.saturating_sub(base_meta.len);
         if remaining_budget >= STATS_JOURNAL_HEADER_LEN as u64
             && let Ok(BoundedFile::Bytes(jbytes)) =
@@ -413,17 +421,12 @@ impl TreeStatsIndex {
             .max_entries
             .min(MAX_PERSISTED_TREE_STATS_ENTRIES);
         let skip = ordered.len().saturating_sub(cap);
-        let kept = ordered.get(skip..)?;
-        let count = u32::try_from(kept.len()).ok()?;
-        let mut out = Vec::with_capacity(kept.len().saturating_mul(87).saturating_add(16));
-        out.extend_from_slice(STATS_INDEX_MAGIC);
-        out.extend_from_slice(&count.to_le_bytes());
-        for &(_, id, record) in kept {
-            encode_record(&mut out, id, record)?;
-        }
-        let crc = pqvcs_kernel::crc32c(&out);
-        out.extend_from_slice(&crc.to_le_bytes());
-        Some(out)
+        let kept: Vec<(&ObjectId, TreeStatsRecord)> = ordered
+            .get(skip..)?
+            .iter()
+            .map(|&(_, id, record)| (id, record))
+            .collect();
+        encode_v4(&kept)
     }
 }
 
@@ -551,9 +554,21 @@ impl<'a> TreeCache<'a> {
         )
     }
 
-    /// Returns cached verified [`TreeStats`] for `id`, if present.
+    /// Returns cached verified [`TreeStats`] for `id`, probing the lazily
+    /// attached `.ord/tree-stats.cache` on an in-memory miss.
     pub fn cached_root_stats(&mut self, id: &ObjectId) -> Option<TreeStats> {
-        self.stats.get(id).copied().flatten()
+        self.lookup_stats(id).flatten()
+    }
+
+    /// Looks up cached [`Option<TreeStats>`] for `id` (`Some(None)` denotes a
+    /// known opaque non-tree target), probing the lazily attached local stats
+    /// index on an in-memory miss.
+    pub(super) fn lookup_stats(&mut self, id: &ObjectId) -> Option<Option<TreeStats>> {
+        if let Some(&cached) = self.stats.get(id) {
+            return Some(cached);
+        }
+        self.probe_local_stats(id);
+        self.stats.get(id).copied()
     }
 
     /// Records newly computed [`TreeStats`] in memory and marks the key
@@ -579,6 +594,10 @@ impl<'a> TreeCache<'a> {
         &mut self,
         id: &ObjectId,
     ) -> Option<SubtreeConflictSummary> {
+        if let Some(&summary) = self.conflict_summaries.get(id) {
+            return Some(summary);
+        }
+        self.probe_local_stats(id);
         self.conflict_summaries.get(id).copied()
     }
 
@@ -590,51 +609,31 @@ impl<'a> TreeCache<'a> {
         self.record_conflict_summary(id, summary);
     }
 
-    /// Creates a [`TreeCache`] backed by `store` and pre-seeded from
-    /// `.ord/tree-stats.cache` for `repo`.
+    /// Creates a [`TreeCache`] backed by `store` with `.ord/tree-stats.cache`
+    /// lazily attached for `repo` (no files are opened until a cache miss).
     pub fn with_local_stats(store: &'a dyn pqvcs_kernel::store::ObjectStore, repo: &Repo) -> Self {
         let mut cache = Self::new(store);
         cache.load_local_stats(repo);
         cache
     }
 
-    /// Seeds this cache from `.ord/tree-stats.cache` (and any matching
-    /// `.ord/tree-stats.cache.journal`) for `repo`, streaming entries directly
-    /// in disk order into pre-sized maps without intermediate sorting.
+    /// Lazily attaches `.ord/tree-stats.cache` (and any matching
+    /// `.ord/tree-stats.cache.journal`) for `repo`. No files are opened until
+    /// a stats or conflict lookup misses in-memory entries.
     pub fn load_local_stats(&mut self, repo: &Repo) {
         self.load_local_stats_from(&TreeStatsIndex::path(repo));
     }
 
     pub(crate) fn load_local_stats_from(&mut self, path: &Path) {
-        let Ok(BoundedFile::Bytes(bytes)) = read_bounded(path, MAX_STATS_INDEX_BYTES) else {
-            return;
-        };
-        let Some((base_meta, count, payload)) = parse_base_bytes(&bytes) else {
-            return;
-        };
-        self.stats.reserve(count);
-        let mut reserved_conflicts = false;
-        let mut seen = 0usize;
-        let _ = decode_records_payload(payload, |id, stats, conflict| {
-            if !matches!(conflict, ConflictState::Unknown) && !reserved_conflicts {
-                self.conflict_summaries.reserve(count.saturating_sub(seen));
-                reserved_conflicts = true;
-            }
-            seen = seen.saturating_add(1);
-            self.seed_streamed_record(id, stats, conflict);
-        });
-        let remaining_budget = MAX_STATS_INDEX_BYTES.saturating_sub(base_meta.len);
-        if remaining_budget >= STATS_JOURNAL_HEADER_LEN as u64
-            && let Ok(BoundedFile::Bytes(jbytes)) =
-                read_bounded(&journal_path_for(path), remaining_budget)
-        {
-            replay_journal_into(&jbytes, base_meta, |id, stats, conflict| {
-                self.seed_streamed_record(id, stats, conflict);
-            });
-        }
+        self.local_stats = Some(LocalStatsStore::new(path.to_path_buf()));
     }
 
-    fn seed_streamed_record(&mut self, id: ObjectId, stats: TreeStats, conflict: ConflictState) {
+    pub(super) fn seed_streamed_record(
+        &mut self,
+        id: ObjectId,
+        stats: TreeStats,
+        conflict: ConflictState,
+    ) {
         let existing_stats = self.stats.entries.get(&id).and_then(|&(v, _)| v);
         let (merged_stats, merged_conflict) = match existing_stats {
             Some(prev) if prev.entries == stats.entries && prev.path_bytes == stats.path_bytes => {
