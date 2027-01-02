@@ -654,6 +654,67 @@ def _verify_pr_workbench_direct_load_styles(
     assert not page_errors, f"[{label}] Unexpected page errors: {page_errors}"
 
 
+def _verify_cli_drawer_cold_focus_and_history(browser, base_url: str) -> None:
+    """Verify cold CLI drawer focus waits for lazy CSS and Back/Forward routes close the drawer cleanly."""
+    state_js = """() => {
+        const d = document.getElementById('cli-drawer'), t = document.getElementById('toggle-cli-btn');
+        return { open: Boolean(d?.classList.contains('is-open')), display: d ? getComputedStyle(d).display : '',
+            root: document.documentElement.classList.contains('cli-drawer-open'),
+            exp: t?.getAttribute('aria-expanded') ?? null, active: document.activeElement?.id || '', hash: location.hash };
+    }"""
+    ready_focus_js = "() => window.OrdWorkbenchLoader?.isStyleLoaded('cli-drawer') && document.activeElement?.id === 'close-cli-btn'"
+
+    @contextmanager
+    def _case():
+        ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+        page, errs = ctx.new_page(), []
+        _install_clipboard_mock(page)
+        page.on("console", lambda m: errs.append(f"console:{m.text}") if m.type == "error" else None)
+        page.on("pageerror", lambda e: errs.append(f"pageerror:{e}"))
+        try:
+            yield page
+            assert not errs and not page.evaluate("() => window.__ordUnhandledRejections || []"), errs
+        finally:
+            ctx.close()
+
+    with _case() as page:  # 1. Cold deep-link #working-copy?cli=1
+        page.goto(f"{base_url}/workbench/#working-copy?cli=1", wait_until="load")
+        page.wait_for_function(ready_focus_js)
+        st = page.evaluate(state_js)
+        assert st["open"] and st["display"] == "flex" and st["root"] and st["exp"] == "true" and st["active"] == "close-cli-btn", st
+    with _case() as page:  # 2. Cold #toggle-cli-btn click + warm reopen
+        page.goto(f"{base_url}/workbench/", wait_until="load")
+        assert page.evaluate("() => !window.OrdWorkbenchLoader.isStyleLoaded('cli-drawer')")
+        page.click("#toggle-cli-btn")
+        page.wait_for_function(ready_focus_js)
+        st = page.evaluate(state_js)
+        assert st["open"] and st["display"] == "flex" and st["exp"] == "true" and st["active"] == "close-cli-btn", st
+        page.click("#close-cli-btn")
+        assert not page.evaluate(state_js)["open"]
+        page.click("#toggle-cli-btn")
+        warm = page.evaluate(state_js)
+        assert warm["open"] and warm["display"] == "flex" and warm["active"] == "close-cli-btn", warm
+    with _case() as page:  # 3. Fast close during delayed lazy CSS fetch does not steal focus
+        delay = lambda r: (time.sleep(0.2), r.continue_())
+        page.route("**/workbench/chunks/cli-drawer*.css", delay)
+        page.goto(f"{base_url}/workbench/", wait_until="load")
+        page.click("#toggle-cli-btn"); page.click("#toggle-cli-btn")
+        page.wait_for_function("() => window.OrdWorkbenchLoader?.isStyleLoaded('cli-drawer')")
+        page.wait_for_timeout(50)
+        st = page.evaluate(state_js)
+        assert not st["open"] and not st["root"] and st["exp"] == "false" and st["active"] != "close-cli-btn", st
+        page.unroute("**/workbench/chunks/cli-drawer*.css", delay)
+    with _case() as page:  # 4. Back/Forward history transitions across ?cli=1 and non-CLI routes
+        page.goto(f"{base_url}/workbench/#working-copy", wait_until="load")
+        page.goto(f"{base_url}/workbench/#action-log?cli=1", wait_until="load")
+        page.wait_for_function("() => window.OrdWorkbenchLoader?.isStyleLoaded('cli-drawer') && document.getElementById('cli-drawer')?.classList.contains('is-open')")
+        page.goto(f"{base_url}/workbench/#conflict-resolver", wait_until="load")
+        for step, expected_hash, expected_open in ((page.go_back, "#action-log?cli=1", True), (page.go_back, "#working-copy", False), (page.go_forward, "#action-log?cli=1", True), (page.go_forward, "#conflict-resolver", False)):
+            step(); page.wait_for_function("(h) => window.location.hash === h", arg=expected_hash)
+            st = page.evaluate(state_js)
+            assert st["open"] is expected_open and st["root"] is expected_open and st["exp"] == ("true" if expected_open else "false") and st["hash"] == expected_hash, st
+
+
 def main() -> int:
     with serve_built_worker() as port:
         base_url = f"http://127.0.0.1:{port}"
@@ -721,6 +782,9 @@ def main() -> int:
                 _install_clipboard_mock(page_ac)
                 _verify_cold_working_copy_autocomplete_and_onloaded_isolation(page_ac, base_url)
                 ctx_ac.close()
+
+                # Cold CLI drawer focus placement & Back/Forward route close
+                _verify_cli_drawer_cold_focus_and_history(browser, base_url)
             finally:
                 browser.close()
 
