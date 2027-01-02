@@ -378,7 +378,7 @@ class CiScopeWorkflowContractsTest(
                     "sign_action": "false", "verify_proof_action": "false", "verify_provenance_action": "false",
                     "ord_tui": "false", "ord_mcp": "false", "vscode_extension": "false", "neovim_plugin": "false", "appliance_container": "false",
                     "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false", "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
-                    "windows_pr_core": "false", "macos_pr_core": "false", "macos_clippy": "false", "cli_smoke": "false", "linux_test_packages": "pqvcs-bench", "linux_shard_matrix": "[1]", "linux_shard_count": "1", "windows_pr_core_packages": "all", "windows_pr_core_shard_matrix": "[1,2,3,4,5,6]", "windows_pr_core_shard_count": "6", "macos_pr_core_packages": "all", "macos_pr_core_shard_matrix": "[1,2]", "macos_pr_core_shard_count": "2",
+                    "windows_pr_core": "false", "windows_static": "false", "macos_pr_core": "false", "macos_clippy": "false", "cli_smoke": "false", "linux_test_packages": "pqvcs-bench", "linux_shard_matrix": "[1]", "linux_shard_count": "1", "windows_pr_core_packages": "all", "windows_pr_core_shard_matrix": "[1,2,3,4,5,6]", "windows_pr_core_shard_count": "6", "macos_pr_core_packages": "all", "macos_pr_core_shard_matrix": "[1,2]", "macos_pr_core_shard_count": "2",
                 },
             )
 
