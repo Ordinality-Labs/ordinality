@@ -5,6 +5,7 @@ mod test_helpers;
 mod test_root;
 
 mod artifact_backend_tests;
+mod artifact_verify_digest_tests;
 mod crypto_backend_backend_tests;
 mod crypto_keys_backend_tests;
 #[cfg(feature = "mldsa-context")]

@@ -27,7 +27,10 @@
 
 mod verify;
 
-pub use verify::{verify_artifact, verify_artifact_concurrent, verify_artifact_with_parsed_key};
+pub use verify::{
+    verify_artifact, verify_artifact_concurrent, verify_artifact_with_digest_and_parsed_key,
+    verify_artifact_with_parsed_key,
+};
 use verify::{verify_artifact_core, VerifyStrategy};
 
 use std::collections::HashMap;

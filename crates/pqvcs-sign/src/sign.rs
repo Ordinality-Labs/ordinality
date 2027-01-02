@@ -25,8 +25,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::artifact::{verify_artifact, ArtifactDigest, ParsedVerifyKey, SignatureFile};
+use pqvcs_kernel::artifact::{
+    verify_artifact_with_digest_and_parsed_key, ArtifactDigest, ParsedVerifyKey, SignatureFile,
+    VerifyScratch, MAX_SIGNATURE_FILE_LEN,
+};
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::error::ArtifactError;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_keystore::SignerBackend;
 
@@ -38,7 +42,7 @@ use crate::keys::{
     select_signer_with_env_and_mode, sync_dir, SelectedKey, SelectedSigner,
 };
 use crate::output::{BatchOut, OutputFormat, OutputMode};
-use crate::regular_file::{open_regular_file, read_signature_regular_file};
+use crate::regular_file::open_regular_file;
 pub(crate) use crate::sign_plan::name_bytes;
 #[cfg(test)]
 use crate::sign_plan::plan;
@@ -592,15 +596,20 @@ fn sign_one_with_bytes(
     let rendered = digest.render();
 
     let claims = build_claims(p, args);
-    let bytes = SignatureFile::sign_with(key.public_key(), digest, length, claims, |msg| {
-        key.sign(msg)
-    })?
-    .encode()?;
+    let bytes =
+        SignatureFile::sign_with(key.public_key(), digest.clone(), length, claims, |msg| {
+            key.sign(msg)
+        })?
+        .encode()?;
 
     let mut prefix = OsString::from(".");
     prefix.push(p.out.file_name().unwrap_or_default());
     let (tmp, file) = create_temp(&p.dir, &prefix, |path| {
-        OpenOptions::new().write(true).create_new(true).open(path)
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
     });
     // Only a file this call created is ever removed by `write_and_place`.
     let file = file.map_err(|source| io_error(&tmp, source))?;
@@ -609,9 +618,10 @@ fn sign_one_with_bytes(
         key,
         args,
         &bytes,
+        &digest,
+        length,
         &tmp,
         file,
-        &mut input_file,
         retain_sig_bytes,
     );
     result.map(|retained| (rendered, retained))
@@ -638,9 +648,10 @@ fn write_and_place(
     key: &dyn SignerBackend,
     args: &SignArgs,
     bytes: &[u8],
+    digest: &ArtifactDigest,
+    length: u64,
     tmp: &Path,
     mut file: File,
-    input: &mut File,
     retain_sig_bytes: bool,
 ) -> Result<Option<Vec<u8>>, ToolError> {
     let mut tmp_guard = TempFileGuard {
@@ -649,15 +660,30 @@ fn write_and_place(
     };
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
+        .and_then(|()| file.rewind())
         .map_err(|source| io_error(tmp, source))?;
-    drop(file);
 
     // Verify the bytes as written to disk (Requirement 8.6).
-    let written = read_signature_regular_file(tmp)?;
+    let written = pqvcs_kernel::regular_file::read_bounded_from_file(
+        file,
+        u64::try_from(bytes.len()).ok(),
+        MAX_SIGNATURE_FILE_LEN as u64,
+    )
+    .map_err(|source| io_error(tmp, source))?
+    .ok_or(ToolError::Verify(ArtifactError::TooLarge))?;
+    let parsed_key = ParsedVerifyKey::from_public_key(key.public_key());
+    let mut scratch =
+        VerifyScratch::new().map_err(|e| ToolError::Verify(ArtifactError::BadSignature(e)))?;
     let pins = [key.key_id()];
     let opts = verify_options(p, args, &pins);
-    input.rewind().map_err(|source| io_error(p.input, source))?;
-    verify_artifact(&written, &mut BufReader::new(input), &opts)?;
+    verify_artifact_with_digest_and_parsed_key(
+        &written,
+        digest,
+        length,
+        &opts,
+        &parsed_key,
+        &mut scratch,
+    )?;
 
     if args.force {
         pqvcs_kernel::atomic_rename::rename_with_retry(tmp, &p.out)
