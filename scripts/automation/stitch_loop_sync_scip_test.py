@@ -172,12 +172,13 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             "extra_components: rust-analyzer",
             "save: ${{ github.ref == 'refs/heads/main' }}",
             "scip_index_helper.py prepare-rust-root",
+            "scip_index_helper.py prepare-rust-sidecar",
             "scip_index_helper.py restore-rust-root",
             "scip_index_helper.py filter-rust-root",
             'rust-analyzer scip . \\\n                --config-path "$ra_config"',
-            "rust-analyzer scip sidecars/ord-mcp --output",
-            "rust-analyzer scip sidecars/ord-tui --output",
-            "rust-analyzer scip sidecars/sentry-telemetry --output",
+            'rust-analyzer scip sidecars/ord-mcp \\\n                --config-path "$ra_config"',
+            'rust-analyzer scip sidecars/ord-tui \\\n                --config-path "$ra_config"',
+            'rust-analyzer scip sidecars/sentry-telemetry \\\n                --config-path "$ra_config"',
             ".github/npm-tools/package-lock.json",
             "npm --prefix .github/npm-tools ci --ignore-scripts",
             ".github/npm-tools/node_modules/.bin/scip-python index",
@@ -260,61 +261,11 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             self.skipTest("bash workflow gate execution test is POSIX-only")
         gate_script = self._extract_scip_gate_bash_script()
         cases = (
-            (
-                "push_missing_index_sa_fails_closed",
-                {
-                    "EVENT_NAME": "push",
-                    "HAS_WIF_PROVIDER": "true",
-                    "HAS_WIF_INDEX_SA": "false",
-                },
-                1,
-                "enabled=false",
-                ("GCP_WIF_INDEX_SERVICE_ACCOUNT",),
-            ),
-            (
-                "push_missing_provider_fails_closed",
-                {
-                    "EVENT_NAME": "push",
-                    "HAS_WIF_PROVIDER": "false",
-                    "HAS_WIF_INDEX_SA": "true",
-                },
-                1,
-                "enabled=false",
-                ("GCP_WIF_PROVIDER",),
-            ),
-            (
-                "schedule_missing_index_sa_fails_closed",
-                {
-                    "EVENT_NAME": "schedule",
-                    "HAS_WIF_PROVIDER": "true",
-                    "HAS_WIF_INDEX_SA": "false",
-                },
-                1,
-                "enabled=false",
-                ("GCP_WIF_INDEX_SERVICE_ACCOUNT",),
-            ),
-            (
-                "workflow_dispatch_missing_both_fails_closed",
-                {
-                    "EVENT_NAME": "workflow_dispatch",
-                    "HAS_WIF_PROVIDER": "false",
-                    "HAS_WIF_INDEX_SA": "false",
-                },
-                1,
-                "enabled=false",
-                ("GCP_WIF_PROVIDER", "GCP_WIF_INDEX_SERVICE_ACCOUNT"),
-            ),
-            (
-                "push_with_provider_and_index_sa_enables_publish",
-                {
-                    "EVENT_NAME": "push",
-                    "HAS_WIF_PROVIDER": "true",
-                    "HAS_WIF_INDEX_SA": "true",
-                },
-                0,
-                "enabled=true",
-                (),
-            ),
+            ("push_missing_index_sa_fails_closed", {"EVENT_NAME": "push", "HAS_WIF_PROVIDER": "true", "HAS_WIF_INDEX_SA": "false"}, 1, "enabled=false", ("GCP_WIF_INDEX_SERVICE_ACCOUNT",)),
+            ("push_missing_provider_fails_closed", {"EVENT_NAME": "push", "HAS_WIF_PROVIDER": "false", "HAS_WIF_INDEX_SA": "true"}, 1, "enabled=false", ("GCP_WIF_PROVIDER",)),
+            ("schedule_missing_index_sa_fails_closed", {"EVENT_NAME": "schedule", "HAS_WIF_PROVIDER": "true", "HAS_WIF_INDEX_SA": "false"}, 1, "enabled=false", ("GCP_WIF_INDEX_SERVICE_ACCOUNT",)),
+            ("workflow_dispatch_missing_both_fails_closed", {"EVENT_NAME": "workflow_dispatch", "HAS_WIF_PROVIDER": "false", "HAS_WIF_INDEX_SA": "false"}, 1, "enabled=false", ("GCP_WIF_PROVIDER", "GCP_WIF_INDEX_SERVICE_ACCOUNT")),
+            ("push_with_provider_and_index_sa_enables_publish", {"EVENT_NAME": "push", "HAS_WIF_PROVIDER": "true", "HAS_WIF_INDEX_SA": "true"}, 0, "enabled=true", ()),
         )
         for label, extra_env, expected_rc, expected_enabled, expected_missing in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
@@ -616,9 +567,14 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             self.assertEqual(scoped_defaults, default_members)
             self.assertEqual(scoped_excluded, [])
             ra_cfg = json.loads(ra_cfg_path.read_text(encoding="utf-8"))
-            self.assertEqual(ra_cfg["cargo"]["allTargets"], False)
+            self.assertEqual(ra_cfg["cargo"], {"allTargets": False, "features": "all"})
             self.assertEqual(ra_cfg["cfg"]["setTest"], False)
             self.assertEqual(ra_cfg["files"]["excludeDirs"], excluded)
+
+            sidecar_cfg_path = tmp_path / "sidecar-ra.json"
+            sidecar_cfg = SCIP_HELPER.prepare_rust_sidecar(sidecar_cfg_path)
+            self.assertEqual(sidecar_cfg, {"cargo": {"allTargets": False, "features": "all"}, "cfg": {"setTest": False}})
+            self.assertEqual(json.loads(sidecar_cfg_path.read_text(encoding="utf-8")), sidecar_cfg)
 
             SCIP_HELPER.restore_rust_root(fake_repo, backup_path)
             self.assertEqual((fake_repo / "Cargo.toml").read_text(encoding="utf-8"), orig_cargo)
@@ -740,19 +696,38 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             self.assertTrue(any("site/smoke_llms.mjs" in v for v in violations), violations)
 
     def test_scip_input_hash_is_deterministic_scoped_and_invalidated_by_global_configs(self) -> None:
+        self.assertEqual(SCIP_HELPER.SCIP_INPUT_HASH_SCHEMA, "scip-input-hash-v2")
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
+            lock_data = {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"dependencies": {"@google-cloud/spannercg": "0.1.19", "@sourcegraph/scip-python": "0.6.8", "@sourcegraph/scip-typescript": "0.6.2", "wrangler": "4.177.0"}},
+                    "node_modules/@google-cloud/spannercg": {"version": "0.1.19"},
+                    "node_modules/@sourcegraph/scip-python": {"version": "0.6.8"},
+                    "node_modules/@sourcegraph/scip-typescript": {"version": "0.6.2"},
+                    "node_modules/wrangler": {"version": "4.177.0"},
+                },
+            }
             files = {
                 "Cargo.toml": '[workspace]\nmembers = ["crates/a", "crates/excl"]\ndefault-members = ["crates/a"]\n',
                 "Cargo.lock": "# lock\n",
                 "rust-toolchain.toml": '[toolchain]\nchannel = "1.100.1"\n',
-                "spannercg.json": json.dumps({"exclude": ["**/test_*.py", "site/smoke.mjs"]}) + "\n",
-                ".github/npm-tools/package-lock.json": '{"lockfileVersion": 3}\n',
-                "scripts/automation/scip_index_helper.py": "# helper v1\n",
+                "spannercg.json": json.dumps({"exclude": ["**/test_*.py", "site/smoke.mjs", "crates/*/tests/**", "tests/", "**/*_test*.rs"]}) + "\n",
+                ".github/npm-tools/package-lock.json": json.dumps(lock_data, indent=2) + "\n",
+                "scripts/automation/scip_index_helper.py": "# helper v2\n",
                 "pyproject.toml": '[tool.pyright]\ninclude = ["scripts"]\nexclude = ["**/test_*.py"]\n',
                 ".github/scip/js/tsconfig.json": json.dumps({"include": ["../../../site/*.mjs"], "exclude": ["../../../site/smoke.mjs"]}) + "\n",
+                "crates/a/Cargo.toml": '[package]\nname = "a"\n',
                 "crates/a/src/lib.rs": "pub fn a() {}\n",
+                "crates/a/tests/int.rs": "fn t() {}\n",
+                "crates/a/README.md": "# docs\n",
                 "crates/excl/src/lib.rs": "pub fn excl() {}\n",
+                "sidecars/ord-mcp/Cargo.toml": '[package]\nname = "ord-mcp"\n',
+                "sidecars/ord-mcp/Cargo.lock": "# sidecar lock\n",
+                "sidecars/ord-mcp/src/main.rs": "fn main() {}\n",
+                "sidecars/ord-mcp/tests/mcp_test.rs": "fn t() {}\n",
+                "sidecars/ord-mcp/README.md": "# mcp\n",
                 "scripts/active.py": "x = 1\n",
                 "scripts/test_ignored.py": "x = 2\n",
                 "site/app.mjs": "export const a = 1;\n",
@@ -764,29 +739,57 @@ class StitchLoopSyncScipTest(unittest.TestCase):
                 p.write_text(content, encoding="utf-8")
             tracked = set(files)
 
+            rust_inputs = SCIP_HELPER.collect_target_hash_inputs("rust-root", repo, tracked_files=tracked)
+            self.assertIn("crates/a/src/lib.rs", rust_inputs)
+            self.assertIn("rust-toolchain.toml", rust_inputs)
+            for omitted in ("crates/a/tests/int.rs", "crates/a/README.md", ".github/npm-tools/package-lock.json"):
+                self.assertNotIn(omitted, rust_inputs)
+
+            sidecar_inputs = SCIP_HELPER.collect_target_hash_inputs("rust-ord-mcp", repo, tracked_files=tracked)
+            self.assertIn("sidecars/ord-mcp/src/main.rs", sidecar_inputs)
+            self.assertIn("sidecars/ord-mcp/Cargo.lock", sidecar_inputs)
+            self.assertIn("rust-toolchain.toml", sidecar_inputs)
+            for omitted in ("sidecars/ord-mcp/tests/mcp_test.rs", "sidecars/ord-mcp/README.md", ".github/npm-tools/package-lock.json"):
+                self.assertNotIn(omitted, sidecar_inputs)
+
             rust_h1 = SCIP_HELPER.compute_target_input_hash("rust-root", repo, tracked_files=tracked)
+            py_h1 = SCIP_HELPER.compute_target_input_hash("python", repo, tracked_files=tracked)
+            js_h1 = SCIP_HELPER.compute_target_input_hash("js-repo", repo, tracked_files=tracked)
             self.assertEqual(len(rust_h1), 64)
             self.assertEqual(rust_h1, SCIP_HELPER.compute_target_input_hash("rust-root", repo, tracked_files=tracked))
 
-            # Non-default crate and Python edits do not invalidate rust-root.
+            # Excluded Rust tests, non-default crates, and ignored Python/JS do not invalidate hashes.
             (repo / "crates/excl/src/lib.rs").write_text("pub fn excl() { /* changed */ }\n", encoding="utf-8")
-            (repo / "scripts/active.py").write_text("x = 99\n", encoding="utf-8")
-            self.assertEqual(SCIP_HELPER.compute_target_input_hash("rust-root", repo, tracked_files=tracked), rust_h1)
-
-            # Ignored Python and JS files do not invalidate python / js-repo hashes.
-            py_h1 = SCIP_HELPER.compute_target_input_hash("python", repo, tracked_files=tracked)
-            js_h1 = SCIP_HELPER.compute_target_input_hash("js-repo", repo, tracked_files=tracked)
+            (repo / "crates/a/tests/int.rs").write_text("fn t() { /* changed */ }\n", encoding="utf-8")
             (repo / "scripts/test_ignored.py").write_text("x = 999\n", encoding="utf-8")
             (repo / "site/smoke.mjs").write_text("export const s = 999;\n", encoding="utf-8")
+            self.assertEqual(SCIP_HELPER.compute_target_input_hash("rust-root", repo, tracked_files=tracked), rust_h1)
             self.assertEqual(SCIP_HELPER.compute_target_input_hash("python", repo, tracked_files=tracked), py_h1)
             self.assertEqual(SCIP_HELPER.compute_target_input_hash("js-repo", repo, tracked_files=tracked), js_h1)
 
-            # Default-member crate edit invalidates rust-root.
-            (repo / "crates/a/src/lib.rs").write_text("pub fn a() -> i32 { 1 }\n", encoding="utf-8")
-            rust_h2 = SCIP_HELPER.compute_target_input_hash("rust-root", repo, tracked_files=tracked)
-            self.assertNotEqual(rust_h2, rust_h1)
+            # Editing wrangler or @google-cloud/spannercg does not invalidate Rust, Python, or JS hashes.
+            lock_data["packages"]["node_modules/wrangler"]["version"] = "4.178.0"
+            lock_data["packages"]["node_modules/@google-cloud/spannercg"]["version"] = "0.1.20"
+            (repo / ".github/npm-tools/package-lock.json").write_text(json.dumps(lock_data), encoding="utf-8")
+            self.assertEqual(SCIP_HELPER.compute_target_input_hash("rust-root", repo, tracked_files=tracked), rust_h1)
+            self.assertEqual(SCIP_HELPER.compute_target_input_hash("python", repo, tracked_files=tracked), py_h1)
+            self.assertEqual(SCIP_HELPER.compute_target_input_hash("js-repo", repo, tracked_files=tracked), js_h1)
 
-            # Global invalidators invalidate target hashes.
+            # Editing @sourcegraph/scip-python invalidates only python, not rust-root or js-repo.
+            lock_data["packages"]["node_modules/@sourcegraph/scip-python"]["version"] = "0.6.9"
+            (repo / ".github/npm-tools/package-lock.json").write_text(json.dumps(lock_data), encoding="utf-8")
+            self.assertNotEqual(SCIP_HELPER.compute_target_input_hash("python", repo, tracked_files=tracked), py_h1)
+            self.assertEqual(SCIP_HELPER.compute_target_input_hash("rust-root", repo, tracked_files=tracked), rust_h1)
+            self.assertEqual(SCIP_HELPER.compute_target_input_hash("js-repo", repo, tracked_files=tracked), js_h1)
+            py_h1 = SCIP_HELPER.compute_target_input_hash("python", repo, tracked_files=tracked)
+
+            # Editing rust-toolchain.toml invalidates Rust but not Python or JS.
+            (repo / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            self.assertNotEqual(SCIP_HELPER.compute_target_input_hash("rust-root", repo, tracked_files=tracked), rust_h1)
+            self.assertEqual(SCIP_HELPER.compute_target_input_hash("python", repo, tracked_files=tracked), py_h1)
+            self.assertEqual(SCIP_HELPER.compute_target_input_hash("js-repo", repo, tracked_files=tracked), js_h1)
+
+            # Global invalidators invalidate all target hashes.
             for global_rel in SCIP_HELPER.GLOBAL_HASH_INPUTS:
                 before = SCIP_HELPER.compute_target_input_hash("python", repo, tracked_files=tracked)
                 orig = (repo / global_rel).read_text(encoding="utf-8")

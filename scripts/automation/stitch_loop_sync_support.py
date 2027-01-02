@@ -575,27 +575,16 @@ def normalize_spannercg_cli_status(
 
 
 DEFAULT_INDEXED_CODE_PATHS: tuple[str, ...] = (
-    "Cargo.toml",
-    "Cargo.lock",
-    "crates/**",
-    ".cargo/**",
-    "sidecars/**",
-    "scripts/**",
-    "docs/**/*.py",
-    "pyproject.toml",
-    "editors/vscode/**",
-    "infra/pulumi/**",
-    "site/*.js",
-    "site/*.mjs",
-    "site/deploy_alert_issue.py",
-    "actions/export-gha-cache-env/**",
-    "actions/batch-upload-artifacts/**",
-    "rust-toolchain.toml",
-    ".spannercgignore",
-    "spannercg.json",
-    ".github/npm-tools/package-lock.json",
-    ".github/scip/**",
+    "Cargo.toml", "Cargo.lock", "crates/**", ".cargo/**", "sidecars/**", "scripts/**",
+    "docs/**/*.py", "pyproject.toml", "editors/vscode/**", "infra/pulumi/**",
+    "site/*.js", "site/*.mjs", "site/deploy_alert_issue.py",
+    "actions/export-gha-cache-env/**", "actions/batch-upload-artifacts/**",
+    "rust-toolchain.toml", ".spannercgignore", "spannercg.json",
+    ".github/npm-tools/package-lock.json", ".github/scip/**",
     ".github/workflows/spannercg-scip-index.yml",
+    "!docs/prototypes/**", "!**/test_*.py", "!**/*_test.py", "!scripts/**/check_*.py",
+    "!scripts/cli_contract_*.py", "!scripts/automation/required_checks_support.py",
+    "!site/*smoke*.mjs", "!crates/*/tests/**", "!sidecars/*/tests/**",
 )
 
 
@@ -655,41 +644,90 @@ def load_indexed_code_paths(repo_root: str | os.PathLike[str]) -> tuple[str, ...
     return tuple(collected) if collected else DEFAULT_INDEXED_CODE_PATHS
 
 
+def _normalize_rel_path(rel_path: str) -> str:
+    normalized = rel_path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized.lstrip("/")
+
+
 def _github_path_pattern_to_regex(pattern: str) -> Any:
     import re
 
+    raw = pattern[1:] if pattern.startswith("!") else pattern
     parts: list[str] = [r"\A"]
     i = 0
-    n = len(pattern)
+    n = len(raw)
     while i < n:
-        if i == 0 and pattern.startswith("**/"):
+        if i == 0 and raw.startswith("**/"):
             parts.append("(?:.+/)?")
             i += 3
-        elif pattern.startswith("/**/", i):
+        elif raw.startswith("/**/", i):
             parts.append("(?:/|/.+/)")
             i += 4
-        elif i + 3 == n and pattern.endswith("/**"):
+        elif i + 3 == n and raw.endswith("/**"):
             parts.append("/.+")
             i += 3
-        elif pattern.startswith("**", i):
+        elif raw.startswith("**", i):
             parts.append(".*")
             i += 2
-        elif pattern[i] == "*":
+        elif raw[i] == "*":
             parts.append("[^/]*")
             i += 1
-        elif pattern[i] == "?":
+        elif raw[i] == "?":
             parts.append("[^/]")
             i += 1
         else:
-            parts.append(re.escape(pattern[i]))
+            parts.append(re.escape(raw[i]))
             i += 1
     parts.append(r"\Z")
     return re.compile("".join(parts))
 
 
-def matches_indexed_code_path(rel_path: str, patterns: Sequence[str]) -> bool:
-    normalized = rel_path.replace("\\", "/").lstrip("./")
-    return any(_github_path_pattern_to_regex(pat).match(normalized) for pat in patterns)
+def _compile_path_rules(patterns: Sequence[str]) -> tuple[tuple[bool, bool, Any], ...]:
+    return tuple(
+        (neg := pat.startswith("!"), not neg and "*" not in pat and "?" not in pat, _github_path_pattern_to_regex(pat))
+        for pat in patterns if pat
+    )
+
+
+def _compile_excludes(patterns: Sequence[str] | None) -> Any:
+    if not patterns:
+        return None
+    try:
+        from scripts.automation.agent_corpus_budget_support import compile_ignore_patterns
+    except ModuleNotFoundError:
+        from agent_corpus_budget_support import compile_ignore_patterns
+    return compile_ignore_patterns(tuple(patterns))
+
+
+def _load_spannercg_excludes(repo_root: str) -> tuple[str, ...]:
+    cfg_path = os.path.join(repo_root, "spannercg.json")
+    if not os.path.isfile(cfg_path):
+        return ()
+    try:
+        from scripts.automation.agent_navigation_hygiene_support import parse_spannercg_json_excludes
+    except ModuleNotFoundError:
+        from agent_navigation_hygiene_support import parse_spannercg_json_excludes
+    try:
+        with open(cfg_path, encoding="utf-8") as handle:
+            return tuple(parse_spannercg_json_excludes(handle.read()))
+    except (OSError, ValueError):
+        return ()
+
+
+def _match_compiled_path(normalized: str, rules: Sequence[tuple[bool, bool, Any]], exclude_matcher: Any = None) -> bool:
+    matched, matched_exact = False, False
+    for negated, exact, rx in rules:
+        if rx.match(normalized):
+            matched, matched_exact = not negated, exact and not negated
+    return matched and not (exclude_matcher is not None and not matched_exact and exclude_matcher.is_ignored(normalized))
+
+
+def matches_indexed_code_path(
+    rel_path: str, patterns: Sequence[str], *, exclude_patterns: Sequence[str] | None = None
+) -> bool:
+    return _match_compiled_path(_normalize_rel_path(rel_path), _compile_path_rules(patterns), _compile_excludes(exclude_patterns))
 
 
 def check_spannercg_ancestor_parity(
@@ -710,12 +748,7 @@ def check_spannercg_ancestor_parity(
     def _run_git(*args: str) -> Any:
         try:
             return subprocess.run(
-                ["git", *args],
-                cwd=root,
-                check=False,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+                ["git", *args], cwd=root, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
             )
         except OSError:
             return None
@@ -746,12 +779,13 @@ def check_spannercg_ancestor_parity(
         return "failed to diff indexed commit against target commit"
 
     patterns = tuple(indexed_paths) if indexed_paths is not None else load_indexed_code_paths(root)
-    compiled = tuple(_github_path_pattern_to_regex(pat) for pat in patterns)
+    rules = _compile_path_rules(patterns)
+    exclude_matcher = _compile_excludes(_load_spannercg_excludes(root) if indexed_paths is None else ())
     changed_code = [
         cleaned
         for raw_path in diff_proc.stdout.split("\0")
-        if raw_path and (cleaned := raw_path.replace("\\", "/").lstrip("./"))
-        and any(rx.match(cleaned) for rx in compiled)
+        if raw_path and (cleaned := _normalize_rel_path(raw_path))
+        and _match_compiled_path(cleaned, rules, exclude_matcher)
     ]
     if changed_code:
         sample = ", ".join(changed_code[:5])

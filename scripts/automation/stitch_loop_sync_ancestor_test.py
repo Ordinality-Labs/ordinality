@@ -102,7 +102,7 @@ class StitchLoopSyncAncestorParityTest(unittest.TestCase):
         for label, rel_path in (
             ("rust_crate_file", "crates/pqvcs-kernel/lib.rs"),
             ("docs_root_python", "docs/tool.py"),
-            ("docs_nested_python", "docs/prototypes/audit.py"),
+            ("docs_nested_python", "docs/tools/audit.py"),
         ):
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 tmp_path = Path(tmp)
@@ -317,6 +317,50 @@ class StitchLoopSyncAncestorParityTest(unittest.TestCase):
         self.assertFalse(default_parsed.allow_ancestor_commit)
         parser_ns = SYNC.build_parser().parse_args(["--dry-run", "--allow-ancestor-commit"])
         self.assertTrue(parser_ns.allow_ancestor_commit)
+
+    def test_matches_indexed_code_path_evaluates_ordered_negations_and_spannercg_excludes(self) -> None:
+        support_mod = SYNC._import_support()
+        repo_root = Path(__file__).resolve().parents[2]
+        patterns = support_mod.load_indexed_code_paths(repo_root)
+        # Excluded-only paths matching negation rules return False.
+        for excluded_path in (
+            "docs/prototypes/test_responsive_header_layout.py",
+            "docs/prototypes/prototype_css_audit.py",
+            "scripts/automation/test_required_checks.py",
+            "scripts/automation/stitch_loop_sync_scip_test.py",
+            "scripts/automation/check_foo.py",
+            "scripts/cli_contract_audit.py",
+            "scripts/automation/required_checks_support.py",
+            "site/smoke_redirects.mjs",
+            "crates/pqvcs-kernel/tests/integration.rs",
+            "sidecars/ord-tui/tests/ui.rs",
+        ):
+            self.assertFalse(
+                support_mod.matches_indexed_code_path(excluded_path, patterns),
+                f"expected excluded path {excluded_path!r} to return False",
+            )
+        # Indexed production source paths and exact config/lockfile triggers return True.
+        for indexed_path in (
+            "crates/pqvcs-kernel/src/lib.rs",
+            "sidecars/ord-mcp/src/main.rs",
+            "scripts/stitch_loop_sync.py",
+            "docs/wire_cursor_common.py",
+            "site/build.mjs",
+            "Cargo.lock",
+            ".github/npm-tools/package-lock.json",
+        ):
+            self.assertTrue(
+                support_mod.matches_indexed_code_path(indexed_path, patterns),
+                f"expected indexed path {indexed_path!r} to return True",
+            )
+        # Ordered negation semantics: later positive rule re-includes, later ! rule excludes.
+        ordered = ("scripts/**", "!scripts/automation/**", "scripts/automation/scip_index_helper.py")
+        self.assertFalse(support_mod.matches_indexed_code_path("scripts/automation/other.py", ordered))
+        self.assertTrue(support_mod.matches_indexed_code_path("scripts/automation/scip_index_helper.py", ordered))
+        # Explicit spannercg.json excludes apply to glob matches while preserving exact triggers.
+        excludes = ("scripts/naming_guard.py", "Cargo.lock")
+        self.assertFalse(support_mod.matches_indexed_code_path("scripts/naming_guard.py", patterns, exclude_patterns=excludes))
+        self.assertTrue(support_mod.matches_indexed_code_path("Cargo.lock", patterns, exclude_patterns=excludes))
 
 
 if __name__ == "__main__":

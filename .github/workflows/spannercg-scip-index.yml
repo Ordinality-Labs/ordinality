@@ -25,6 +25,15 @@ on:
       - '.github/npm-tools/package-lock.json'
       - '.github/scip/**'
       - '.github/workflows/spannercg-scip-index.yml'
+      - '!docs/prototypes/**'
+      - '!**/test_*.py'
+      - '!**/*_test.py'
+      - '!scripts/**/check_*.py'
+      - '!scripts/cli_contract_*.py'
+      - '!scripts/automation/required_checks_support.py'
+      - '!site/*smoke*.mjs'
+      - '!crates/*/tests/**'
+      - '!sidecars/*/tests/**'
   schedule:
     - cron: '23 6 * * *'
   workflow_dispatch:
@@ -220,13 +229,28 @@ jobs:
                 --repo .
               ;;
             rust-ord-mcp)
-              rust-analyzer scip sidecars/ord-mcp --output "${scip_dir}/rust-ord-mcp.scip"
+              ra_config="${RUNNER_TEMP}/rust-ord-mcp-ra-config.json"
+              PYTHONPATH=. python3 scripts/automation/scip_index_helper.py prepare-rust-sidecar \
+                --ra-config "$ra_config"
+              rust-analyzer scip sidecars/ord-mcp \
+                --config-path "$ra_config" \
+                --output "${scip_dir}/rust-ord-mcp.scip"
               ;;
             rust-ord-tui)
-              rust-analyzer scip sidecars/ord-tui --output "${scip_dir}/rust-ord-tui.scip"
+              ra_config="${RUNNER_TEMP}/rust-ord-tui-ra-config.json"
+              PYTHONPATH=. python3 scripts/automation/scip_index_helper.py prepare-rust-sidecar \
+                --ra-config "$ra_config"
+              rust-analyzer scip sidecars/ord-tui \
+                --config-path "$ra_config" \
+                --output "${scip_dir}/rust-ord-tui.scip"
               ;;
             rust-sentry-telemetry)
-              rust-analyzer scip sidecars/sentry-telemetry --output "${scip_dir}/rust-sentry-telemetry.scip"
+              ra_config="${RUNNER_TEMP}/rust-sentry-telemetry-ra-config.json"
+              PYTHONPATH=. python3 scripts/automation/scip_index_helper.py prepare-rust-sidecar \
+                --ra-config "$ra_config"
+              rust-analyzer scip sidecars/sentry-telemetry \
+                --config-path "$ra_config" \
+                --output "${scip_dir}/rust-sentry-telemetry.scip"
               ;;
             *)
               echo "::error::Unknown Rust SCIP target: ${SCIP_TARGET}"
