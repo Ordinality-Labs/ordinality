@@ -142,7 +142,7 @@ site/run_tests.py
 **/*.test.mjs
 **/*.spec.ts
 
-# Static site binary media, icon assets, and generated Worker/action bundles while keeping HTML/CSS/JS sources searchable (mirrored from .ignore).
+# Static site binary media, icon assets, HTML/CSS templates, generated Worker/action bundles, examples, and non-SCIP Neovim plugin files while keeping executable site JS/MJS/Python sources searchable (mirrored from .ignore).
 site/dist/**
 actions/batch-upload-artifacts/dist/**
 site/**/*.jpg
@@ -157,6 +157,11 @@ site/**/*.woff2
 site/ordinality-icon.svg
 site/try-fixtures.generated.json
 site/workflow-proof-fixtures.generated.json
+site/**/*.html
+site/**/*.css
+site/social-cards.json
+examples/**
+editors/neovim/**
 
 # Generated license notice, static audit/guard/ratchet/honesty/check scripts, and embedded HTML export assets (mirrored from .ignore).
 NOTICE
