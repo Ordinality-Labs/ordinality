@@ -344,20 +344,34 @@ impl Keymap {
                     ]
                 }
                 Tab::PullRequests => {
+                    let view = self.primary_key(Action::PrCycleDetailView);
+                    let diff = self.primary_key(Action::PrViewDiff);
+                    let thr = self.primary_key(Action::PrViewThreads);
+                    let rev = self.primary_key(Action::PrReview);
+                    let rep = self.primary_key(Action::PrReply);
+                    let res = self.primary_key(Action::PrResolveThread);
+                    let mrg = self.primary_key(Action::PrMerge);
                     let chk = self.primary_key(Action::PrCheck);
                     let sync = self.primary_key(Action::PrSync);
                     let out = self.primary_key(Action::PrCheckout);
                     let new = self.primary_key(Action::PrCreate);
                     let rdy = self.primary_key(Action::PrReady);
                     vec![
-                        HintSegment::new(10, format!("{chk}:Check"), format!("{chk}:Chk")),
-                        HintSegment::new(11, format!("{sync}:Sync"), format!("{sync}:Sync")),
-                        HintSegment::new(12, format!("{out}:Checkout"), format!("{out}:Out")),
-                        HintSegment::new(13, format!("{new}:Create"), format!("{new}:New")),
-                        HintSegment::new(14, format!("{rdy}:Ready"), format!("{rdy}:Rdy")),
-                        HintSegment::same(17, &refresh, "Forge"),
-                        HintSegment::same(22, &palette, "Cmd"),
-                        HintSegment::same(15, &help, "Help"),
+                        HintSegment::new(10, format!("{sync}:Sync"), format!("{sync}:Sync")),
+                        HintSegment::new(11, format!("{rdy}:Ready"), format!("{rdy}:Rdy")),
+                        HintSegment::new(12, format!("{diff}:Diff"), format!("{diff}:Diff")),
+                        HintSegment::new(13, format!("{thr}:Threads"), format!("{thr}:Thr")),
+                        HintSegment::new(14, format!("{rev}:Review"), format!("{rev}:Rev")),
+                        HintSegment::new(15, format!("{mrg}:Merge"), format!("{mrg}:Mrg")),
+                        HintSegment::new(18, format!("{rep}:Reply"), format!("{rep}:Rep")),
+                        HintSegment::new(19, format!("{res}:Resolve"), format!("{res}:Res")),
+                        HintSegment::new(22, format!("{view}:View"), format!("{view}:Vw")),
+                        HintSegment::new(26, format!("{chk}:Check"), format!("{chk}:Chk")),
+                        HintSegment::new(28, format!("{out}:Checkout"), format!("{out}:Out")),
+                        HintSegment::new(30, format!("{new}:Create"), format!("{new}:New")),
+                        HintSegment::same(20, &refresh, "Forge"),
+                        HintSegment::same(24, &palette, "Cmd"),
+                        HintSegment::same(16, &help, "Help"),
                         HintSegment::same(16, &quit, "Quit"),
                         tabs_seg,
                     ]

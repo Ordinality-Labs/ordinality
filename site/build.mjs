@@ -82,10 +82,8 @@ const layout = read('layout.html');
 const tokensCss = read('../docs/prototypes/tokens.css');
 const controlStatesCss = read('../docs/prototypes/control-states.css');
 const { fullSiteCss: siteCss, siteCssInlined, defaultInlineStyles: inlineStyles, billingInlineStyles, routeInlineStyles, cspHashes } = buildRouteStyles({
-  tokensCss, controlStatesCss, siteCssRaw: read('site.css'), siteSandboxCss: read('site-sandbox.css'),
-  sitePagesCss: read('site-pages.css'), siteTryCss: read('site-try.css'), siteChartCss: read('site-chart.css'),
-  sitePortalCss: read('site-portal.css'), layout,
-  wrapInlineStyle: siteCss => `<style>${minifyCss(`@layer control-primitives, site-base, control-states, site-overrides;\n${tokensCss}\n${controlStatesCss}\n${siteCss}`)}</style>`
+  read, tokensCss, controlStatesCss, layout,
+  wrapInlineStyle: (siteCss, controlStatesCss) => `<style>${minifyCss(`@layer control-primitives, site-base, control-states, site-overrides;\n${tokensCss}\n${controlStatesCss}\n${siteCss}`)}</style>`
 });
 const tryFixtures = JSON.parse(read('try-fixtures.generated.json'));
 const initFixture = tryFixtures.init;

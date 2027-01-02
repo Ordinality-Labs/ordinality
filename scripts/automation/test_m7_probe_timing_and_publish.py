@@ -195,7 +195,11 @@ class M7ProbeTimingAggregationTest(unittest.TestCase):
     def test_powershell_and_workflow_m7_timing_contracts(self) -> None:
         helpers_text = HELPERS_PS1.read_text(encoding="utf-8")
         sharding_text = SHARDING_PS1.read_text(encoding="utf-8")
-        check_yml_text = CHECK_YML.read_text(encoding="utf-8")
+        check_yml_text = (
+            CHECK_YML.read_text(encoding="utf-8")
+            + "\n"
+            + (CHECK_YML.parent / "windows-checks.yml").read_text(encoding="utf-8")
+        )
         refresh_yml_text = REFRESH_YML.read_text(encoding="utf-8")
 
         self.assertIn("function Get-M7ProbeTimingPath", helpers_text)

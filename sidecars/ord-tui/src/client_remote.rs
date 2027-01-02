@@ -6,8 +6,9 @@ use std::sync::Arc;
 use crate::client::{ClientError, OrdClient, ProcessHandle};
 use crate::model_remote::{
     GitFetchData, GitPushData, GitSyncData, PrCheckoutData, PrChecksData, PrCommentsData,
-    PrCreateData, PrListData, PrReadinessData, PrReadyData, PrStackStatusData, PrStatusData,
-    PrSyncData, PrViewData, PullData,
+    PrCreateData, PrDiffData, PrListData, PrMergeData, PrReadinessData, PrReadyData, PrReplyData,
+    PrResolveThreadData, PrReviewData, PrStackStatusData, PrStatusData, PrSyncData, PrViewData,
+    PullData,
 };
 
 impl OrdClient {
@@ -209,6 +210,113 @@ impl OrdClient {
         let mut args = vec!["pr", "ready", &num];
         if undo {
             args.push("--undo");
+        }
+        if dry_run {
+            args.push("--dry-run");
+        }
+        self.call_json_cancellable(&args, handle)
+    }
+
+    /// Runs `ord pr diff <number> --json` bound to `handle`.
+    pub(crate) fn pr_diff_cancellable(
+        &self,
+        number: u64,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<PrDiffData, ClientError> {
+        let num = number.to_string();
+        self.call_json_cancellable(&["pr", "diff", &num], handle)
+    }
+
+    /// Runs `ord pr review <number> --approve|--request-changes|--comment [--body <text>] [--dry-run] --json`.
+    pub(crate) fn pr_review_cancellable(
+        &self,
+        number: u64,
+        action: &str,
+        body: Option<&str>,
+        dry_run: bool,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<PrReviewData, ClientError> {
+        let num = number.to_string();
+        let mut args = vec!["pr", "review", &num];
+        match action {
+            "approve" => args.push("--approve"),
+            "request-changes" => args.push("--request-changes"),
+            _ => args.push("--comment"),
+        }
+        if let Some(text) = body.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--body");
+            args.push(text);
+        }
+        if dry_run {
+            args.push("--dry-run");
+        }
+        self.call_json_cancellable(&args, handle)
+    }
+
+    /// Runs `ord pr reply <number> --thread <id> --body <text> [--dry-run] --json`.
+    pub(crate) fn pr_reply_cancellable(
+        &self,
+        number: u64,
+        thread_id: &str,
+        body: &str,
+        dry_run: bool,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<PrReplyData, ClientError> {
+        let num = number.to_string();
+        let mut args = vec!["pr", "reply", &num, "--thread", thread_id, "--body", body];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        self.call_json_cancellable(&args, handle)
+    }
+
+    /// Runs `ord pr resolve-thread <number> --thread <id> [--undo] [--dry-run] --json`.
+    pub(crate) fn pr_resolve_thread_cancellable(
+        &self,
+        number: u64,
+        thread_id: &str,
+        undo: bool,
+        dry_run: bool,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<PrResolveThreadData, ClientError> {
+        let num = number.to_string();
+        let mut args = vec!["pr", "resolve-thread", &num, "--thread", thread_id];
+        if undo {
+            args.push("--undo");
+        }
+        if dry_run {
+            args.push("--dry-run");
+        }
+        self.call_json_cancellable(&args, handle)
+    }
+
+    /// Runs `ord pr merge <number> --merge|--squash|--rebase [--delete-branch] [--auto] [--queue] [--dry-run] --json`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn pr_merge_cancellable(
+        &self,
+        number: u64,
+        method: &str,
+        delete_branch: bool,
+        auto: bool,
+        queue: bool,
+        dry_run: bool,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<PrMergeData, ClientError> {
+        let num = number.to_string();
+        let mut args = vec!["pr", "merge", &num];
+        match method {
+            "squash" => args.push("--squash"),
+            "rebase" => args.push("--rebase"),
+            _ => args.push("--merge"),
+        }
+        if delete_branch {
+            args.push("--delete-branch");
+        }
+        if auto {
+            args.push("--auto");
+        }
+        if queue {
+            args.push("--queue");
         }
         if dry_run {
             args.push("--dry-run");
