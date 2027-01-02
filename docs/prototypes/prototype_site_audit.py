@@ -30,6 +30,7 @@ def clear_standalone_build_cache() -> None:
 atexit.register(clear_standalone_build_cache)
 
 _FORBIDDEN_HOMEBREW_CODE_RE = re.compile(r"<pre><code>[^<]*\bbrew\s+(?:tap|install)\b", re.IGNORECASE)
+_REPO_BLOB_DOCS_INDEX_RE = re.compile(r"/blob/[^/\s\"'<>)]+/docs/index\.md\b")
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _ROOT_BLOCK_RE = re.compile(r":root\s*\{([^}]*)\}", re.DOTALL)
@@ -276,6 +277,10 @@ def _compare_standalone_prototypes(
             for rule, pattern in SITE_HTML_CLUTTER_PATTERNS:
                 if pattern.search(line):
                     errors.append(f"docs/prototypes/{file_name}:{line_no}: {rule}")
+            if _REPO_BLOB_DOCS_INDEX_RE.search(line):
+                errors.append(
+                    f"docs/prototypes/{file_name}:{line_no}: raw docs/index.md URL found in repo-blob mode (use docs/README.md)"
+                )
 
         if file_name == "TryIt.html":
             lower = committed_text.lower()

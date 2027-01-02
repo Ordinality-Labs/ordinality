@@ -255,12 +255,14 @@ class PrototypeSiteAuditTest(unittest.TestCase):
                 try_path = proto_copy / "TryIt.html"
                 try_path.write_text(
                     try_path.read_text(encoding="utf-8")
-                    + "\n<!-- drifted -->\n<pre><code>brew install ordinality</code></pre>\n",
+                    + "\n<!-- drifted -->\n<pre><code>brew install ordinality</code></pre>\n"
+                    + '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/index.md">Docs</a>\n',
                     encoding="utf-8",
                 )
                 errors = audit_standalone_prototypes(SITE_DIR, proto_copy, EXTERNAL_CDN_PATTERNS)
                 self.assertTrue(any("drifted from site/build.mjs" in err for err in errors), errors)
                 self.assertTrue(any("copyable Homebrew command" in err for err in errors), errors)
+                self.assertTrue(any("raw docs/index.md URL found in repo-blob mode" in err for err in errors), errors)
 
     def test_prototype_audit_receipt_validates_and_fails_closed(self) -> None:
         import json

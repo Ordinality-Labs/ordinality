@@ -12,10 +12,10 @@ const standalonePages = [
     'Install Ordinality 0.1.0 preview on macOS, Linux, or Windows via prebuilt binaries, installer scripts, the GHCR container, or Cargo source.']
 ];
 
-const rewriteStandaloneLinks = (html, { origin, docs, repo }) => [
+const rewriteStandaloneLinks = (html, { origin, docsIndexUrl, repo }) => [
   ['href="/how-it-works/"', 'href="HowItWorks.html"'], ['href="/try/"', 'href="TryIt.html"'],
   ['href="/pricing/"', `href="${origin}/pricing/"`], ['href="/portal/"', `href="${origin}/portal/"`],
-  ['href="/docs/"', `href="${docs}/index.md"`], ['href="/status/"', `href="${repo}#important-limitations"`],
+  ['href="/docs/"', `href="${docsIndexUrl}"`], ['href="/status/"', `href="${repo}#important-limitations"`],
   ['href="/workbench/#', 'href="index.html#'], ['data-wf-href="/workbench/#', 'data-wf-href="index.html#'],
   ['data-wb-href="/workbench/#', 'data-wb-href="index.html#'], ['href="/workbench/"', 'href="index.html#working-copy"']
 ].reduce((s, [a, b]) => s.replaceAll(a, b), html);
@@ -25,9 +25,10 @@ export function writeStandalonePrototypes({
   tryInitStatusHtml, tryInitDiffHtml, tryInitJsonPillHtml, tryInitJsonHtml, escapeHtmlAttr, expandDocsLinks
 }) {
   if (process.env.ORD_SKIP_STANDALONE_WRITE === '1') return;
+  const docsIndexUrl = expandDocsLinks('{{docs}}/index.md');
   const navItems = [
     ['HowItWorks.html', 'How it works'], ['TryIt.html', 'Try it'],
-    [`${docs}/index.md`, 'Docs'], ['index.html#working-copy', 'Workbench']
+    [docsIndexUrl, 'Docs'], ['index.html#working-copy', 'Workbench']
   ];
   const iconUri = `data:image/svg+xml;base64,${Buffer.from(read('ordinality-icon.svg'), 'utf8').toString('base64')}`;
   const standaloneCss = minifyCss(siteCssInlined);
@@ -45,7 +46,7 @@ export function writeStandalonePrototypes({
         .replaceAll('{{try_init_json_pill}}', () => tryInitJsonPillHtml)
         .replaceAll('{{try_init_json}}', () => tryInitJsonHtml);
     }
-    main = rewriteStandaloneLinks(main, { origin, docs, repo });
+    main = rewriteStandaloneLinks(main, { origin, docsIndexUrl, repo });
     const styles = `<style>@layer control-primitives, site-base, control-states, site-overrides;</style>\n  <link rel="stylesheet" href="./tokens.css">\n  <link rel="stylesheet" href="./control-states.css">\n  <style>\n${standaloneCss}\n  </style>`;
     const parts = {
       id, nav, title: escapeHtmlAttr(title), description: escapeHtmlAttr(description), path: fileName,
