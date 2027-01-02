@@ -684,7 +684,7 @@
     if (routes) m.routes = routes;
     return m;
   }
-  var GIT_BRIDGE_ROUTES = ['status', 'sync', 'mapping', 'push', 'export'].map(function (s) { return { verb: 'git', subcommand: s }; });
+  var GIT_BRIDGE_ROUTES = ['sync', 'mapping', 'push', 'colocate'].map(function (s) { return { verb: 'git', subcommand: s }; });
   var AGENT_OPS_STYLES = ['workbench-views', 'workbench-agent-rehearsal'];
   var LAZY_ADAPTER_CORE_META = {
     'pr-workbench': lazyMeta('Pull Requests', 'pr-workbench', ['pr', 'rehearse'], ['pr-workbench'], [], 'pr-workbench', 'Loading PR workbench...', 'Pull Requests command module'),
