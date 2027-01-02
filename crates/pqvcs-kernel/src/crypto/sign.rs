@@ -37,7 +37,7 @@ use super::composite_worker::{self, EcdsaDerSig};
 use super::keys::{KeyId, KeyPair, PublicKey, SigAlgorithm, ECDSA_P384_PUBLIC_KEY_LEN};
 #[cfg(feature = "mldsa-context")]
 use super::mldsa_ctx::{MlDsa87PublicKey, MlDsa87VerifyCtx};
-use super::verify_pool::{run_inline_with_scratch, VerifyWorkerPool};
+use super::verify_pool::{run_inline_with_scratch, VerifyTask, VerifyWorkerPool};
 use crate::error::{KernelError, SigError};
 use crate::hash::HashAlgorithm;
 
@@ -471,6 +471,19 @@ where
         return run_inline_with_scratch(tasks, f);
     }
     VerifyWorkerPool::global().run_batch_with_scratch(tasks, f)
+}
+
+/// Verifies `tasks` in parallel using the persistent process-global
+/// [`VerifyWorkerPool`], falling back to inline execution for small batches
+/// (`<= VERIFY_INLINE_THRESHOLD`), single-core hosts, or re-entrant calls.
+pub(crate) fn verify_tasks_parallel(tasks: &[VerifyTask<'_>]) -> Vec<Result<(), SigError>> {
+    verify_parallel_work_stealing(tasks, |task, scratch_res| match scratch_res {
+        Ok(scratch) => {
+            task.key
+                .verify_signature_bytes(scratch, task.payload, task.alg, task.signature)
+        }
+        Err(err) => Err(err.clone()),
+    })
 }
 
 /// Verifies `tasks` in parallel using the persistent process-global
