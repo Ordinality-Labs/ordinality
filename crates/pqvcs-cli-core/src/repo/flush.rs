@@ -42,6 +42,9 @@ pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
 fn syncfs_dir_handle(dir: &File) -> Result<(), rustix::io::Errno> {
     #[cfg(debug_assertions)]
     super::syncfs_hook::before_call()?;
+    if pqvcs_kernel::sync_policy::skip_os_fsync() {
+        return Ok(());
+    }
     rustix::fs::syncfs(dir)
 }
 

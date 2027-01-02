@@ -791,7 +791,7 @@ pub fn publish_delegation(
     let staged_delegation = staging.join("delegation");
     let write_result = File::create_new(&staged_delegation).and_then(|mut file| {
         file.write_all(&bytes)?;
-        file.sync_all()
+        pqvcs_kernel::sync_policy::sync_file_all(&file)
     });
     if let Err(source) = write_result {
         let _ = fs::remove_dir_all(&staging);

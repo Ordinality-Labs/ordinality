@@ -540,6 +540,9 @@ pub mod syncfs_hook {
 fn syncfs_oplog_file(file: &std::fs::File) -> Result<(), rustix::io::Errno> {
     #[cfg(debug_assertions)]
     syncfs_hook::before_call()?;
+    if pqvcs_kernel::sync_policy::skip_os_fsync() {
+        return Ok(());
+    }
     rustix::fs::syncfs(file)
 }
 

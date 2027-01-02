@@ -16,6 +16,7 @@ pub(crate) fn agent_git_allow_env(extra: &[&str]) -> Vec<String> {
         "GIT_COMMITTER_EMAIL",
         "CARGO_BIN_EXE_ord",
         "NEXTEST_BIN_EXE_ord",
+        "ORD_TEST_NO_FSYNC",
     ]
     .into_iter()
     .chain(extra.iter().copied())
@@ -71,4 +72,13 @@ pub(crate) fn agent_git_helper_command(
         .arg(std::env::current_exe().unwrap())
         .args([helper, "--exact", "--ignored", "--nocapture"]);
     command
+}
+
+#[test]
+fn agent_git_allow_env_forwards_test_no_fsync() {
+    let allow = agent_git_allow_env(&[]);
+    assert!(
+        allow.iter().any(|var| var == "ORD_TEST_NO_FSYNC"),
+        "agent_git_allow_env must include ORD_TEST_NO_FSYNC: {allow:?}"
+    );
 }

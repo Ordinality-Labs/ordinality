@@ -171,8 +171,7 @@ pub(crate) fn open_or_create_lock_file(
             {
                 match super::create_new_file_with_owner(lock_path) {
                     Ok(created) => {
-                        created
-                            .sync_all()
+                        pqvcs_kernel::sync_policy::sync_file_all(&created)
                             .map_err(|se| CliError::io(lock_path, se))?;
                         flush_dir(workspace_dir)?;
                         return Ok(created);
@@ -186,8 +185,7 @@ pub(crate) fn open_or_create_lock_file(
             {
                 match File::create_new(lock_path) {
                     Ok(created) => {
-                        created
-                            .sync_all()
+                        pqvcs_kernel::sync_policy::sync_file_all(&created)
                             .map_err(|se| CliError::io(lock_path, se))?;
                         drop(created);
                         flush_dir(workspace_dir)?;

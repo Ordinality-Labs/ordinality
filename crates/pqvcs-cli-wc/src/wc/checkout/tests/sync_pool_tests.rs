@@ -266,3 +266,75 @@ fn sync_pool_sync_files_captures_windows_metadata_for_inline_and_pooled_batches(
         assert!(matches!(captured.2, Some(WcFingerprint::Windows { .. })));
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn checkout_syncfs_dir_honors_wc_sync_policy_and_preserves_hooks() {
+    use std::fs::{self, File};
+    use std::process::Command;
+
+    use pqvcs_kernel::sync_policy::{ForceRealFsyncGuard, TEST_NO_FSYNC_ENV};
+
+    use crate::wc::checkout::sync::{syncfs_dir, syncfs_hook};
+    use crate::wc::sync_policy::wc_skip_os_fsync;
+
+    const CHILD_ENV: &str = "ORD_WC_SYNCFS_POLICY_TEST_CHILD";
+
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let expect_skip = cfg!(all(debug_assertions, not(feature = "fault-injection")));
+        assert_eq!(
+            wc_skip_os_fsync(),
+            expect_skip,
+            "wc_skip_os_fsync() must honor debug_assertions and fault-injection"
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("pqvcs-wc-syncfs-policy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let handle = File::open(&dir).unwrap();
+
+        syncfs_hook::reset();
+        syncfs_dir(&handle).unwrap();
+        assert_eq!(syncfs_hook::take_count(), 1);
+
+        for errno in [
+            rustix::io::Errno::NOSYS.raw_os_error(),
+            rustix::io::Errno::PERM.raw_os_error(),
+            rustix::io::Errno::IO.raw_os_error(),
+        ] {
+            syncfs_hook::fail_on_call_errno(0, errno);
+            let err = syncfs_dir(&handle).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(errno), "errno={errno}");
+            assert_eq!(syncfs_hook::take_count(), 1, "errno={errno}");
+        }
+
+        {
+            let _guard = ForceRealFsyncGuard::enter();
+            assert!(!wc_skip_os_fsync());
+            syncfs_hook::reset();
+            syncfs_dir(&handle).unwrap();
+            assert_eq!(syncfs_hook::take_count(), 1);
+        }
+        assert_eq!(wc_skip_os_fsync(), expect_skip);
+
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+
+    let exe = std::env::current_exe().unwrap();
+    let output = Command::new(exe)
+        .arg("--exact")
+        .arg("wc::checkout::tests::sync_pool_tests::checkout_syncfs_dir_honors_wc_sync_policy_and_preserves_hooks")
+        .arg("--nocapture")
+        .env(CHILD_ENV, "1")
+        .env(TEST_NO_FSYNC_ENV, "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "child wc sync_policy test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}

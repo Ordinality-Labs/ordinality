@@ -16,7 +16,7 @@ use pqvcs_kernel::record::{
     SignedRecord, StoredRecord,
 };
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel::{sync_policy::sync_file_all, KernelError};
 use pqvcs_wire::capsule;
 use pqvcs_wire::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
 use pqvcs_wire::rec_codec::{put_b, put_id, put_id_list, put_n, put_u64, TypedId};
@@ -405,7 +405,7 @@ pub(crate) fn write_atomic(
     let (temp, mut file) =
         temp_name::create_temp_file(parent, |suffix| format!("{file_name}.tmp-{suffix}"))
             .map_err(|(path, source)| CliError::Io { path, source })?;
-    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    let result = file.write_all(bytes).and_then(|()| sync_file_all(&file));
     drop(file);
     if let Err(source) = result {
         let _ = fs::remove_file(&temp);

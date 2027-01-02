@@ -158,7 +158,7 @@ pub(super) fn build_layout(
 fn create_flushed(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
     let mut file = File::create_new(path).map_err(|e| CliError::io(path, e))?;
     file.write_all(bytes)
-        .and_then(|()| file.sync_all())
+        .and_then(|()| pqvcs_kernel::sync_policy::sync_file_all(&file))
         .map_err(|e| CliError::io(path, e))
 }
 
@@ -167,6 +167,6 @@ fn create_flushed(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
 pub(crate) fn create_flushed_with_owner(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
     let mut file = super::create_new_file_with_owner(path)?;
     file.write_all(bytes)
-        .and_then(|()| file.sync_all())
+        .and_then(|()| pqvcs_kernel::sync_policy::sync_file_all(&file))
         .map_err(|e| CliError::io(path, e))
 }

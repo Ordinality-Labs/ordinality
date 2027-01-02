@@ -19,11 +19,11 @@ mod time;
 
 use color_policy::{apply_color_policy, resolve_color_policy, StreamColorPolicy};
 
-use pager::split_pager_command;
+use pager::resolve_pager_enabled;
 pub use pager::PagedWriter;
 #[cfg(test)]
 use pager::{resolve_pager_command, resolve_windows_default_pager, try_run_pager};
-pub use style::Style;
+pub use style::{strip_ansi, Style};
 
 /// Returns whether standard output is attached to an interactive terminal.
 pub fn stdout_is_terminal() -> bool {
@@ -658,27 +658,6 @@ impl Presentation {
     }
 }
 
-fn resolve_pager_enabled(
-    no_pager: bool,
-    verbosity: Verbosity,
-    configured_pager: Option<&str>,
-    stdout_is_tty: &mut impl FnMut() -> bool,
-) -> bool {
-    if no_pager || verbosity.is_quiet() || !stdout_is_tty() {
-        return false;
-    }
-    if configured_pager.map(str::trim) == Some("never") {
-        if let Ok(spec) = crate::env::var("ORD_PAGER") {
-            return split_pager_command(&spec).is_some();
-        }
-        if let Ok(spec) = crate::env::var("PAGER") {
-            return split_pager_command(&spec).is_some();
-        }
-        return false;
-    }
-    true
-}
-
 /// Computes the shortest unique prefix length (at least `min_len`, capped at
 /// each ID's length) for every distinct ASCII ID in `ids`.
 ///
@@ -769,22 +748,6 @@ pub fn validate_pager_command(value: &str) -> Result<(), CliError> {
 
 mod progress;
 pub use progress::{format_elapsed, ProgressReporter};
-
-/// Strips ANSI CSI SGR sequences (`\x1b[...m`), preserving standalone `\x1b`
-/// bytes and all non-escape text.
-pub fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            let _ = chars.by_ref().find(|&c| c == 'm');
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
 
 mod units;
 

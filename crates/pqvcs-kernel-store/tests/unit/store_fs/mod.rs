@@ -168,3 +168,5 @@ mod part_2;
 mod remove_loose_tests;
 mod sim_pilot_tests;
 mod snapshot_tests;
+#[cfg(target_os = "linux")]
+mod syncfs_policy_tests;
