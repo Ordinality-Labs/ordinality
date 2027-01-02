@@ -174,7 +174,7 @@ fn plan_step(
     };
 
     let (target_rev, target_change) = match direction {
-        StepDirection::Prev => walk_prev(store, start_rev, steps, conflict_only)?,
+        StepDirection::Prev => walk_prev(repo, store, start_rev, steps, conflict_only)?,
         StepDirection::Next => walk_next(repo, store, view, start_rev, steps, conflict_only)?,
     };
 
@@ -216,6 +216,7 @@ fn plan_step(
 }
 
 fn walk_prev(
+    repo: &Repo,
     store: &dyn ObjectStore,
     start_rev: ObjectId,
     steps: usize,
@@ -224,7 +225,7 @@ fn walk_prev(
     let mut cur_rev = start_rev;
     let mut cur_change = load_change(store, &cur_rev)?;
     if conflict_only {
-        let mut tree_cache = TreeCache::new(store);
+        let mut tree_cache = TreeCache::with_local_stats(store, repo);
         let mut visited = HashSet::new();
         visited.insert(cur_rev.clone());
         loop {
@@ -313,7 +314,7 @@ fn walk_next(
     let mut cur_rev = start_rev;
     let mut cur_change = load_cached_or_store(store, &change_cache, &cur_rev)?;
     if conflict_only {
-        let mut tree_cache = TreeCache::new(store);
+        let mut tree_cache = TreeCache::with_local_stats(store, repo);
         let mut visited = HashSet::new();
         visited.insert(cur_rev.clone());
         loop {
