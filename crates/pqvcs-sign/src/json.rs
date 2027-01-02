@@ -30,28 +30,6 @@ pub(crate) fn parse_json(input: &str) -> Result<JsonValue, String> {
     parse_with_options(input, SIGN_JSON_OPTIONS).map_err(|err| err.to_string())
 }
 
-/// Streams a parsed [`JsonValue`] into a [`JsonWriter`].
-pub(crate) fn write_json_value<S: JsonSink>(w: &mut JsonWriter<S>, value: &JsonValue) {
-    match value {
-        JsonValue::Null => w.null(),
-        JsonValue::Bool(b) => w.bool(*b),
-        JsonValue::U64(n) => w.u64(*n),
-        JsonValue::I64(n) => w.i64(*n),
-        JsonValue::RawNumber(s) => w.str(s),
-        JsonValue::String(s) => w.str(s),
-        JsonValue::Array(items) => w.array(|arr| {
-            for item in items {
-                write_json_array_item(arr, item);
-            }
-        }),
-        JsonValue::Object(map) => w.object(|obj| {
-            for (k, v) in map {
-                write_json_object_field(obj, k, v);
-            }
-        }),
-    }
-}
-
 fn write_json_array_item<S: JsonSink>(
     arr: &mut pqvcs_kernel::json::JsonArray<'_, S>,
     value: &JsonValue,
@@ -100,13 +78,6 @@ pub(crate) fn write_json_object_field<S: JsonSink>(
             }
         }),
     }
-}
-
-/// Renders a parsed [`JsonValue`] back to minified JSON text.
-pub(crate) fn render_json_value(value: &JsonValue) -> String {
-    let mut writer = JsonWriter::new();
-    write_json_value(&mut writer, value);
-    writer.into_string()
 }
 
 /// The JSON envelope version. Additive fields do not change it; a breaking
