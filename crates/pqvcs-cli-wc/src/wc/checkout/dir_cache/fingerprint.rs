@@ -96,3 +96,24 @@ pub(in crate::wc::checkout) struct PrepassFile {
     pub(in crate::wc::checkout) observed_ns: u64,
     pub(in crate::wc::checkout) disk: Disk,
 }
+
+#[cfg(unix)]
+impl super::DirFdCache {
+    /// Returns a verified cached directory FD for `dir` (`b""` for the
+    /// working-copy root) without mutating LRU state or triggering evictions.
+    ///
+    /// Used to borrow parent directory FDs immutably across a
+    /// `std::thread::scope` parallel staging phase after the main thread has
+    /// pre-resolved all parents in the wave or batch.
+    pub(crate) fn get_cached(&self, dir: &[u8]) -> Option<std::os::fd::BorrowedFd<'_>> {
+        use std::os::fd::AsFd;
+        if dir.is_empty() {
+            return Some(self.root_fd.as_fd());
+        }
+        let &idx = self.index.get(dir)?;
+        self.slots
+            .get(idx)
+            .and_then(Option::as_ref)
+            .map(|entry| entry.fd.as_fd())
+    }
+}

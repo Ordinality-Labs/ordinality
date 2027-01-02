@@ -155,6 +155,7 @@ pub mod reason {
 
 const REPOSITORY_ALIAS: &[u8] = b"repository directory alias";
 
+pub(in crate::wc) use self::sync::stage_pool::run_scoped_stage;
 #[cfg(test)]
 use self::sync::SYNC_WORKERS;
 use self::sync::{PendingSync, SyncPool};
