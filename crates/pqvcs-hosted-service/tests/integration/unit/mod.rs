@@ -8,6 +8,7 @@ mod appliance_jwks_rotation;
 mod appliance_jwks_security;
 mod appliance_keepalive;
 mod appliance_oidc_concurrency;
+mod appliance_oidc_offlock;
 mod appliance_oidc_pruning;
 mod appliance_oidc_verified_email;
 mod appliance_saml_sp;
