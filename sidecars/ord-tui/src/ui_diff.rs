@@ -3,7 +3,10 @@
 //! All untrusted patch lines are sanitized with [`sanitize_code_line`] before
 //! tokenization, span slicing, or widget construction.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeSet;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -12,6 +15,7 @@ use ratatui::widgets::{Block, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
+use crate::config::DiffLayout;
 use crate::pane_search::{append_search_title, highlight_lines_for_search, PaneSearchState};
 use crate::sanitize::{sanitize_code_line, sanitize_display};
 use crate::theme::Theme;
@@ -68,19 +72,205 @@ pub(crate) fn build_diff_list_items(app: &App, filtered: &[usize]) -> Vec<ListIt
     }
 }
 
-/// Projects the currently selected diff file into styled Ratatui lines and exact
-/// hunk visual row offsets for `inner_width` and the active [`crate::config::DiffLayout`].
-pub(crate) fn project_selected_diff_patch(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PatchFingerprint {
+    len: usize,
+    hash: u64,
+}
+
+fn fingerprint_patch(patch: &str) -> PatchFingerprint {
+    let mut hasher = DefaultHasher::new();
+    patch.hash(&mut hasher);
+    PatchFingerprint {
+        len: patch.len(),
+        hash: hasher.finish(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DiffSelectionKey {
+    None,
+    Placeholder {
+        path: String,
+        binary: bool,
+    },
+    Patch {
+        path: String,
+        binary: bool,
+        fingerprint: PatchFingerprint,
+    },
+}
+
+impl DiffSelectionKey {
+    fn matches(
+        &self,
+        file: Option<&crate::model::DiffFile>,
+        fingerprint: Option<PatchFingerprint>,
+    ) -> bool {
+        match (self, file, fingerprint) {
+            (Self::None, None, None) => true,
+            (Self::Placeholder { path, binary }, Some(f), None) => {
+                f.patch.is_none() && *binary == f.binary && path == &f.path
+            }
+            (
+                Self::Patch {
+                    path,
+                    binary,
+                    fingerprint: cached_fp,
+                },
+                Some(f),
+                Some(fp),
+            ) => *binary == f.binary && *cached_fp == fp && path == &f.path,
+            _ => false,
+        }
+    }
+
+    fn from_selection(
+        file: Option<&crate::model::DiffFile>,
+        fingerprint: Option<PatchFingerprint>,
+    ) -> Self {
+        match (file, fingerprint) {
+            (None, _) => Self::None,
+            (Some(f), None) => Self::Placeholder {
+                path: f.path.clone(),
+                binary: f.binary,
+            },
+            (Some(f), Some(fp)) => Self::Patch {
+                path: f.path.clone(),
+                binary: f.binary,
+                fingerprint: fp,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiffProjectionKey {
+    selection: DiffSelectionKey,
+    diff_layout: DiffLayout,
+    inner_width: u16,
+    wrap_code: bool,
+    diff_hscroll: u16,
+    theme: Theme,
+    focused_hunk: Option<usize>,
+    selected_hunks: BTreeSet<usize>,
+}
+
+impl DiffProjectionKey {
+    #[allow(clippy::too_many_arguments)]
+    fn matches_geometry(
+        &self,
+        file: Option<&crate::model::DiffFile>,
+        fingerprint: Option<PatchFingerprint>,
+        diff_layout: DiffLayout,
+        inner_width: u16,
+        wrap_code: bool,
+        diff_hscroll: u16,
+        theme: &Theme,
+    ) -> bool {
+        self.diff_layout == diff_layout
+            && self.inner_width == inner_width
+            && self.wrap_code == wrap_code
+            && self.diff_hscroll == diff_hscroll
+            && self.theme == *theme
+            && self.selection.matches(file, fingerprint)
+    }
+
+    fn matches_hunk_state(
+        &self,
+        focused_hunk: Option<usize>,
+        selected_hunks: Option<&BTreeSet<usize>>,
+    ) -> bool {
+        self.focused_hunk == focused_hunk
+            && match selected_hunks {
+                Some(set) => self.selected_hunks == *set,
+                None => self.selected_hunks.is_empty(),
+            }
+    }
+}
+
+/// Cached diff projection stored on [`App`] to avoid re-running full-file syntax
+/// highlighting and intraline LCS diffing across scroll, hunk-offset, and render calls.
+#[derive(Debug)]
+pub(crate) struct CachedDiffProjection {
+    key: DiffProjectionKey,
+    projected: Arc<ProjectedDiff>,
+}
+
+fn effective_placeholder_layout(layout: DiffLayout, inner_width: u16) -> EffectiveDiffLayout {
+    match layout {
+        DiffLayout::Unified => EffectiveDiffLayout::Unified,
+        DiffLayout::SideBySide => {
+            if inner_width < crate::ui_diff_split::MIN_SPLIT_PANE_WIDTH {
+                EffectiveDiffLayout::UnifiedNarrowFallback
+            } else {
+                EffectiveDiffLayout::SideBySide
+            }
+        }
+    }
+}
+
+fn project_selected_diff_impl(
     app: &App,
     theme: &Theme,
     inner_width: u16,
-) -> ProjectedDiff {
-    match app.selected_diff_file() {
+    geometry_only: bool,
+) -> Arc<ProjectedDiff> {
+    let selected_file = app.selected_diff_file();
+    let fingerprint = selected_file
+        .and_then(|f| f.patch.as_deref())
+        .map(fingerprint_patch);
+    let (focused_hunk, selected_hunks) = if let Some(file) = selected_file
+        && file.patch.is_some()
+    {
+        if geometry_only {
+            (None, None)
+        } else {
+            (
+                app.focused_diff_hunk_number(),
+                app.diff_selected_hunks.get(&file.path),
+            )
+        }
+    } else {
+        (None, None)
+    };
+
+    if let Some(cached) = app.diff_projection_cache.borrow().as_ref()
+        && cached.key.matches_geometry(
+            selected_file,
+            fingerprint,
+            app.diff_layout,
+            inner_width,
+            app.wrap_code,
+            app.diff_hscroll,
+            theme,
+        )
+        && (geometry_only || cached.key.matches_hunk_state(focused_hunk, selected_hunks))
+    {
+        return Arc::clone(&cached.projected);
+    }
+
+    let (focused_hunk, selected_hunks) = if let Some(file) = selected_file
+        && file.patch.is_some()
+    {
+        if geometry_only {
+            (
+                app.focused_diff_hunk_number(),
+                app.diff_selected_hunks.get(&file.path),
+            )
+        } else {
+            (focused_hunk, selected_hunks)
+        }
+    } else {
+        (None, None)
+    };
+
+    let projected = match selected_file {
         Some(file) => match &file.patch {
             Some(patch) => {
                 let state = HunkRenderState {
-                    focused_hunk: app.focused_diff_hunk_number(),
-                    selected_hunks: app.diff_selected_hunks.get(&file.path),
+                    focused_hunk,
+                    selected_hunks,
                 };
                 project_patch_lines(
                     patch,
@@ -100,16 +290,7 @@ pub(crate) fn project_selected_diff_patch(
                     "(no textual patch)"
                 })],
                 hunk_row_offsets: Vec::new(),
-                effective_layout: match app.diff_layout {
-                    crate::config::DiffLayout::Unified => EffectiveDiffLayout::Unified,
-                    crate::config::DiffLayout::SideBySide => {
-                        if inner_width < crate::ui_diff_split::MIN_SPLIT_PANE_WIDTH {
-                            EffectiveDiffLayout::UnifiedNarrowFallback
-                        } else {
-                            EffectiveDiffLayout::SideBySide
-                        }
-                    }
-                },
+                effective_layout: effective_placeholder_layout(app.diff_layout, inner_width),
                 paragraph_wrap: app.wrap_code,
                 paragraph_hscroll: 0,
             },
@@ -117,25 +298,75 @@ pub(crate) fn project_selected_diff_patch(
         None => ProjectedDiff {
             lines: vec![Line::from("No diff selected.")],
             hunk_row_offsets: Vec::new(),
-            effective_layout: match app.diff_layout {
-                crate::config::DiffLayout::Unified => EffectiveDiffLayout::Unified,
-                crate::config::DiffLayout::SideBySide => {
-                    if inner_width < crate::ui_diff_split::MIN_SPLIT_PANE_WIDTH {
-                        EffectiveDiffLayout::UnifiedNarrowFallback
-                    } else {
-                        EffectiveDiffLayout::SideBySide
-                    }
-                }
-            },
+            effective_layout: effective_placeholder_layout(app.diff_layout, inner_width),
             paragraph_wrap: app.wrap_code,
             paragraph_hscroll: 0,
         },
-    }
+    };
+
+    let projected = Arc::new(projected);
+    let key = DiffProjectionKey {
+        selection: DiffSelectionKey::from_selection(selected_file, fingerprint),
+        diff_layout: app.diff_layout,
+        inner_width,
+        wrap_code: app.wrap_code,
+        diff_hscroll: app.diff_hscroll,
+        theme: theme.clone(),
+        focused_hunk,
+        selected_hunks: selected_hunks.cloned().unwrap_or_default(),
+    };
+    *app.diff_projection_cache.borrow_mut() = Some(CachedDiffProjection {
+        key,
+        projected: Arc::clone(&projected),
+    });
+    projected
+}
+
+/// Projects the currently selected diff file into styled Ratatui lines and exact
+/// hunk visual row offsets for `inner_width` and the active [`crate::config::DiffLayout`],
+/// reusing the cached projection on [`App`] when all inputs match.
+pub(crate) fn project_selected_diff_patch(
+    app: &App,
+    theme: &Theme,
+    inner_width: u16,
+) -> Arc<ProjectedDiff> {
+    project_selected_diff_impl(app, theme, inner_width, false)
+}
+
+/// Returns a cached projection for geometry-only consumers (line counts, hunk row offsets,
+/// and scroll bounds), reusing the cached entry even when only hunk focus or selection
+/// changed because hunk header prefix widths are invariant.
+pub(crate) fn project_selected_diff_geometry(
+    app: &App,
+    theme: &Theme,
+    inner_width: u16,
+) -> Arc<ProjectedDiff> {
+    project_selected_diff_impl(app, theme, inner_width, true)
+}
+
+/// Builds borrowed Ratatui [`Line`] views from cached owned lines without cloning
+/// underlying span strings.
+pub(crate) fn borrow_lines<'a>(lines: &'a [Line<'static>]) -> Vec<Line<'a>> {
+    lines
+        .iter()
+        .map(|line| {
+            let spans = line
+                .spans
+                .iter()
+                .map(|span| Span::styled(span.content.as_ref(), span.style))
+                .collect::<Vec<Span<'a>>>();
+            let mut borrowed = Line::from(spans).style(line.style);
+            borrowed.alignment = line.alignment;
+            borrowed
+        })
+        .collect()
 }
 
 /// Builds the styled patch lines for the currently selected diff file.
 pub(crate) fn build_selected_diff_patch_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
-    project_selected_diff_patch(app, theme, app.diff_right_pane_inner_width()).lines
+    project_selected_diff_patch(app, theme, app.diff_right_pane_inner_width())
+        .lines
+        .clone()
 }
 
 /// Formats the active wrap or horizontal-scroll indicator for diff/blame pane titles.

@@ -271,3 +271,55 @@ fn raw_sections() -> Vec<Vec<u8>> {
 
 mod part_1;
 mod part_2;
+
+#[test]
+fn validate_and_export_proof_bundle_avoid_redundant_decodes_and_preserve_envelope_digest() {
+    let bytes = crate::change_proof::positive_bytes();
+    let expected_full_digest = sha384(&bytes);
+    let decoded = pqvcs_wire_proofs::change_proof::decode(&bytes).expect("decode fixture");
+    assert_ne!(
+        expected_full_digest, decoded.transport_digest,
+        "full envelope_digest must remain distinct from prefix transport_digest"
+    );
+
+    let env_before = pqvcs_wire_proofs::change_proof::change_proof_envelope_decode_count();
+    let offline_cap_before = pqvcs_wire_proofs::offline_bundle::offline_capsule_read_count();
+    let cap_before = pqvcs_wire::capsule::capsule_decode_count();
+
+    let artifact = prepare_local_proof_artifact(&bytes, 0).expect("prepare local proof artifact");
+    assert_eq!(artifact.proof_digest, expected_full_digest);
+    assert_eq!(
+        pqvcs_wire_proofs::change_proof::change_proof_envelope_decode_count() - env_before,
+        1,
+        "validate_proof_bundle must decode the envelope once"
+    );
+    assert_eq!(
+        pqvcs_wire_proofs::offline_bundle::offline_capsule_read_count() - offline_cap_before,
+        0,
+        "validate_proof_bundle must not run a redundant read_offline_capsule decode"
+    );
+    assert_eq!(
+        pqvcs_wire::capsule::capsule_decode_count() - cap_before,
+        1,
+        "validate_proof_bundle must decode the capsule once inside evaluate_decoded"
+    );
+
+    let durable = crate::change_proof::positive_durable_acceptance();
+    let mut spool = MemorySpool::default();
+    let env_before = pqvcs_wire_proofs::change_proof::change_proof_envelope_decode_count();
+    let offline_cap_before = pqvcs_wire_proofs::offline_bundle::offline_capsule_read_count();
+    let cap_before = pqvcs_wire::capsule::capsule_decode_count();
+
+    let receipt = export_change_proof_bundle(&mut spool, &bytes, Profile::Strict, &durable)
+        .expect("export change proof bundle");
+    assert_eq!(receipt.envelope_digest, expected_full_digest);
+    assert_eq!(
+        pqvcs_wire_proofs::change_proof::change_proof_envelope_decode_count() - env_before,
+        1
+    );
+    assert_eq!(
+        pqvcs_wire_proofs::offline_bundle::offline_capsule_read_count() - offline_cap_before,
+        0
+    );
+    assert_eq!(pqvcs_wire::capsule::capsule_decode_count() - cap_before, 1);
+}

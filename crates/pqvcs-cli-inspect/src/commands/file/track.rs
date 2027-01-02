@@ -1,7 +1,6 @@
 //! `ord file track <PATH>... [--dry-run]`: explicitly snapshot untracked or
 //! oversized paths into `@` via `ScanInput::include` without running `ord save`.
 
-use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
@@ -13,12 +12,10 @@ use pqvcs_cli_core::helpers::load_view;
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::tree_path;
 use pqvcs_cli_core::wc::portable::NameFolding;
-use pqvcs_cli_core::wc::tree::{flatten, EmptyDirs};
+use pqvcs_cli_core::wc::state::FlatEntries;
 use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -26,7 +23,7 @@ use super::super::integrate::load_change;
 use super::super::save::{id_prefix, print_snapshot_warnings};
 use super::super::RunContext;
 use super::ignore_load::load_ignore_rules_for_paths;
-use super::{bytes_to_json_str, join_names};
+use super::{bytes_to_json_str, flatten_revision_tree_scoped, join_names};
 use crate::json;
 
 /// Arguments of `ord file track`.
@@ -52,7 +49,7 @@ pub fn track(args: &FileTrackArgs, ctx: &RunContext) -> Result<(), CliError> {
     let folding = repo.config().name_folding();
     let include = normalize_include_paths(&repo, ctx, &args.paths, folding)?;
 
-    let before_entries = current_tracked_paths(&repo, repo.store(), &idx)?;
+    let before_entries = current_tracked_entries(&repo, repo.store(), &idx, &include, folding)?;
     validate_track_targets(&repo, &before_entries, &include, folding)?;
 
     let (report, mut bridge) = pqvcs_cli_engine::commands::prepare_allowing_rebase(
@@ -60,7 +57,7 @@ pub fn track(args: &FileTrackArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
     print_snapshot_warnings(ctx, &report);
 
-    let after_entries = current_tracked_paths(&repo, repo.store(), &idx)?;
+    let after_entries = current_tracked_entries(&repo, repo.store(), &idx, &include, folding)?;
     let tracked = collect_newly_tracked(&before_entries, &after_entries, &include, folding);
 
     super::super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(
@@ -88,21 +85,31 @@ fn track_dry_run(args: &FileTrackArgs, ctx: &RunContext) -> Result<(), CliError>
     let idx = super::super::open_index_read_only(&repo)?;
     let folding = repo.config().name_folding();
     let include = normalize_include_paths(&repo, ctx, &args.paths, folding)?;
+    track_dry_run_with_store(&repo, repo.store(), &idx, &include, folding, ctx)
+}
 
-    let before_entries = current_tracked_paths(&repo, repo.store(), &idx)?;
-    validate_track_targets(&repo, &before_entries, &include, folding)?;
+pub(super) fn track_dry_run_with_store(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &crate::ops::OpIndex,
+    include: &[Vec<u8>],
+    folding: NameFolding,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
+    let before_entries = current_tracked_entries(repo, store, idx, include, folding)?;
+    validate_track_targets(repo, &before_entries, include, folding)?;
 
-    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let scan = scan_revision_with_store(&repo, &idx, &include, &overlay)?;
+    let overlay = ScanOverlayStore::new(store, repo.config().hash);
+    let scan = scan_revision_with_store(repo, idx, include, &overlay)?;
     let after_entries = match &scan.changed {
         Some((view, _)) => {
             let wc = repo.workspace_working_copy(view)?;
             let change = load_change(&overlay, wc)?;
-            flatten_paths(&overlay, &change.tree)?
+            flatten_revision_tree_scoped(&overlay, &change.tree, include, folding)?
         }
         None => before_entries.clone(),
     };
-    let tracked = collect_newly_tracked(&before_entries, &after_entries, &include, folding);
+    let tracked = collect_newly_tracked(&before_entries, &after_entries, include, folding);
     emit_track_output(ctx, true, None, &tracked)
 }
 
@@ -125,11 +132,13 @@ fn normalize_include_paths(
         .collect()
 }
 
-fn current_tracked_paths(
+pub(super) fn current_tracked_entries(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &crate::ops::OpIndex,
-) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    include: &[Vec<u8>],
+    folding: NameFolding,
+) -> Result<FlatEntries, CliError> {
     let view_id = idx
         .current_view()
         .cloned()
@@ -139,23 +148,12 @@ fn current_tracked_paths(
     let view = load_view(store, &view_id)?;
     let wc = repo.workspace_working_copy(&view)?;
     let change = load_change(store, wc)?;
-    flatten_paths(store, &change.tree)
-}
-
-fn flatten_paths(
-    store: &dyn ObjectStore,
-    tree_id: &ObjectId,
-) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let bytes = store.get(tree_id)?;
-    let tree = Tree::decode(&bytes).map_err(KernelError::from)?;
-    let mut map = std::collections::BTreeMap::new();
-    flatten(store, &tree, &mut map, None, EmptyDirs::Omit)?;
-    Ok(map.into_keys().collect())
+    flatten_revision_tree_scoped(store, &change.tree, include, folding)
 }
 
 fn validate_track_targets(
     repo: &Repo,
-    tracked: &BTreeSet<Vec<u8>>,
+    tracked: &FlatEntries,
     include: &[Vec<u8>],
     folding: NameFolding,
 ) -> Result<(), CliError> {
@@ -165,7 +163,7 @@ fn validate_track_targets(
             continue;
         }
         let already_tracked = tracked
-            .iter()
+            .keys()
             .any(|p| tree_path::path_matches_prefix(p, rel, folding));
         let disk_path = resolve_disk_path(repo.root(), rel, folding);
         let meta = disk_path
@@ -222,20 +220,20 @@ fn resolve_disk_path(root: &std::path::Path, rel: &[u8], folding: NameFolding) -
 }
 
 fn collect_newly_tracked(
-    before: &BTreeSet<Vec<u8>>,
-    after: &BTreeSet<Vec<u8>>,
+    before: &FlatEntries,
+    after: &FlatEntries,
     include: &[Vec<u8>],
     folding: NameFolding,
 ) -> Vec<Vec<u8>> {
     after
-        .iter()
+        .keys()
         .filter(|path| {
-            !before.contains(*path)
+            !before.contains_key(*path)
                 && include
                     .iter()
                     .any(|prefix| tree_path::path_matches_prefix(path, prefix, folding))
         })
-        .cloned()
+        .map(<[u8]>::to_vec)
         .collect()
 }
 

@@ -600,6 +600,22 @@ for (const [alias, needle] of [
   if (alias === '/assets/site-try.js' && res.text.includes('OrdCliEnvelope')) {
     errors.push(`GET ${fp}: must not bundle unused OrdCliEnvelope`);
   }
+  if (alias === '/assets/site-docs.js') {
+    for (const key of ['who', 'proof-verify', 'pqvcs-sign', 'config', 'git-mapping', 'ord-mcp']) {
+      if (!res.text.includes(`"${key}":`)) errors.push(`GET ${fp}: missing expected /docs/ fixture key ${key}`);
+    }
+    for (const omitted of ['init-no-git', 'editors-vscode']) {
+      if (res.text.includes(`"${omitted}":`)) errors.push(`GET ${fp}: must not include unused fixture key ${omitted}`);
+    }
+  }
+  if (alias === '/assets/site-status.js') {
+    for (const key of ['git-mapping', 'who', 'undo', 'proof-verify', 'pqvcs-sign', 'ord-tui', 'ord-mcp', 'editors-vscode', 'editors-neovim', 'docs-prototypes']) {
+      if (!res.text.includes(`"${key}":`)) errors.push(`GET ${fp}: missing expected /status/ fixture key ${key}`);
+    }
+    for (const omitted of ['init-no-git', 'config']) {
+      if (res.text.includes(`"${omitted}":`)) errors.push(`GET ${fp}: must not include unused fixture key ${omitted}`);
+    }
+  }
 }
 
 const method405 = await check('/', 'POST');

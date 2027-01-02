@@ -20,7 +20,7 @@ use super::super::log::print_paged;
 use super::super::wc_overlay::resolve_read_only_revision;
 use super::super::{open_index_read_only, RunContext};
 use super::{
-    bytes_to_json_str, flatten_revision_tree, matches_any_filter, normalize_path_filters,
+    bytes_to_json_str, flatten_revision_tree_scoped, matches_any_filter, normalize_path_filters,
     resolve_path_filters, FileSearchArgs,
 };
 use crate::display::{escape, shell_quote};
@@ -28,6 +28,7 @@ use crate::error::CliError;
 use crate::json;
 use crate::repo::LockMode;
 use crate::term::Style;
+use crate::wc::portable::NameFolding;
 use pqvcs_cli_wc::wc::overlay::ReadOnlyOverlayStore;
 
 /// Upper bound on concurrent file-search workers to match the workspace's
@@ -138,33 +139,58 @@ fn search_with_workers(
     let resolved =
         resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &filters, bridge)?;
     let rev_id = resolved.rev_id;
-    let change = load_change(&resolved.overlay, &rev_id)?;
-    let entries = flatten_revision_tree(&resolved.overlay, &change.tree)?;
-    let resolved_filters = resolve_path_filters(&entries, &filters, folding)?;
-
     // Freeze the overlay into a lock-free `Sync` read-only view now that no
     // further overlay writes will occur.
     let store: Arc<ReadOnlyOverlayStore<FsStore>> =
         Arc::new(resolved.overlay.into_read_only(repo.store().clone()));
+    search_from_store(
+        store,
+        &rev_id,
+        args,
+        matcher,
+        &filters,
+        folding,
+        max_workers,
+        ctx,
+        #[cfg(test)]
+        stats,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn search_from_store<S: ObjectStore + Send + Sync + 'static>(
+    store: Arc<S>,
+    rev_id: &ObjectId,
+    args: &FileSearchArgs,
+    matcher: Arc<PatternMatcher>,
+    filters: &[Vec<u8>],
+    folding: NameFolding,
+    max_workers: usize,
+    ctx: &RunContext,
+    #[cfg(test)] stats: &mut SearchDispatchStats,
+) -> Result<(), CliError> {
+    let change = load_change(store.as_ref(), rev_id)?;
+    let entries = flatten_revision_tree_scoped(store.as_ref(), &change.tree, filters, folding)?;
+    let resolved_filters = resolve_path_filters(&entries, filters, folding)?;
 
     // Pre-filter sorted tree entries into ordered scan candidates and
     // conflicted paths before dispatching parallel batches.
     let mut candidates: Vec<SearchCandidate> = Vec::new();
     let mut skipped_conflicted: Vec<Vec<u8>> = Vec::new();
-    for (path, entry) in entries {
-        if !matches_any_filter(&path, &resolved_filters) {
+    for (path, entry) in entries.iter() {
+        if !matches_any_filter(path, &resolved_filters) {
             continue;
         }
         if entry.kind == EntryKind::Conflict {
-            skipped_conflicted.push(path);
+            skipped_conflicted.push(path.to_vec());
             continue;
         }
         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
             continue;
         }
         candidates.push(SearchCandidate {
-            path,
-            target: entry.target,
+            path: path.to_vec(),
+            target: entry.target.clone(),
         });
     }
 

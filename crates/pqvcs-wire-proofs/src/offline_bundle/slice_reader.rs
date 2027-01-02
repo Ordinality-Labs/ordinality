@@ -84,6 +84,27 @@ impl<'a> SliceCursor<'a> {
     }
 }
 
+#[doc(hidden)]
+pub use pqvcs_wire::capsule::capsule_decode_count;
+
+#[doc(hidden)]
+pub fn artifact_hex(bytes: &[u8]) -> String {
+    fn digit(nibble: u8) -> char {
+        let byte = if nibble < 10 {
+            b'0'.saturating_add(nibble)
+        } else {
+            b'a'.saturating_add(nibble.saturating_sub(10))
+        };
+        char::from(byte)
+    }
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for byte in bytes {
+        out.push(digit(byte >> 4));
+        out.push(digit(byte & 0x0f));
+    }
+    out
+}
+
 pub(super) fn read_offline_capsule_slice(
     slice: &[u8],
     profile: Profile,
@@ -317,6 +338,19 @@ pub(super) fn read_offline_capsule_slice(
 
 thread_local! {
     static CHANGE_PROOF_BUNDLE_READ_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static OFFLINE_CAPSULE_READ_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn record_offline_capsule_read() {
+    OFFLINE_CAPSULE_READ_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// Total number of `read_offline_capsule` invocations on the current thread.
+/// Used by regression tests to ensure offline bundle verifiers do not scan
+/// embedded capsules redundantly.
+#[doc(hidden)]
+pub fn offline_capsule_read_count() -> u64 {
+    OFFLINE_CAPSULE_READ_COUNT.with(std::cell::Cell::get)
 }
 
 /// Total number of `read_change_proof_bundle` invocations on the current

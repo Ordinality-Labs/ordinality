@@ -248,7 +248,7 @@ const interactiveMarketingRoutes = new Set([
   '/docs/',
   '/status/',
 ]);
-const cliFixtureRoutes = new Set(['/try/', '/docs/', '/status/']);
+const cliFixtureRoutes = new Set(['/try/']);
 const indexableHtmlPaths = Object.keys(expectedJsonLdTypes);
 
 function assertNoLegacyInternalLinks(html, pagePath) {

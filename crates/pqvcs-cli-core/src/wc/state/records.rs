@@ -468,7 +468,7 @@ impl<V> DoubleEndedIterator for ArenaIterMut<'_, V> {
 
 impl<V> ExactSizeIterator for ArenaIterMut<'_, V> {}
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ArenaKeys<'a, V> {
     path_bytes: &'a [u8],
     inner: std::slice::Iter<'a, (PathSpan, V)>,
