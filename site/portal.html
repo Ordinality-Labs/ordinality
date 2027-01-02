@@ -14,32 +14,121 @@
 </section>
 
 <section class="wrap band" id="license-portal" data-billing-mode="{{billing_mode}}" data-billing-api="{{billing_api}}">
-  <div id="portal-preview-gate" class="card preview-gate" data-billing-preview{{preview_gate_hidden}}>
-    <div class="portal-preview-copy">
-      <div class="micro">Preview contact mode &middot; Online portal offline</div>
-      <h2>Online License Portal sign-in is disabled during preview mode</h2>
-      <p class="fine">Self-serve portal authentication and Stripe Customer Portal sessions are currently disabled while Ordinality is in early developer preview. Signed Pilot, Team, or Enterprise <code>license.txt</code> files, renewals, or seat changes are issued via <a href="mailto:enterprise@ordinality.dev?subject=Ordinality%20License%20Portal%20Request">enterprise@ordinality.dev</a>.</p>
-      <div class="form-actions">
-        <a class="btn" href="mailto:enterprise@ordinality.dev?subject=Ordinality%20License%20Portal%20Request">Email enterprise@ordinality.dev</a>
-        <a class="btn outline" href="#offline-license-install">Jump to offline install commands</a>
+  <div id="portal-preview-gate" class="card preview-gate portal-preview-workspace" data-billing-preview{{preview_gate_hidden}}>
+    <div class="portal-preview-split">
+      <div class="portal-preview-sim">
+        <div class="micro">Interactive preview simulator</div>
+        <h2 class="sr-only">Online License Portal sign-in is disabled during preview mode</h2>
+        <p class="fine">Online sign-in is disabled in preview mode. Simulate a license configuration below to preview quotas and generate an offline install command.</p>
+
+        <div class="portal-seg-group portal-preset-group" role="group" aria-label="License fixture presets">
+          <button type="button" class="portal-seg-btn" data-preview-preset="pilot-30d" data-license-id="PREVIEW-PILOT-30D" data-tier="Pilot" data-seats="5" data-repos="3" data-expiry="30" aria-pressed="false">Pilot 30d</button>
+          <button type="button" class="portal-seg-btn" data-preview-preset="team-10" data-license-id="PREVIEW-TEAM-10" data-tier="Team" data-seats="10" data-repos="10" data-expiry="365" aria-pressed="false">Team 10</button>
+          <button type="button" class="portal-seg-btn" data-preview-preset="team-25" data-license-id="PREVIEW-TEAM-25" data-tier="Team" data-seats="25" data-repos="15" data-expiry="365" aria-pressed="true">Team 25</button>
+          <button type="button" class="portal-seg-btn" data-preview-preset="expiring-soon" data-license-id="PREVIEW-EXPIRING-7D" data-tier="Team" data-seats="25" data-repos="15" data-expiry="7" aria-pressed="false">Expiring soon</button>
+        </div>
+
+        <div class="portal-preview-inputs">
+          <div class="form-field">
+            <label for="portal-preview-seats">Seats</label>
+            <input id="portal-preview-seats" type="number" min="1" max="50" step="1" value="25" inputmode="numeric">
+          </div>
+          <div class="form-field">
+            <label for="portal-preview-repos">Repositories</label>
+            <input id="portal-preview-repos" type="number" min="1" max="50" step="1" value="15" inputmode="numeric">
+          </div>
+          <div class="form-field">
+            <label for="portal-preview-expiry">Expiry horizon</label>
+            <select id="portal-preview-expiry">
+              <option value="7">7 days</option>
+              <option value="30">30 days</option>
+              <option value="90">90 days</option>
+              <option value="365" selected>365 days</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <a id="portal-preview-mailto" class="btn" href="mailto:enterprise@ordinality.dev?subject=Ordinality%20Team%20License%20Request%20(25%20seats%2C%2015%20repos)">Email enterprise@ordinality.dev (25 seats, 15 repos)</a>
+        </div>
+      </div>
+
+      <div class="portal-preview-builder">
+        <div class="portal-builder-box">
+          <div class="micro">Offline install command builder</div>
+
+          <div class="portal-seg-group portal-mode-group" role="group" aria-label="Install mode">
+            <button type="button" id="portal-cmd-mode-local" class="portal-seg-btn portal-mode-btn" data-install-mode="local" aria-pressed="true">Local file replacement</button>
+            <button type="button" id="portal-cmd-mode-remote" class="portal-seg-btn portal-mode-btn" data-install-mode="remote" aria-pressed="false">Remote HTTPS hot reload</button>
+          </div>
+
+          <div class="portal-builder-fields">
+            <div class="form-field">
+              <label for="portal-cmd-license-file">License file</label>
+              <input id="portal-cmd-license-file" type="text" value="./license.txt" spellcheck="false" autocomplete="off">
+            </div>
+            <div class="form-field" data-install-local-field>
+              <label for="portal-cmd-appliance-dir">Appliance dir</label>
+              <input id="portal-cmd-appliance-dir" type="text" value="/var/lib/ordinality" spellcheck="false" autocomplete="off">
+            </div>
+            <div class="form-field" data-install-remote-field hidden>
+              <label for="portal-cmd-admin-endpoint">Admin endpoint</label>
+              <input id="portal-cmd-admin-endpoint" type="text" value="https://appliance.internal:8448" spellcheck="false" autocomplete="off">
+            </div>
+            <div class="form-field" data-install-remote-field hidden>
+              <label for="portal-cmd-ca-cert">CA cert</label>
+              <input id="portal-cmd-ca-cert" type="text" value="/etc/ordinality/ca.der" spellcheck="false" autocomplete="off">
+            </div>
+            <div class="form-field" data-install-remote-field hidden>
+              <label for="portal-cmd-credentials">Credentials</label>
+              <input id="portal-cmd-credentials" type="text" value="/etc/ordinality/operator-credentials.conf" spellcheck="false" autocomplete="off">
+            </div>
+          </div>
+
+          <label class="portal-checkbox-row" data-install-local-field>
+            <input id="portal-cmd-promote" type="checkbox" checked>
+            <code>--promote-production</code>
+          </label>
+
+          <div class="snippet">
+            <div class="row"><span class="micro">CLI command</span><button class="copy" type="button" data-copy-target="portal-cmd-output" aria-label="Copy offline license-install command" hidden>Copy</button></div>
+            <pre><code id="portal-cmd-output">pqvcs-appliance license-install \
+  --license-file ./license.txt \
+  --appliance-dir /var/lib/ordinality \
+  --promote-production</code></pre>
+            <span class="sr-only" role="status" aria-live="polite"></span>
+          </div>
+        </div>
       </div>
     </div>
 
-    <div class="portal-preview-eval">
-      <div class="micro">Local evaluation &middot; No signed license needed</div>
-      <h3>Quick offline bootstrap</h3>
-      <div class="snippet">
-        <div class="row"><span class="micro">Local evaluation pilot</span><button class="copy" type="button" aria-label="Copy local evaluation pilot command" hidden>Copy</button></div>
-        <pre><code>pqvcs-appliance bootstrap --local-evaluation-pilot</code></pre>
-        <span class="sr-only" role="status" aria-live="polite"></span>
+    <div class="portal-preview-table-strip">
+      <div class="portal-preview-table-head">
+        <h3 class="micro">Simulated offline artifact (PREVIEW-UNSIGNED)</h3>
       </div>
-      <div class="portal-preview-options">
-        <h4>Available during preview</h4>
-        <ul class="portal-preview-list">
-          <li>Run local evaluation pilot without waiting on a signed license</li>
-          <li>Request signed Pilot, Team, or Enterprise <code>license.txt</code> files by email</li>
-          <li>Install and hot-reload signed licenses offline with zero downtime</li>
-        </ul>
+      <div class="portal-table-wrap" tabindex="0" role="region" aria-label="Simulated preview licenses">
+        <table class="portal-table" aria-label="Simulated preview licenses">
+          <thead>
+            <tr>
+              <th scope="col">License ID</th>
+              <th scope="col">Tier</th>
+              <th scope="col">Quotas</th>
+              <th scope="col">Expires (UTC)</th>
+              <th scope="col">Status</th>
+              <th scope="col">Artifact</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code id="portal-preview-id">PREVIEW-TEAM-25</code></td>
+              <td id="portal-preview-tier">Team</td>
+              <td id="portal-preview-quotas">25 seats / 15 repos</td>
+              <td><code id="portal-preview-expires">2028-01-02</code></td>
+              <td><span id="portal-preview-status" class="portal-status-tag">PREVIEW-UNSIGNED &middot; Active</span></td>
+              <td><button type="button" id="portal-preview-download" class="btn outline portal-preview-dl-btn">Download sample license.txt</button></td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
   </div>
