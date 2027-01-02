@@ -16,6 +16,7 @@ pub mod app_ops;
 mod app_ops_worker;
 mod app_overlays;
 mod app_picker;
+mod app_pr_review;
 mod app_remote;
 mod app_remote_worker;
 mod app_status_preview;

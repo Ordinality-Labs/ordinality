@@ -145,6 +145,8 @@ class CheckPeImportsTests(unittest.TestCase):
                     "--forbid-eager",
                     "shell32.dll",
                     "--forbid-eager",
+                    "userenv.dll",
+                    "--forbid-eager",
                     "ws2_32.dll",
                     "--require-delayload",
                     "ws2_32.dll",
@@ -213,6 +215,35 @@ class CheckPeImportsTests(unittest.TestCase):
             self.assertIn("forbidden eager PE import found: ws2_32.dll", res.stderr)
             self.assertIn("required delay-load PE import missing: ws2_32.dll", res.stderr)
 
+    def test_eager_userenv_fails_case_insensitively(self) -> None:
+        raw = build_synthetic_pe(
+            eager_dlls=["KERNEL32.dll", "USERENV.dll"],
+            delay_dlls=["WS2_32.dll"],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "ord.exe"
+            exe.write_bytes(raw)
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--forbid-eager",
+                    "shell32.dll",
+                    "--forbid-eager",
+                    "userenv.dll",
+                    "--forbid-eager",
+                    "ws2_32.dll",
+                    "--require-delayload",
+                    "ws2_32.dll",
+                    str(exe),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("forbidden eager PE import found: userenv.dll", res.stderr)
+
     def test_pe32_va_based_delay_load_parses(self) -> None:
         raw = build_synthetic_pe(
             eager_dlls=["KERNEL32.dll"],
@@ -236,15 +267,35 @@ class CheckPeImportsTests(unittest.TestCase):
             self.assertTrue(any("file not found" in e for e in missing_errors))
 
     def test_release_workflows_enforce_windows_pe_import_checks(self) -> None:
-        for rel in (".github/workflows/release.yml", ".github/workflows/preview-release.yml"):
+        for rel, expected_invocations in (
+            (".github/workflows/release.yml", 1),
+            (".github/workflows/preview-release.yml", 2),
+        ):
             text = (ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn("scripts/check-pe-imports.py", text, f"{rel} must invoke check-pe-imports.py")
-            self.assertIn("--forbid-eager shell32.dll", text, f"{rel} must forbid eager shell32.dll")
-            self.assertIn("--forbid-eager ws2_32.dll", text, f"{rel} must forbid eager ws2_32.dll")
-            self.assertIn(
-                "--require-delayload ws2_32.dll",
-                text,
-                f"{rel} must require delay-loaded ws2_32.dll",
+            self.assertEqual(
+                text.count("scripts/check-pe-imports.py"),
+                expected_invocations,
+                f"{rel} must invoke check-pe-imports.py {expected_invocations} time(s)",
+            )
+            self.assertEqual(
+                text.count("--forbid-eager shell32.dll"),
+                expected_invocations,
+                f"{rel} must forbid eager shell32.dll in every Windows PE check",
+            )
+            self.assertEqual(
+                text.count("--forbid-eager userenv.dll"),
+                expected_invocations,
+                f"{rel} must forbid eager userenv.dll in every Windows PE check",
+            )
+            self.assertEqual(
+                text.count("--forbid-eager ws2_32.dll"),
+                expected_invocations,
+                f"{rel} must forbid eager ws2_32.dll in every Windows PE check",
+            )
+            self.assertEqual(
+                text.count("--require-delayload ws2_32.dll"),
+                expected_invocations,
+                f"{rel} must require delay-loaded ws2_32.dll in every Windows PE check",
             )
 
 

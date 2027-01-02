@@ -298,6 +298,9 @@ impl App {
             Tab::Diff => Some(&mut self.diff_hscroll),
             Tab::Blame => Some(&mut self.blame_hscroll),
             Tab::Conflicts => Some(&mut self.conflict_hscroll),
+            Tab::PullRequests if self.pr_detail_view == crate::model_remote::PrDetailView::Diff => {
+                Some(&mut self.pr_diff_hscroll)
+            }
             _ => None,
         }
     }
@@ -354,6 +357,8 @@ impl App {
             self.refresh_pane_search_on_content_change(Tab::Conflicts);
         } else if self.active_tab == Tab::Blame {
             self.ensure_blame_line_visible();
+        } else if self.active_tab == Tab::PullRequests {
+            self.refresh_pane_search_on_content_change(Tab::PullRequests);
         }
     }
 
@@ -361,10 +366,14 @@ impl App {
         self.diff_layout = self.diff_layout.toggle();
         self.diff_hscroll = 0;
         self.conflict_hscroll = 0;
+        self.pr_diff_hscroll = 0;
         self.clear_cached_pane_scroll_bounds();
         self.resync_diff_scroll_after_wrap_toggle();
         self.resync_conflict_scroll_after_layout_change();
-        if matches!(self.active_tab, Tab::Diff | Tab::Conflicts) {
+        if matches!(
+            self.active_tab,
+            Tab::Diff | Tab::Conflicts | Tab::PullRequests
+        ) {
             self.refresh_pane_search_on_content_change(self.active_tab);
         }
         let prefix = if self.active_tab == Tab::Conflicts {

@@ -246,7 +246,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         )
         self.assertIn("scripts/check-archive-bin-allowlist.py --print-provider-packages @activePrCorePackages", check_ps1)
 
-        workflow = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow = (CHECK_WORKFLOW.parent / "macos-checks.yml").read_text(encoding="utf-8")
         self.assertIn("macos_target_args=(--tests)", workflow)
         self.assertNotIn("--print-bins", workflow)
         self.assertIn(
@@ -377,7 +377,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             self.assertEqual(deps.get("transitive-dev"), ["transitive-dev-bin"])
 
     def test_macos_tested_packages_required_bins_are_all_built_by_macos_print_bins(self) -> None:
-        workflow = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow = (CHECK_WORKFLOW.parent / "macos-checks.yml").read_text(encoding="utf-8")
         lines = workflow.splitlines()
         pkg_args: list[str] = []
         in_block = False

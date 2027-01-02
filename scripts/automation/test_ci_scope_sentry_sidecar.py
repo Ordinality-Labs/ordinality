@@ -179,18 +179,20 @@ class SentrySidecarCiScopeTest(CiScopeTestBase):
             "cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings",
             "cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml",
         )
-        for job_name, expected_runner in (
-            ("linux_sentry_sidecar", "ubuntu-latest"),
-            ("windows_sentry_sidecar", "windows-latest"),
+        satellites_text = (CHECK_WORKFLOW.parent / "linux-satellites.yml").read_text(encoding="utf-8")
+        windows_text = (CHECK_WORKFLOW.parent / "windows-checks.yml").read_text(encoding="utf-8")
+        for job_name, wf_text, expected_runner in (
+            ("linux_sentry_sidecar", satellites_text, "ubuntu-latest"),
+            ("windows_sentry_sidecar", windows_text, "windows-latest"),
         ):
             with self.subTest(job=job_name):
-                body = extract_workflow_job_body(workflow_text, job_name)
+                body = extract_workflow_job_body(wf_text, job_name)
                 lines = {line.strip() for line in body.splitlines()}
                 self.assertIn(f"runs-on: {expected_runner}", lines)
                 self.assertIn("CARGO_PROFILE_DEV_STRIP: symbols", lines)
                 self.assertIn("CARGO_PROFILE_TEST_STRIP: symbols", lines)
                 self.assertIn(
-                    "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sentry_sidecar == 'true'",
+                    "if: inputs.skip != 'true' && inputs.sentry_sidecar == 'true'",
                     lines,
                 )
                 self.assertIn("uses: ./actions/setup-rust-toolchain", lines)
@@ -243,11 +245,11 @@ class SentrySidecarCiScopeTest(CiScopeTestBase):
         self.assertIsNotNone(linux_needs)
         assert linux_needs is not None
         self.assertIn(
-            "linux_sentry_sidecar",
+            "linux_satellites",
             [item.strip() for item in linux_needs.group(1).split(",")],
         )
 
-        windows_body = extract_workflow_job_body(workflow_text, "windows")
+        windows_body = extract_workflow_job_body(windows_text, "windows_verify")
         windows_needs = re.search(r"^    needs:\s*\[([^\]]+)\]", windows_body, flags=re.MULTILINE)
         self.assertIsNotNone(windows_needs)
         assert windows_needs is not None
@@ -256,19 +258,8 @@ class SentrySidecarCiScopeTest(CiScopeTestBase):
             [item.strip() for item in windows_needs.group(1).split(",")],
         )
 
-        linux_gate_script = self.extract_linux_gate_script(linux_body)
-
-        windows_gate_match = re.search(
-            r"^      - name: Require Windows checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            windows_body,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(windows_gate_match)
-        assert windows_gate_match is not None
-        windows_gate_script = "\n".join(
-            line[10:] if line.startswith(" " * 10) else line
-            for line in windows_gate_match.group(1).splitlines()
-        )
+        linux_gate_script = (CHECK_WORKFLOW.parents[2] / "scripts" / "ci-gate-linux.sh").read_text(encoding="utf-8")
+        windows_gate_script = (CHECK_WORKFLOW.parents[2] / "scripts" / "ci-gate-windows.sh").read_text(encoding="utf-8")
 
         linux_base = {
             "EVENT_NAME": "pull_request",

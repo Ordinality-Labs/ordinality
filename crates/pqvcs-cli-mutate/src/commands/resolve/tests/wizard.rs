@@ -222,7 +222,7 @@ fn wizard_tty_accepts_base_add_and_numeric_side_inputs() {
 
 #[test]
 fn styled_preview_header_and_wizard_preserve_strip_ansi_parity() {
-    use crate::term::{Presentation, Style, TimeFormat};
+    use crate::term::{Presentation, Style};
 
     let (work, _keys, _env, plain_ctx) = setup_repo_with_conflicts("wizard-style-parity", vec![]);
     let repo = Repo::open(&work.path, LockMode::Write).unwrap();
@@ -295,10 +295,7 @@ fn styled_preview_header_and_wizard_preserve_strip_ansi_parity() {
     let colored_ctx = plain_ctx.clone().with_presentation(Presentation {
         color: true,
         stderr_color: true,
-        pager: false,
-        time: TimeFormat::Utc,
-        json: false,
-        verbosity: crate::term::Verbosity::Normal,
+        ..Presentation::plain()
     });
 
     let mut in_plain = Cursor::new(b"p\ns\n" as &[u8]);
