@@ -3,6 +3,7 @@
 use crate::client_ext::SplitOptions;
 use crate::command_palette::CommandPaletteModal;
 use crate::model::UndoPlanData;
+use crate::model_remote::{PrMergeParams, PrReplyParams, PrResolveThreadParams, PrReviewParams};
 use crate::worker::{CancelSlot, RequestId};
 
 /// Active modal overlay blocking normal tab navigation until confirmed or canceled.
@@ -324,6 +325,14 @@ pub enum PromptAction {
         stack: bool,
         draft: bool,
     },
+    PrReviewBody {
+        number: u64,
+        action: String,
+    },
+    PrReplyBody {
+        number: u64,
+        thread_id: String,
+    },
     AdHocCommand,
     CustomCommandPrompt {
         command_id: String,
@@ -538,6 +547,8 @@ pub enum PickerAction {
     PullMode,
     PushMode,
     PrCreateMode,
+    PrReviewVerdict { number: u64 },
+    PrMergeMode { number: u64 },
     AgentRollbackTarget { run_id: String },
     AgentCompareSelect { first_run: String },
     RunCommand,
@@ -670,6 +681,10 @@ pub enum ConfirmAction {
         number: u64,
         undo: bool,
     },
+    PrReview(PrReviewParams),
+    PrReply(PrReplyParams),
+    PrResolveThread(PrResolveThreadParams),
+    PrMerge(PrMergeParams),
     AgentClose {
         run_id: String,
         snapshot: bool,

@@ -290,7 +290,7 @@ class PartitionNextestArchiveTests(unittest.TestCase):
         self.assertEqual(len(heavy_shards), 4)
 
     def test_workflow_and_scripts_use_fast_zstd_and_partitioned_shard_artifacts(self) -> None:
-        workflow = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow = "\n".join((CHECK_WORKFLOW.parent / n).read_text(encoding="utf-8") for n in ("check.yml", "windows-checks.yml", "macos-checks.yml"))
         check_sh = read_check_sh_text(CHECK_SH)
         check_ps1 = read_check_ps1_text(CHECK_PS1)
 
@@ -340,6 +340,7 @@ class PartitionNextestArchiveTests(unittest.TestCase):
                 "fake_git",
                 "filter_process",
                 "ord",
+                "pqvcs-appliance",
                 "pqvcs-hosted-service",
                 "pqvcs-sign",
                 "probe_git",
@@ -463,9 +464,9 @@ class PartitionNextestArchiveTests(unittest.TestCase):
             self.assertEqual(len(hosted_shards), 1)
             hosted_shard_id, hosted_info = hosted_shards[0]
             expected_bins = (
-                ["ord", "pqvcs-hosted-service", "pqvcs-sign"]
+                ["ord", "pqvcs-appliance", "pqvcs-hosted-service", "pqvcs-sign"]
                 if hosted_shard_id == "4"
-                else ["ord", "pqvcs-hosted-service"]
+                else ["ord", "pqvcs-appliance", "pqvcs-hosted-service"]
             )
             self.assertEqual(hosted_info["packaged_bins"], expected_bins)
             self.assertGreater(int(hosted_info["dropped_file_count"]), 0)
@@ -765,7 +766,7 @@ class PartitionNextestArchiveTests(unittest.TestCase):
             self.assertTrue(out_zst.is_file())
 
     def test_workflow_direct_target_packaging_and_macos_affinity_capping(self) -> None:
-        workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        workflow = "\n".join((ROOT / ".github" / "workflows" / n).read_text(encoding="utf-8") for n in ("check.yml", "windows-checks.yml", "macos-checks.yml"))
         for needle in (
             '--binaries-metadata-json "${RUNNER_TEMP}/linux-binaries-metadata.json"',
             '--cargo-metadata "${RUNNER_TEMP}/linux-cargo-metadata.json"',

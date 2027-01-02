@@ -112,10 +112,20 @@ def _make_pr(
     author: str = "contributor",
     head_ref: str = "feat/clean-pr",
     head_sha: str | None = None,
+    head_repo: str | None = "Ordinality-Labs/ordinality",
+    base_repo: str | None = "Ordinality-Labs/ordinality",
     merge_state_status: str | None = "CLEAN",
     mergeable_state: str | None = None,
 ) -> dict[str, Any]:
     sha = head_sha or f"{number:040x}"
+    head: dict[str, Any] = {
+        "ref": head_ref,
+        "sha": sha,
+        "repo": {"full_name": head_repo} if head_repo is not None else None,
+    }
+    base: dict[str, Any] = {"ref": "main"}
+    if base_repo is not None:
+        base["repo"] = {"full_name": base_repo}
     pr: dict[str, Any] = {
         "number": number,
         "title": f"PR #{number}",
@@ -123,7 +133,8 @@ def _make_pr(
         "draft": draft,
         "labels": [{"name": name} for name in (labels if labels is not None else ["dequeued"])],
         "user": {"login": author},
-        "head": {"ref": head_ref, "sha": sha},
+        "head": head,
+        "base": base,
     }
     if merge_state_status is not None:
         pr["mergeStateStatus"] = merge_state_status
@@ -192,6 +203,7 @@ def _make_tracker_comment(
     head_sha: str,
     attempts: int,
     exhausted: bool = False,
+    author: str | None = "github-actions[bot]",
 ) -> dict[str, Any]:
     lines = [
         reconciler.COMMENT_MARKER,
@@ -201,7 +213,10 @@ def _make_tracker_comment(
     if exhausted:
         lines.append(reconciler.EXHAUSTED_MARKER)
     lines.append("Tracker status")
-    return {"id": comment_id, "body": "\n".join(lines) + "\n"}
+    comment: dict[str, Any] = {"id": comment_id, "body": "\n".join(lines) + "\n"}
+    if author is not None:
+        comment["user"] = {"login": author}
+    return comment
 
 
 class MergifyPayloadParsingTest(unittest.TestCase):

@@ -16,9 +16,9 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts.automation.harness_helpers import parse_kv, read_check_sh_text
+    from scripts.automation.harness_helpers import parse_kv, read_check_sh_text, read_check_workflow_suite_text
 except ModuleNotFoundError:
-    from harness_helpers import parse_kv
+    from harness_helpers import parse_kv, read_check_sh_text, read_check_workflow_suite_text
 
 ROOT = Path(__file__).resolve().parents[2]
 PROBE_SCRIPT = ROOT / "scripts" / "sccache-probe.sh"
@@ -313,7 +313,7 @@ cat "{caches_file.as_posix()}"
         self.assertEqual({line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()}, {"8002", "8003", "8004", "8008", "8009"})
 
     def test_check_workflow_enables_gha_sccache_and_single_pass_nextest_archive(self) -> None:
-        text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        text = read_check_workflow_suite_text(ROOT)
         export_count = text.count("uses: ./actions/export-gha-cache-env")
         self.assertGreaterEqual(export_count, 9)
         self.assertEqual(text.count("SCCACHE_GHA_ENABLED:"), export_count)
@@ -377,26 +377,26 @@ cat "{caches_file.as_posix()}"
             )
             if job_name == "windows_e5":
                 expected_export_if = (
-                    f"if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && "
+                    f"if: needs.windows_build.result != 'success' && ((inputs.windows_rust == 'true' && inputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && "
                     f"runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 )
                 expected_sccache_if = (
-                    f"if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && "
+                    f"if: needs.windows_build.result != 'success' && ((inputs.windows_rust == 'true' && inputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && "
                     f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
                 )
             elif job_name in ("linux_verify_proof_action", "linux_verify_provenance_action"):
-                expected_export_if = f"if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
-                expected_sccache_if = f"if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
+                expected_export_if = f"if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
+                expected_sccache_if = f"if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
                 mtime_step = "- name: Restore source mtimes from " + ("verify-proof" if job_name == "linux_verify_proof_action" else "verify-provenance") + " target cache"
                 self.assertLess(job_body.index("- name: Configure sccache"), job_body.index(mtime_step), f"{job_name} must configure sccache before restoring source mtimes")
             elif job_name in ("linux_ord_tui", "linux_ord_mcp", "windows_ord_tui", "macos_ord_tui"):
-                cold_ord_expr = f"({ui_standalone_guards[job_name.split('_', 1)[0]]} && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == '')"
+                cold_ord_expr = f"({('inputs.linux_rust != \'true\'' if job_name.startswith('linux_') else ui_standalone_guards[job_name.split('_', 1)[0]])} && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == '')"
                 expected_export_if = f"if: runner.environment == 'github-hosted' && (steps.{cache_id}.outputs.cache-matched-key == '' || {cold_ord_expr})"
                 expected_sccache_if = f"if: runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '' || {cold_ord_expr}"
                 self.assertLess(job_body.index("- name: Restore source mtimes from target cache"), job_body.index(f"- name: {restore_name}"), f"{job_name} must restore sidecar target cache after restoring target cache mtimes")
                 self.assertLess(job_body.index("- name: Configure sccache"), job_body.index("- name: Build ord CLI binary"), f"{job_name} must configure sccache before building ord CLI binary")
             elif job_name in ("linux_vscode_extension", "windows_vscode_extension", "macos_vscode_extension", "linux_e5", "linux_cli_smoke"):
-                prefix = ("((needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true') || (needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.linux_test_packages != 'workspace' && !contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')))" if job_name == "linux_cli_smoke" else ui_standalone_guards[job_name.split("_", 1)[0]] + {"linux_e5": " && needs.scope.outputs.binary_replay == 'true'"}.get(job_name, "")) + " && steps.ord_cache.outputs.cache-hit != 'true'"
+                prefix = ("((needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true') || (needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.linux_test_packages != 'workspace' && !contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')))" if job_name == "linux_cli_smoke" else ("inputs.linux_rust != 'true'" if job_name == "linux_vscode_extension" else ui_standalone_guards[job_name.split("_", 1)[0]]) + {"linux_e5": " && needs.scope.outputs.binary_replay == 'true'"}.get(job_name, "")) + " && steps.ord_cache.outputs.cache-hit != 'true'"
                 expected_export_if = f"if: {prefix} && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 expected_sccache_if = f"if: {prefix} && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
             else:
@@ -618,7 +618,7 @@ cat "{caches_file.as_posix()}"
             self.assertNotEqual(run_hash(ws, "FaultInjection"), after_cfg_fault)
 
     def test_check_workflow_gates_tool_npm_and_sidecar_cache_saves_to_main(self) -> None:
-        text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        text = read_check_workflow_suite_text(ROOT)
         cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
         main_guard = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 
@@ -738,7 +738,7 @@ cat "{caches_file.as_posix()}"
             self.assertNotIn(family, mod.AGE_ONLY_FAMILIES)
 
     def test_macos_clippy_omits_sccache_lifecycle_steps(self) -> None:
-        text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        text = read_check_workflow_suite_text(ROOT)
         job_match = re.search(
             r"^  macos_clippy:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
             text,
@@ -897,7 +897,7 @@ cat "{caches_file.as_posix()}"
             self.assertNotEqual(bad_cli.returncode, 0)
 
     def test_check_workflow_ord_replay_main_population_and_restore_only_consumers(self) -> None:
-        text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        text = read_check_workflow_suite_text(ROOT)
         cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
         main_guard = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
         self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"), 15)
@@ -925,7 +925,7 @@ cat "{caches_file.as_posix()}"
 
     def test_macos_target_cache_restores_use_macosbuild_prefix(self) -> None:
         """All restore-only macOS target caches must use macos_build's rust-target-macosbuild- prefix."""
-        text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        text = read_check_workflow_suite_text(ROOT)
         macos_jobs: dict[str, str] = {}
         for job_match in re.finditer(r"^  ([A-Za-z0-9_-]+):\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text, flags=re.M | re.S):
             job_name, job_body = job_match.group(1), job_match.group(2)

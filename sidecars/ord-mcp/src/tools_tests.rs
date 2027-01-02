@@ -16,7 +16,18 @@ const OPEN_WORLD_TOOLS: &[&str] = &[
     "ord_pr_comments",
     "ord_pr_checks",
     "ord_pr_list",
+    "ord_pr_diff",
     "ord_pr_create",
+    "ord_pr_review",
+    "ord_pr_reply",
+    "ord_pr_resolve_thread",
+    "ord_pr_sync",
+    "ord_pr_merge",
+    "ord_pr_ready",
+    "ord_pr_edit",
+    "ord_pr_close",
+    "ord_pr_reopen",
+    "ord_pr_checkout",
     "ord_fetch",
     "ord_pull",
     "ord_push",
@@ -25,7 +36,7 @@ const OPEN_WORLD_TOOLS: &[&str] = &[
 #[test]
 fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
     let tools = catalog();
-    assert_eq!(tools.len(), 86);
+    assert_eq!(tools.len(), 99);
 
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     let unique: HashSet<&str> = names.iter().copied().collect();

@@ -53,6 +53,7 @@ pub(super) fn sample_cache() -> Cache {
             object_format: ObjectFormat::Sha1,
             ref_storage: RefStorage::Files,
             sparse_checkout: false,
+            sparse_checkout_cone: None,
             worktree: None,
             bare: false,
             filters: BTreeMap::new(),
@@ -103,12 +104,12 @@ fn cache_codec_round_trips_head_state_and_rejects_format_10_or_missing_head_stat
     let mut cache = sample_cache();
     cache.head_state = Some(b"ref: refs/heads/work/caf\xc3\xa9\n".to_vec());
     let rendered = render_cache(&cache);
-    assert!(rendered.starts_with("format = 13\n"));
-    let parsed = parse_cache(rendered.as_bytes()).expect("format 13 with head_state should parse");
+    assert!(rendered.starts_with("format = 14\n"));
+    let parsed = parse_cache(rendered.as_bytes()).expect("format 14 with head_state should parse");
     assert_eq!(parsed.head_state, cache.head_state);
 
-    for legacy in ["10", "11", "12"] {
-        let legacy_text = rendered.replacen("format = 13\n", &format!("format = {legacy}\n"), 1);
+    for legacy in ["10", "11", "12", "13"] {
+        let legacy_text = rendered.replacen("format = 14\n", &format!("format = {legacy}\n"), 1);
         assert!(
             parse_cache(legacy_text.as_bytes()).is_none(),
             "legacy format {legacy} cache must be rejected"
@@ -124,7 +125,7 @@ fn cache_codec_round_trips_head_state_and_rejects_format_10_or_missing_head_stat
     assert_ne!(missing_head, rendered);
     assert!(
         parse_cache(missing_head.as_bytes()).is_none(),
-        "format 13 cache missing head_state must be rejected"
+        "format 14 cache missing head_state must be rejected"
     );
 }
 
@@ -476,8 +477,8 @@ fn remote_urls_and_url_rewrites_parse_and_round_trip_through_cache() {
     cache.config.remote_push_urls = cfg.remote_push_urls.clone();
     cache.config.has_url_rewrites = true;
     let rendered = render_cache(&cache);
-    assert!(rendered.starts_with("format = 13\n"));
-    let parsed = parse_cache(rendered.as_bytes()).expect("format 13 cache should round-trip");
+    assert!(rendered.starts_with("format = 14\n"));
+    let parsed = parse_cache(rendered.as_bytes()).expect("format 14 cache should round-trip");
     assert_eq!(parsed.config.remote_urls, cfg.remote_urls);
     assert_eq!(parsed.config.remote_push_urls, cfg.remote_push_urls);
     assert!(parsed.config.has_url_rewrites);
@@ -491,6 +492,32 @@ fn remote_urls_and_url_rewrites_parse_and_round_trip_through_cache() {
     assert_ne!(missing_rewrites, rendered);
     assert!(
         parse_cache(missing_rewrites.as_bytes()).is_none(),
-        "format 13 cache missing has_url_rewrites must be rejected"
+        "format 14 cache missing has_url_rewrites must be rejected"
+    );
+}
+
+#[test]
+fn effective_config_parses_sparse_checkout_cone_tri_state() {
+    assert_eq!(effective_from(&[]).unwrap().sparse_checkout_cone, None);
+    assert_eq!(
+        effective_from(&[(b"core.sparseCheckoutCone", b"true")])
+            .unwrap()
+            .sparse_checkout_cone,
+        Some(true)
+    );
+    assert_eq!(
+        effective_from(&[(b"core.sparseCheckoutCone", b"false")])
+            .unwrap()
+            .sparse_checkout_cone,
+        Some(false)
+    );
+    assert_eq!(
+        effective_from(&[
+            (b"core.sparseCheckoutCone", b"true"),
+            (b"core.sparsecheckoutcone", b"0"),
+        ])
+        .unwrap()
+        .sparse_checkout_cone,
+        Some(false)
     );
 }

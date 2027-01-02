@@ -216,34 +216,79 @@ pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
             }),
             annotations: read_only_annotations("Rehearse Repair Package"),
         },
+        ToolDefinition {
+            name: "ord_proof_verify".to_owned(),
+            description: "Verify a portable `.ocp` proof bundle offline with auto-repo discovery or explicit trust anchors (`ord proof verify --json`).".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": { "type": "string", "minLength": 1, "description": "Path to the canonical `.ocp` proof bundle to verify." },
+                    "repo": { "type": "string", "minLength": 1, "description": "Optional read-only repository path whose `.ord/signers` supplies trust anchors (`--repo`)." },
+                    "no_auto_repo": { "type": "boolean", "description": "Disable automatic enclosing `.ord` repository discovery (`--no-auto-repo`)." },
+                    "trust_anchors": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Explicit trusted signer public key file(s) or directory paths (`--trust-anchors`)."
+                    },
+                    "object_roots": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Explicit read-only content-addressed object root path(s) (`--object-root`)."
+                    },
+                    "witness_trust_anchors": { "type": "string", "minLength": 1, "description": "Pinned witness trust anchors file (`--witness-trust-anchors`)." },
+                    "evaluation_time": { "type": "integer", "minimum": 0, "description": "Logical evaluation timestamp in milliseconds for warrant predicates (`--evaluation-time`)." }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations("Verify Proof Bundle"),
+        },
     ]
 }
 
-/// Guarded repair mutation tools paired with inspection commands.
+/// Guarded local mutation tools paired with inspection commands.
 pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
-    vec![ToolDefinition {
-        name: "ord_doctor_fix".to_owned(),
-        description: "Preview or apply deterministic lock and workspace metadata repairs (`ord doctor --fix --json`).".to_owned(),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "dry_run": {
-                    "type": "boolean",
-                    "description": "Preview planned `ord doctor --fix` actions without modifying `.ord/` or `.git/` (`--dry-run`)."
+    vec![
+        ToolDefinition {
+            name: "ord_doctor_fix".to_owned(),
+            description: "Preview or apply deterministic lock and workspace metadata repairs (`ord doctor --fix --json`).".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "Preview planned `ord doctor --fix` actions without modifying `.ord/` or `.git/` (`--dry-run`)."
+                    },
+                    "yes": {
+                        "type": "boolean",
+                        "description": "Apply `ord doctor --fix` without interactive confirmation (`--yes`). Required unless `dry_run` is true."
+                    },
+                    "strict": {
+                        "type": "boolean",
+                        "description": "Fail if any check error or orphan item remains (`--strict`)."
+                    }
                 },
-                "yes": {
-                    "type": "boolean",
-                    "description": "Apply `ord doctor --fix` without interactive confirmation (`--yes`). Required unless `dry_run` is true."
+                "additionalProperties": false
+            }),
+            annotations: mutation_annotations("Repair Repository Metadata", true, true),
+        },
+        ToolDefinition {
+            name: "ord_proof_create".to_owned(),
+            description: "Create or export an `.ocp` proof-carrying change bundle from the working copy, a saved revision, or an agent run (`ord proof create --json`).".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "revision": { "type": "string", "minLength": 1, "description": "Export a proof bundle for an already-saved revision (`--revision`; conflicts with `run`, `message`, `warrant`)." },
+                    "run": { "type": "string", "minLength": 1, "description": "Export a proof bundle for the saved change from an agent run ID or prefix (`--run`; conflicts with `revision`, `message`, `warrant`)." },
+                    "message": { "type": "string", "minLength": 1, "description": "Description of the saved change when saving from the working copy (`--message`; conflicts with `revision`, `run`)." },
+                    "warrant": { "type": "string", "minLength": 1, "description": "Path to an existing signed agent change warrant (`--warrant`; conflicts with `revision`, `run`)." },
+                    "output": { "type": "string", "minLength": 1, "description": "Write the proof bundle to this path instead of the default digest path (`--output`)." }
                 },
-                "strict": {
-                    "type": "boolean",
-                    "description": "Fail if any check error or orphan item remains (`--strict`)."
-                }
-            },
-            "additionalProperties": false
-        }),
-        annotations: mutation_annotations("Repair Repository Metadata", true, true),
-    }]
+                "additionalProperties": false
+            }),
+            annotations: mutation_annotations("Create Proof Bundle", false, false),
+        },
+    ]
 }
 
 pub(super) fn build_doctor_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
@@ -622,4 +667,118 @@ pub(super) fn build_proof_show_args(
         "--".into(),
         path.into(),
     ])
+}
+
+pub(super) fn build_proof_verify_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let path = req_non_empty_str(map, "path")?;
+    let mut out = vec!["proof".to_owned(), "verify".to_owned()];
+
+    if let Some(repo) = opt_str(map, "repo")? {
+        if repo.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`repo` must be a non-empty string".to_owned(),
+            ));
+        }
+        out.push("--repo".to_owned());
+        out.push(repo.to_owned());
+    }
+    if opt_bool(map, "no_auto_repo")? {
+        out.push("--no-auto-repo".to_owned());
+    }
+    for anchor in opt_str_list(map, "trust_anchors")? {
+        if anchor.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`trust_anchors` elements must be non-empty strings".to_owned(),
+            ));
+        }
+        out.push("--trust-anchors".to_owned());
+        out.push(anchor);
+    }
+    for root in opt_str_list(map, "object_roots")? {
+        if root.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`object_roots` elements must be non-empty strings".to_owned(),
+            ));
+        }
+        out.push("--object-root".to_owned());
+        out.push(root);
+    }
+    if let Some(witness) = opt_str(map, "witness_trust_anchors")? {
+        if witness.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`witness_trust_anchors` must be a non-empty string".to_owned(),
+            ));
+        }
+        out.push("--witness-trust-anchors".to_owned());
+        out.push(witness.to_owned());
+    }
+    if let Some(eval_time) = opt_u64(map, "evaluation_time")? {
+        out.push("--evaluation-time".to_owned());
+        out.push(eval_time.to_string());
+    }
+    out.push("--".to_owned());
+    out.push(path.to_owned());
+    Ok(out)
+}
+
+pub(super) fn build_proof_create_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let revision = opt_str(map, "revision")?;
+    let run = opt_str(map, "run")?;
+    let message = opt_str(map, "message")?;
+    let warrant = opt_str(map, "warrant")?;
+    let output = opt_str(map, "output")?;
+
+    for (key, val) in [
+        ("revision", revision),
+        ("run", run),
+        ("message", message),
+        ("warrant", warrant),
+        ("output", output),
+    ] {
+        if let Some(v) = val
+            && v.is_empty()
+        {
+            return Err(ToolArgsError::InvalidParams(format!(
+                "`{key}` must be a non-empty string"
+            )));
+        }
+    }
+
+    if revision.is_some() && (run.is_some() || message.is_some() || warrant.is_some()) {
+        return Err(ToolArgsError::InvalidParams(
+            "`revision` cannot be combined with `run`, `message`, or `warrant`".to_owned(),
+        ));
+    }
+    if run.is_some() && (message.is_some() || warrant.is_some()) {
+        return Err(ToolArgsError::InvalidParams(
+            "`run` cannot be combined with `revision`, `message`, or `warrant`".to_owned(),
+        ));
+    }
+
+    let mut out = vec!["proof".to_owned(), "create".to_owned()];
+    if let Some(rev) = revision {
+        out.push("--revision".to_owned());
+        out.push(rev.to_owned());
+    }
+    if let Some(r) = run {
+        out.push("--run".to_owned());
+        out.push(r.to_owned());
+    }
+    if let Some(msg) = message {
+        out.push("--message".to_owned());
+        out.push(msg.to_owned());
+    }
+    if let Some(w) = warrant {
+        out.push("--warrant".to_owned());
+        out.push(w.to_owned());
+    }
+    if let Some(o) = output {
+        out.push("--output".to_owned());
+        out.push(o.to_owned());
+    }
+    Ok(out)
 }

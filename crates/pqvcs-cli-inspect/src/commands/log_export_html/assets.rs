@@ -23,7 +23,7 @@ pub(super) const CSS: &str = r#"
   --badge-branch-bg: #f0fdf4; --badge-branch-fg: #166534; --badge-tag-bg: #fff7ed; --badge-tag-fg: #802a00; --badge-remote-bg: #eff6ff; --badge-remote-fg: #1a43b8;
   --copied-bg: #f0fdf4; --copied-fg: #166534; --copied-border: #15803d;
   --lineage-ancestor: #0f766e; --lineage-ancestor-bg: #f0fdfa; --lineage-descendant: #9a3412; --lineage-descendant-bg: #fff7ed; --range-path: #0369a1; --range-path-bg: #f0f9ff; --range-lca: #6d28d9; --range-lca-bg: #f5f3ff;
-  --diff-add-bg: #f0fdf4; --diff-add-fg: #166534; --diff-del-bg: #fef2f2; --diff-del-fg: #991b1b; --diff-hunk-bg: #eff6ff; --diff-hunk-fg: #1a43b8;
+  --diff-add-bg: #f0fdf4; --diff-add-fg: #166534; --diff-del-bg: #fef2f2; --diff-del-fg: #991b1b; --diff-hunk-bg: #eff6ff; --diff-hunk-fg: #1a43b8; --syn-kw: #6d28d9; --syn-str: #166534; --syn-com: #475569; --syn-num: #9a3412; --syn-typ: #0369a1;
   --radius-sm: 2px; --radius-md: 4px; --target-size-min: 24px;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -50,7 +50,7 @@ pub(super) const CSS: &str = r#"
     --badge-branch-bg: #052e16; --badge-branch-fg: #86efac; --badge-tag-bg: #451a03; --badge-tag-fg: #fcd34d; --badge-remote-bg: #0c4a6e; --badge-remote-fg: #7dd3fc;
     --copied-bg: #052e16; --copied-fg: #86efac; --copied-border: #4ade80;
     --lineage-ancestor: #5eead4; --lineage-ancestor-bg: #042f2e; --lineage-descendant: #fbbf24; --lineage-descendant-bg: #451a03; --range-path: #38bdf8; --range-path-bg: #082f49; --range-lca: #c4b5fd; --range-lca-bg: #2e1065;
-    --diff-add-bg: #052e16; --diff-add-fg: #86efac; --diff-del-bg: #450a0a; --diff-del-fg: #fca5a5; --diff-hunk-bg: #172554; --diff-hunk-fg: #93c5fd;
+    --diff-add-bg: #052e16; --diff-add-fg: #86efac; --diff-del-bg: #450a0a; --diff-del-fg: #fca5a5; --diff-hunk-bg: #172554; --diff-hunk-fg: #93c5fd; --syn-kw: #c4b5fd; --syn-str: #86efac; --syn-com: #cbd5e1; --syn-num: #fcd34d; --syn-typ: #7dd3fc;
   }
 }
 :root[data-theme="dark"] {
@@ -74,7 +74,7 @@ pub(super) const CSS: &str = r#"
   --badge-branch-bg: #052e16; --badge-branch-fg: #86efac; --badge-tag-bg: #451a03; --badge-tag-fg: #fcd34d; --badge-remote-bg: #0c4a6e; --badge-remote-fg: #7dd3fc;
   --copied-bg: #052e16; --copied-fg: #86efac; --copied-border: #4ade80;
   --lineage-ancestor: #5eead4; --lineage-ancestor-bg: #042f2e; --lineage-descendant: #fbbf24; --lineage-descendant-bg: #451a03; --range-path: #38bdf8; --range-path-bg: #082f49; --range-lca: #c4b5fd; --range-lca-bg: #2e1065;
-  --diff-add-bg: #052e16; --diff-add-fg: #86efac; --diff-del-bg: #450a0a; --diff-del-fg: #fca5a5; --diff-hunk-bg: #172554; --diff-hunk-fg: #93c5fd;
+  --diff-add-bg: #052e16; --diff-add-fg: #86efac; --diff-del-bg: #450a0a; --diff-del-fg: #fca5a5; --diff-hunk-bg: #172554; --diff-hunk-fg: #93c5fd; --syn-kw: #c4b5fd; --syn-str: #86efac; --syn-com: #cbd5e1; --syn-num: #fcd34d; --syn-typ: #7dd3fc;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); }
@@ -171,7 +171,7 @@ body { display: flex; flex-direction: column; }
 .dag-node:focus-visible { outline: 2px solid transparent; }
 .dag-node:focus-visible .node-card { stroke: var(--focus-ring); stroke-width: 2.4; }
 .dag-node:focus-visible .node-focus-ring { stroke: var(--focus-ring); stroke-width: 2; }
-.controls select:focus-visible, .controls input:focus-visible, .controls button:focus-visible, .conflict-chip:focus-visible, .legend-btn:focus-visible, .filter-pill:focus-visible, .range-clear-btn:focus-visible, .range-swap-btn:focus-visible, .compare-pick-btn:focus-visible, .copy-btn:focus-visible, .copy-patch-btn:focus-visible, .patch-expand-btn:focus-visible, .parent-btn:focus-visible, .file-btn:focus-visible, .file-patch-toggle:focus-visible, .badge.run:focus-visible, .cli-copy-btn:focus-visible, .cli-cmd:focus-visible, .range-delta-list:focus-visible, #detail-heading:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.controls select:focus-visible, .controls input:focus-visible, .controls button:focus-visible, .conflict-chip:focus-visible, .legend-btn:focus-visible, .filter-pill:focus-visible, .range-clear-btn:focus-visible, .range-swap-btn:focus-visible, .compare-pick-btn:focus-visible, .copy-btn:focus-visible, .copy-patch-btn:focus-visible, .patch-expand-btn:focus-visible, .parent-btn:focus-visible, .file-btn:focus-visible, .file-patch-toggle:focus-visible, .bulk-diff-btn:focus-visible, .badge.run:focus-visible, .cli-copy-btn:focus-visible, .cli-cmd:focus-visible, .range-delta-list:focus-visible, #detail-heading:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .dag-edge.dimmed, .run-cluster.dimmed { opacity: 0.14; }
 .legend { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; background: var(--legend-bg); border-top: 1px solid var(--border); padding: 6px 14px; font-size: 11.5px; color: var(--text); }
 .legend-btn { display: inline-flex; align-items: center; gap: 6px; min-height: var(--target-size-min); min-width: var(--target-size-min); padding: 2px 8px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--surface); color: var(--text); font-size: 11.5px; font-weight: 500; font-family: var(--sans); cursor: pointer; }
@@ -183,7 +183,7 @@ body { display: flex; flex-direction: column; }
 .dot.conflict { background: var(--glyph-conflict-bg); border: 2px solid var(--glyph-conflict-stroke); } .dot.regular { background: var(--card-bg); border: 2px solid var(--glyph-regular-stroke); }
 .sidebar { background: var(--surface); border-left: 1px solid var(--border); padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
 .sidebar h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); } .detail-empty { color: var(--muted); font-size: 13px; line-height: 1.5; }
-.kv { display: flex; flex-direction: column; gap: 4px; } .kv-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
+.kv { display: flex; flex-direction: column; gap: 4px; } .kv-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; } .kv-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
 .kv-val { font-family: var(--mono); font-size: 13px; color: var(--text); word-break: break-all; } .kv-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .copy-btn { flex-shrink: 0; min-height: var(--target-size-min); min-width: var(--target-size-min); border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 11.5px; font-weight: 600; padding: 2px 8px; cursor: pointer; font-family: var(--sans); }
 .copy-btn:hover { border-color: var(--accent); background: var(--card-selected-bg); } .copy-btn.copied, .controls button.copied { background: var(--copied-bg); color: var(--copied-fg); border-color: var(--copied-border); }
@@ -228,14 +228,14 @@ body { display: flex; flex-direction: column; }
 .file-btn { flex: 1; min-width: var(--target-size-min); min-height: var(--target-size-min); text-align: left; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text); font-family: var(--mono); font-size: 11.5px; padding: 2px 4px; cursor: pointer; overflow-wrap: anywhere; }
 .file-btn:hover, .file-btn[aria-pressed="true"] { border-color: var(--accent); background: var(--card-selected-bg); } .file-btn[aria-pressed="true"] { font-weight: 600; } .file-stat { font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
 .file-patch-toggle { flex-shrink: 0; min-height: var(--target-size-min); min-width: var(--target-size-min); padding: 2px 7px; border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 11px; font-weight: 600; font-family: var(--sans); cursor: pointer; }
-.file-patch-toggle:hover, .file-patch-toggle[aria-expanded="true"] { border-color: var(--accent); background: var(--card-selected-bg); }
+.file-patch-toggle:hover, .file-patch-toggle[aria-expanded="true"] { border-color: var(--accent); background: var(--card-selected-bg); } .bulk-diff-btn { flex-shrink: 0; min-height: var(--target-size-min); min-width: var(--target-size-min); padding: 2px 8px; border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 11px; font-weight: 600; font-family: var(--sans); cursor: pointer; max-width: 100%; } .bulk-diff-btn:hover, .bulk-diff-btn[aria-expanded="true"] { border-color: var(--accent); background: var(--card-selected-bg); }
 .file-patch { border-top: 1px solid var(--border); background: var(--surface); font-family: var(--mono); font-size: 11px; line-height: 1.45; max-height: 260px; overflow: auto; } .file-patch.expanded { max-height: 480px; }
 .file-patch-bar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 4px 6px; background: var(--surface-subtle); border-bottom: 1px solid var(--border); position: sticky; top: 0; left: 0; }
 .copy-patch-btn, .patch-expand-btn { min-height: var(--target-size-min); min-width: var(--target-size-min); padding: 2px 7px; border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 11px; font-weight: 600; font-family: var(--sans); cursor: pointer; }
 .copy-patch-btn:hover, .patch-expand-btn:hover, .patch-expand-btn[aria-pressed="true"] { border-color: var(--accent); background: var(--card-selected-bg); } .copy-patch-btn.copied { background: var(--copied-bg); color: var(--copied-fg); border-color: var(--copied-border); }
 .file-patch[hidden] { display: none; } .diff-line { padding: 1px 8px; white-space: pre; }
 .diff-add { background: var(--diff-add-bg); color: var(--diff-add-fg); } .diff-del { background: var(--diff-del-bg); color: var(--diff-del-fg); }
-.diff-hunk { background: var(--diff-hunk-bg); color: var(--diff-hunk-fg); font-weight: 600; } .diff-meta { color: var(--muted); } .diff-ctx { color: var(--text); }
+.diff-hunk { background: var(--diff-hunk-bg); color: var(--diff-hunk-fg); font-weight: 600; } .diff-meta { color: var(--muted); } .diff-ctx { color: var(--text); } .syn-kw { color: var(--syn-kw); font-weight: 600; } .syn-str { color: var(--syn-str); } .syn-com { color: var(--syn-com); font-style: italic; } .syn-num { color: var(--syn-num); } .syn-typ { color: var(--syn-typ); }
 .shortcut-guide { position: absolute; top: 14px; right: 14px; z-index: 10; width: 320px; max-width: calc(100% - 28px); max-height: calc(100% - 28px); overflow-y: auto; background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--radius-md); padding: 12px 14px; color: var(--text); }
 .shortcut-guide[hidden] { display: none; }
 .shortcut-guide-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
@@ -446,10 +446,10 @@ pub(super) const JS: &str = r#"
   window.addEventListener('mouseup', function () { dragging = false; viewport.classList.remove('dragging'); });
 
   function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
-  function addKv(parent, label, valueNode) {
-    var wrap = document.createElement('div'); wrap.className = 'kv';
-    var l = document.createElement('div'); l.className = 'kv-label'; l.textContent = label;
-    wrap.appendChild(l); wrap.appendChild(valueNode); parent.appendChild(wrap);
+  function addKv(parent, label, valueNode, actionNode) {
+    var wrap = document.createElement('div'); wrap.className = 'kv'; var l = document.createElement('div'); l.className = 'kv-label'; l.textContent = label;
+    if (actionNode) { var hdr = document.createElement('div'); hdr.className = 'kv-header'; hdr.appendChild(l); hdr.appendChild(actionNode); wrap.appendChild(hdr); } else wrap.appendChild(l);
+    wrap.appendChild(valueNode); parent.appendChild(wrap);
   }
   function announceStatus(msg) {
     if (!statusEl) return; if (statusTimer) clearTimeout(statusTimer); statusEl.textContent = '';
@@ -561,8 +561,8 @@ pub(super) const JS: &str = r#"
     else conflictOnly = !conflictOnly;
     applyFilters();
   }
-  function compareLabel(a, b) { var u = isEvolog || a.change === b.change; return { a: u ? a.rev : a.change, b: u ? b.rev : b.change }; }
-  function buildPatchView(patchText, filePath) {
+  function compareLabel(a, b) { var u = isEvolog || a.change === b.change; return { a: u ? a.rev : a.change, b: u ? b.rev : b.change }; } function syncBulkDiffBtn() { var b = $('toggle-all-diffs-btn'); if (!b || !detailBody) return; var ps = detailBody.querySelectorAll('.file-patch'), allOpen = ps.length > 0; for (var i = 0; i < ps.length; i++) if (ps[i].hidden) { allOpen = false; break; } b.textContent = allOpen ? 'Collapse all diffs' : 'Expand all diffs'; b.setAttribute('aria-expanded', allOpen ? 'true' : 'false'); } function toggleAllDiffs() { if (!detailBody) return; var ps = detailBody.querySelectorAll('.file-patch'), bs = detailBody.querySelectorAll('.file-patch-toggle'); if (!ps.length) return; var open = false; for (var i = 0; i < ps.length; i++) if (ps[i].hidden) { open = true; break; } for (var j = 0; j < ps.length; j++) ps[j].hidden = !open; for (var k = 0; k < bs.length; k++) bs[k].setAttribute('aria-expanded', open ? 'true' : 'false'); syncBulkDiffBtn(); announceStatus((open ? 'Expanded' : 'Collapsed') + ' all ' + ps.length + (ps.length === 1 ? ' diff' : ' diffs')); }
+  function buildPatchView(patchText, filePath, patchTokens) {
     var box = document.createElement('div'); box.className = 'file-patch'; box.hidden = true;
     var bar = document.createElement('div'); bar.className = 'file-patch-bar';
     var copyBtn = document.createElement('button'); copyBtn.type = 'button'; copyBtn.className = 'copy-patch-btn'; copyBtn.textContent = 'Copy Patch';
@@ -586,7 +586,7 @@ pub(super) const JS: &str = r#"
       else if (line.indexOf('@@') === 0) cls = 'diff-hunk';
       else if (line.indexOf('+') === 0) cls = 'diff-add';
       else if (line.indexOf('-') === 0) cls = 'diff-del';
-      row.className = 'diff-line ' + cls; row.textContent = line; box.appendChild(row);
+      row.className = 'diff-line ' + cls; var toks = patchTokens && Array.isArray(patchTokens[i]) ? patchTokens[i] : null; if (toks && toks.length && line.length) { row.appendChild(document.createTextNode(line.charAt(0))); for (var t = 0; t < toks.length; t++) { var tk = toks[t][0], tv = toks[t][1]; if (tk) { var sp = document.createElement('span'); sp.className = 'syn-' + tk; sp.textContent = tv; row.appendChild(sp); } else row.appendChild(document.createTextNode(tv)); } } else row.textContent = line; box.appendChild(row);
     }
     return box;
   }
@@ -753,7 +753,7 @@ pub(super) const JS: &str = r#"
       addKv(detailBody, 'Children', makeLinkButtons(node.children, 'Leaf revision (no displayed children)'));
     }
     var filesWrap = document.createElement('div'); filesWrap.className = 'changed-files-list';
-    var nodeFiles = node.files || [];
+    var nodeFiles = node.files || [], patchCount = 0;
     if (!nodeFiles.length) {
       var noFiles = document.createElement('span'); noFiles.className = 'detail-empty';
       noFiles.textContent = 'No changed files recorded'; filesWrap.appendChild(noFiles);
@@ -774,10 +774,10 @@ pub(super) const JS: &str = r#"
         if (f.stat) { var statEl = document.createElement('span'); statEl.className = 'file-stat'; statEl.textContent = f.stat; row.appendChild(statEl); }
         var patchEl = null;
         if (f.patch) {
-          patchEl = buildPatchView(f.patch, f.path);
+          patchEl = buildPatchView(f.patch, f.path, f.patchTokens); patchCount++;
           var patchBtn = document.createElement('button'); patchBtn.type = 'button'; patchBtn.className = 'file-patch-toggle';
           patchBtn.setAttribute('aria-expanded', 'false'); patchBtn.setAttribute('aria-label', 'Diff for ' + f.path); patchBtn.textContent = 'Diff';
-          patchBtn.addEventListener('click', function () { var open = patchEl.hidden; patchEl.hidden = !open; patchBtn.setAttribute('aria-expanded', open ? 'true' : 'false'); });
+          patchBtn.addEventListener('click', function () { var open = patchEl.hidden; patchEl.hidden = !open; patchBtn.setAttribute('aria-expanded', open ? 'true' : 'false'); syncBulkDiffBtn(); });
           row.appendChild(patchBtn);
         }
         item.appendChild(row); if (patchEl) item.appendChild(patchEl); filesWrap.appendChild(item);
@@ -788,7 +788,7 @@ pub(super) const JS: &str = r#"
         filesWrap.appendChild(more);
       }
     }
-    addKv(detailBody, 'Changed Files', filesWrap);
+    var bulkDiffBtn = null; if (patchCount > 0) { bulkDiffBtn = document.createElement('button'); bulkDiffBtn.id = 'toggle-all-diffs-btn'; bulkDiffBtn.type = 'button'; bulkDiffBtn.className = 'bulk-diff-btn'; bulkDiffBtn.setAttribute('aria-expanded', 'false'); bulkDiffBtn.textContent = 'Expand all diffs'; bulkDiffBtn.addEventListener('click', toggleAllDiffs); } addKv(detailBody, 'Changed Files', filesWrap, bulkDiffBtn);
 
     var cliSection = document.createElement('div'); cliSection.className = 'cli-actions';
     var cliHeading = document.createElement('h3'); cliHeading.className = 'cli-actions-title';
@@ -906,7 +906,7 @@ pub(super) const JS: &str = r#"
     else if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(1.2); }
     else if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomBy(1 / 1.2); }
     else if (e.key === '0') { e.preventDefault(); resetView(); }
-    else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); fitView(); }
+    else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); fitView(); } else if (e.key === 'd' || e.key === 'D') { e.preventDefault(); toggleAllDiffs(); }
     else if (e.key === '?') { e.preventDefault(); setGuideOpen(shortcutGuide && shortcutGuide.hidden); }
   });
 
