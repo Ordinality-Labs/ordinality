@@ -88,4 +88,4 @@ mypy_path = "."
 explicit_package_bases = true
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = [".", "site"]

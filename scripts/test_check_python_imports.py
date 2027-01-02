@@ -569,6 +569,13 @@ class CheckPythonImportsTests(unittest.TestCase):
                 self.test_repo_tree_has_zero_sys_path_mutations()
                 main_mock.assert_called_once_with([])
 
+    def test_default_scan_roots_include_site_python_files(self) -> None:
+        files = CHECKER.iter_python_files([])
+        rel_paths = {path.resolve().relative_to(ROOT).as_posix() for path in files}
+        self.assertIn("site/site_audit.py", rel_paths)
+        self.assertIn("site/run_tests.py", rel_paths)
+        self.assertEqual(CHECKER.main(["site"]), 0)
+
     def test_repo_tree_has_zero_sys_path_mutations(self) -> None:
         receipt_path = _env_path(ENV_PYTHON_IMPORTS_RECEIPT)
         if receipt_path is not None:

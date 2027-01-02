@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import html as html_lib
-import importlib.util
 import json
 import os
 import re
 import shlex
 import subprocess
-import sys
 import tempfile
 from html.parser import HTMLParser
 from pathlib import Path
@@ -189,22 +187,10 @@ def _load_prototype_cli_audit(repo_root: Path) -> Any:
     module_path = resolved / "docs" / "prototypes" / "prototype_content_audit.py"
     if not module_path.is_file():
         raise FileNotFoundError(f"missing {module_path}")
-    spec = importlib.util.spec_from_file_location("_ord_prototype_content_audit", module_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"unable to load module spec from {module_path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    proto_dir_str = str(module_path.parent)
-    added_path = proto_dir_str not in sys.path
-    if added_path:
-        sys.path.insert(0, proto_dir_str)
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        if added_path and proto_dir_str in sys.path:
-            sys.path.remove(proto_dir_str)
-    _PROTO_CLI_AUDIT_CACHE[resolved] = module
-    return module
+    from docs.prototypes import prototype_content_audit
+
+    _PROTO_CLI_AUDIT_CACHE[resolved] = prototype_content_audit
+    return prototype_content_audit
 
 
 def _path_matches_scope_glob(path: str, pattern: str) -> bool:
