@@ -2,8 +2,8 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Linux and macOS counterpart of scripts/check.ps1; keep the two
 # in step. Usage (from anywhere):
-#   scripts/check.sh [--with-debuginfo] [--compile-only] [features]
-#   scripts/check.sh [--with-debuginfo] --worker <nextest args...>
+#   scripts/check.sh [--with-debuginfo] [--real-fsync] [--compile-only] [features]
+#   scripts/check.sh [--with-debuginfo] [--real-fsync] --worker <nextest args...>
 #   scripts/check.sh --ci-build (--archive-file <path> | --binaries-metadata-json <path> --cargo-metadata-json <path>) [--packages <csv|workspace>] [--scope-e5 <true|false>] [--build-ord <true|false>] [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-static [--scope-linux-rust <true|false>] [--scope-fault <true|false>] [--scope-no-default <true|false>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-doctests [features]
@@ -12,6 +12,7 @@
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   --with-debuginfo opt back into line-tables-only debuginfo and unstripped symbols (overrides default debug=0/strip=symbols)
+#   --real-fsync     force real OS fsync across all tests (sets ORD_TEST_NO_FSYNC=0)
 #   --worker         local static checks plus targeted tests, not full CI
 #   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, optional precomputed firewall graph at --firewall-graph-json, and build the qualification and E5 adapters
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
@@ -44,6 +45,7 @@ resolve_path() {
 
 compile_only=
 with_debuginfo=
+real_fsync=
 worker_tests=()
 ci_build=
 ci_static=
@@ -69,8 +71,11 @@ ci_static_scope_firewall_provenance="true"; ci_static_scope_firewall_provenance_
 ci_static_scope_clippy_packages="workspace"; ci_static_scope_clippy_packages_set=0
 positional=()
 
-while [[ "${1:-}" = --with-debuginfo ]]; do
-    with_debuginfo=1
+while [[ "${1:-}" = --with-debuginfo || "${1:-}" = --real-fsync ]]; do
+    case "$1" in
+        --with-debuginfo) with_debuginfo=1 ;;
+        --real-fsync) real_fsync=1 ;;
+    esac
     shift
 done
 
@@ -91,6 +96,10 @@ else
                 ;;
             --with-debuginfo)
                 with_debuginfo=1
+                shift
+                ;;
+            --real-fsync)
+                real_fsync=1
                 shift
                 ;;
             --compile-only)
@@ -322,6 +331,10 @@ clippy_message_format_args=()
 if [[ -n "$archive_file" && ( -n "$ci_shard" || "$ci_lane" == "E5" || "$ci_lane" == "ProductionRefusals" ) && ${#feature_args[@]} -gt 0 ]]; then
     echo "Extra features cannot be combined with --archive-file when running a shard, ProductionRefusals, or E5 lane; pass features to --ci-build instead." >&2
     exit 2
+fi
+
+if [[ -n "$real_fsync" ]]; then
+    export ORD_TEST_NO_FSYNC=0
 fi
 
 if [[ -n "$with_debuginfo" ]]; then

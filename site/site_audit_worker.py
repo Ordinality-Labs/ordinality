@@ -579,6 +579,15 @@ const tryPage = await check('/try/', 'GET');
 if (tryPage.text.includes('schema_version')) errors.push('GET /try/: contains legacy schema_version');
 if (tryPage.text.includes('"result":')) errors.push('GET /try/: contains legacy top-level "result"');
 if (!tryPage.text.includes('"schema": "ordinality.cli.v1"')) errors.push('GET /try/: missing ordinality.cli.v1 initial JSON');
+if (!/data-fixtures-src="\\/assets\\/site-cli-fixtures\\.[0-9a-f]{16}\\.js"/.test(tryPage.text)) {
+  errors.push('GET /try/: missing fingerprinted data-fixtures-src on #try-sandbox');
+}
+if (!/data-try-src="\\/assets\\/site-try\\.[0-9a-f]{16}\\.js"/.test(tryPage.text)) {
+  errors.push('GET /try/: missing fingerprinted data-try-src on #try-sandbox');
+}
+if (/<script\\b[^>]*src="\\/assets\\/(?:site-cli-fixtures|site-try)(?:\\.[0-9a-f]{16})?\\.js"/.test(tryPage.text)) {
+  errors.push('GET /try/: must lazy-load site-cli-fixtures.js and site-try.js instead of emitting eager <script> tags');
+}
 
 const siteJsPath = resolveFingerprinted('/assets/site.js');
 const siteJs = await check(siteJsPath || '/assets/site.js', 'GET');
@@ -599,6 +608,14 @@ for (const [alias, needle] of [
   if (!res.text.includes(needle)) errors.push(`GET ${fp}: missing expected content ${needle}`);
   if (alias === '/assets/site-try.js' && res.text.includes('OrdCliEnvelope')) {
     errors.push(`GET ${fp}: must not bundle unused OrdCliEnvelope`);
+  }
+  if (alias === '/assets/site-cli-fixtures.js') {
+    for (const key of ['init', 'status', 'save', 'restore', 'who', 'verify', 'agent', 'agent-list', 'agent-show', 'undo', 'resolve', 'proof-verify', 'proof-warrant', 'proof-create', 'proof-show', 'proof-protect', 'init-no-git', 'config', 'version', 'git-colocate', 'git-sync']) {
+      if (!res.text.includes(`"${key}":`)) errors.push(`GET ${fp}: missing expected /try/ fixture key ${key}`);
+    }
+    for (const omitted of ['log', 'git-mapping', 'pqvcs-sign', 'ord-tui', 'ord-mcp', 'editors-vscode', 'editors-neovim', 'docs-prototypes']) {
+      if (res.text.includes(`"${omitted}":`)) errors.push(`GET ${fp}: must not include unused /try/ fixture key ${omitted}`);
+    }
   }
   if (alias === '/assets/site-docs.js') {
     for (const key of ['who', 'proof-verify', 'pqvcs-sign', 'config', 'git-mapping', 'ord-mcp']) {

@@ -86,7 +86,7 @@ if (Test-StepEnabled "CheckFmtTests") {
     if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the parallel rustfmt helper unit tests" }; $localStaticSteps.Add(@{ Name = "parallel rustfmt helper unit tests"; Key = "check_fmt_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_fmt.py") })
 }
 if (Test-StepEnabled "StaticGuardTests") {
-    if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the static guardrail unit tests" }; $localStaticSteps.Add(@{ Name = "static guardrail unit tests"; Key = "static_guard_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py", "scripts/test_check_feature_parity.py", "scripts/test_check_test_target_hygiene.py") })
+    if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the static guardrail unit tests" }; $localStaticSteps.Add(@{ Name = "static guardrail unit tests"; Key = "static_guard_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py", "scripts/test_check_feature_parity.py", "scripts/test_check_test_target_hygiene.py", "scripts/test_audit_root_split_tree.py") })
 }
 if (Test-StepEnabled "DocHonesty") {
     if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the documentation honesty checks" }; $localStaticSteps.Add(@{ Name = "documentation honesty check"; Key = "doc_honesty"; Weight = 1; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") })
@@ -315,17 +315,24 @@ if ($CiBuild) {
         Step "cargo test --doc" { Invoke-DocTests }
     }
 } elseif ($CiPrCore) {
+    $hadOrdTestNoFsync = Test-Path Env:ORD_TEST_NO_FSYNC
+    $originalOrdTestNoFsync = $env:ORD_TEST_NO_FSYNC
     $prCorePartitionArgs = @(); $prCoreShardSuffix = ""
     if ($CiShard -ne 0) { $prCorePartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}"); $prCoreShardSuffix = " (shard ${CiShard}/${CiShardCount})" }
-    if ($ArchiveFile -ne "" -and $CiShard -ne 0) {
-        Invoke-WeightedArchiveShard -WorkPrefix "nextest-pr-core-extract-" -ConfigName "nextest-pr-core-shard.toml" -LogLabel "PR core shard" -StepLabel "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" -ListFailLabel "cargo nextest list (archive, Windows PR core crates)$prCoreShardSuffix" -ListFilterArgs @("-E", "not test(/prop_/)")
-    } elseif ($ArchiveFile -ne "") {
-        if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
-        $workspaceRoot = (Get-Location).Path
-        Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E "not test(/prop_/)" }
-    } else {
-        Step-TestRun "cargo nextest run (Windows PR core crates)$prCoreShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @prCorePartitionArgs @activePrCorePackages @featureArgs -E "not test(/prop_/)" }
-        if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (Windows PR core crates)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @activePrCorePackages @featureArgs } }
+    try {
+        if (-not $hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = "1" }
+        if ($ArchiveFile -ne "" -and $CiShard -ne 0) {
+            Invoke-WeightedArchiveShard -WorkPrefix "nextest-pr-core-extract-" -ConfigName "nextest-pr-core-shard.toml" -LogLabel "PR core shard" -StepLabel "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" -ListFailLabel "cargo nextest list (archive, Windows PR core crates)$prCoreShardSuffix" -ListFilterArgs @("-E", "not test(/prop_/)")
+        } elseif ($ArchiveFile -ne "") {
+            if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
+            $workspaceRoot = (Get-Location).Path
+            Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E "not test(/prop_/)" }
+        } else {
+            Step-TestRun "cargo nextest run (Windows PR core crates)$prCoreShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @prCorePartitionArgs @activePrCorePackages @featureArgs -E "not test(/prop_/)" }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (Windows PR core crates)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @activePrCorePackages @featureArgs } }
+        }
+    } finally {
+        if ($hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = $originalOrdTestNoFsync } else { Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue }
     }
 } elseif ($CiLane -ne "") {
     if (Test-StepEnabled "E5") {
@@ -335,40 +342,54 @@ if ($CiBuild) {
                 & $env:PQVCS_E5_TEST_ADAPTER_BIN @AdapterArgs
             } else { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @AdapterArgs }
         }
+        $hadOrdTestNoFsync = Test-Path Env:ORD_TEST_NO_FSYNC
+        $originalOrdTestNoFsync = $env:ORD_TEST_NO_FSYNC
         $e5AdapterArgs = @() + $nextestProfileArgs
         if ($featureArgs.Count -eq 0) { $e5AdapterArgs += "--e5-only" }
-        if ($ArchiveFile -ne "") {
-            if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
-            $extractBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }; $e5ExtractDir = Join-Path $extractBase ("nextest-extract-" + [Guid]::NewGuid().ToString("N")); New-Item -ItemType Directory -Force -Path $e5ExtractDir | Out-Null
-            try {
-                Step "E5 qualified-test execution comparison" { Invoke-E5TestAdapter ($e5AdapterArgs + @("--archive-file", $ArchiveFile, "--extract-to", $e5ExtractDir)) }
-                if (Test-StepEnabled "ConformanceBinary") {
-                    $hadReplayBin = Test-Path Env:ORD_M8_REPLAY_BIN; $originalReplayBin = $env:ORD_M8_REPLAY_BIN
-                    try {
-                        if (-not $hadReplayBin -or [string]::IsNullOrEmpty($env:ORD_M8_REPLAY_BIN)) { $ordExeName = if ($IsLinux -or $IsMacOS) { "ord" } else { "ord.exe" }; $extractedOrdBin = Join-Path (Join-Path (Join-Path $e5ExtractDir "target") "debug") $ordExeName; if (Test-Path -LiteralPath $extractedOrdBin -PathType Leaf) { $env:ORD_M8_REPLAY_BIN = $extractedOrdBin } }
-                        Invoke-BinaryConformanceSuites
-                    } finally { if ($hadReplayBin) { $env:ORD_M8_REPLAY_BIN = $originalReplayBin } else { Remove-Item Env:ORD_M8_REPLAY_BIN -ErrorAction SilentlyContinue } }
+        try {
+            if (-not $hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = "1" }
+            if ($ArchiveFile -ne "") {
+                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
+                $extractBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }; $e5ExtractDir = Join-Path $extractBase ("nextest-extract-" + [Guid]::NewGuid().ToString("N")); New-Item -ItemType Directory -Force -Path $e5ExtractDir | Out-Null
+                try {
+                    Step "E5 qualified-test execution comparison" { Invoke-E5TestAdapter ($e5AdapterArgs + @("--archive-file", $ArchiveFile, "--extract-to", $e5ExtractDir)) }
+                    if (Test-StepEnabled "ConformanceBinary") {
+                        $hadReplayBin = Test-Path Env:ORD_M8_REPLAY_BIN; $originalReplayBin = $env:ORD_M8_REPLAY_BIN
+                        try {
+                            if (-not $hadReplayBin -or [string]::IsNullOrEmpty($env:ORD_M8_REPLAY_BIN)) { $ordExeName = if ($IsLinux -or $IsMacOS) { "ord" } else { "ord.exe" }; $extractedOrdBin = Join-Path (Join-Path (Join-Path $e5ExtractDir "target") "debug") $ordExeName; if (Test-Path -LiteralPath $extractedOrdBin -PathType Leaf) { $env:ORD_M8_REPLAY_BIN = $extractedOrdBin } }
+                            Invoke-BinaryConformanceSuites
+                        } finally { if ($hadReplayBin) { $env:ORD_M8_REPLAY_BIN = $originalReplayBin } else { Remove-Item Env:ORD_M8_REPLAY_BIN -ErrorAction SilentlyContinue } }
+                    }
+                } finally { Remove-Item -LiteralPath $e5ExtractDir -Recurse -Force -ErrorAction SilentlyContinue }
+            } else {
+                Step "E5 qualified-test execution comparison" { Invoke-E5TestAdapter ($e5AdapterArgs + $cargoWrapperArgs + $featureArgs) }
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                    if ([string]::IsNullOrEmpty($env:PQVCS_E5_TEST_ADAPTER_BIN)) { Record-CargoJsonUnits "record active Cargo units (E5 adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter } }
+                    Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @e5Packages @featureArgs }
                 }
-            } finally { Remove-Item -LiteralPath $e5ExtractDir -Recurse -Force -ErrorAction SilentlyContinue }
-        } else {
-            Step "E5 qualified-test execution comparison" { Invoke-E5TestAdapter ($e5AdapterArgs + $cargoWrapperArgs + $featureArgs) }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                if ([string]::IsNullOrEmpty($env:PQVCS_E5_TEST_ADAPTER_BIN)) { Record-CargoJsonUnits "record active Cargo units (E5 adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter } }
-                Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @e5Packages @featureArgs }
+                if (Test-StepEnabled "ConformanceBinary") { Invoke-BinaryConformanceSuites }
             }
-            if (Test-StepEnabled "ConformanceBinary") { Invoke-BinaryConformanceSuites }
+        } finally {
+            if ($hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = $originalOrdTestNoFsync } else { Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue }
         }
     } elseif (Test-StepEnabled "ConformanceBinary") { Invoke-BinaryConformanceSuites }
     if (Test-StepEnabled "NoDefaultTests") {
+        $hadOrdTestNoFsync = Test-Path Env:ORD_TEST_NO_FSYNC
+        $originalOrdTestNoFsync = $env:ORD_TEST_NO_FSYNC
         $noDefaultPartitionArgs = @(); if ($CiShard -ne 0) { $noDefaultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}") }
-        if ($ArchiveFile -ne "" -and $CiShard -ne 0) {
-            $noDefaultLibArchiveFile = Get-NoDefaultLibArchivePath $ArchiveFile; $noDefaultLibJunitOutput = Get-NoDefaultLibJunitPath $JunitOutput; foreach ($archivePath in @($noDefaultLibArchiveFile, $ArchiveFile)) { if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) { throw "Nextest archive not found: $archivePath" } }
-            Invoke-WeightedArchiveShard -WorkPrefix "nextest-no-default-lib-extract-" -ConfigName "nextest-no-default-lib-shard.toml" -LogLabel "NoDefaultTests lib shard" -StepLabel "cargo nextest run (archive, no default features, lib backend_ tests)$nextestShardSuffix" -ListFailLabel "cargo nextest list (archive, no default features, lib backend_ tests)$nextestShardSuffix" -ListFilterArgs @("-E", "test(backend_)") -ArchiveFile $noDefaultLibArchiveFile -JunitOutput $noDefaultLibJunitOutput
-            Invoke-WeightedArchiveShard -WorkPrefix "nextest-no-default-int-extract-" -ConfigName "nextest-no-default-int-shard.toml" -LogLabel "NoDefaultTests integration shard" -StepLabel "cargo nextest run (archive, no default features, integration backend_ tests)$nextestShardSuffix" -ListFailLabel "cargo nextest list (archive, no default features, integration backend_ tests)$nextestShardSuffix" -ListFilterArgs @("-E", "test(backend_)") -ArchiveFile $ArchiveFile -JunitOutput $JunitOutput
-        } else {
-            Step-TestRun "cargo nextest run (no default features, lib backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimLib --lib -E 'test(backend_)' }
-            Step-TestRun "cargo nextest run (no default features, integration backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimTests --test integration --test unit_backend --test backend_integration -E 'test(backend_)' }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (no default features, lib)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interimLib --lib }; Record-CargoJsonUnits "record active Cargo units (no default features, integration)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interimTests --test integration --test unit_backend --test backend_integration } }
+        try {
+            if (-not $hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = "1" }
+            if ($ArchiveFile -ne "" -and $CiShard -ne 0) {
+                $noDefaultLibArchiveFile = Get-NoDefaultLibArchivePath $ArchiveFile; $noDefaultLibJunitOutput = Get-NoDefaultLibJunitPath $JunitOutput; foreach ($archivePath in @($noDefaultLibArchiveFile, $ArchiveFile)) { if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) { throw "Nextest archive not found: $archivePath" } }
+                Invoke-WeightedArchiveShard -WorkPrefix "nextest-no-default-lib-extract-" -ConfigName "nextest-no-default-lib-shard.toml" -LogLabel "NoDefaultTests lib shard" -StepLabel "cargo nextest run (archive, no default features, lib backend_ tests)$nextestShardSuffix" -ListFailLabel "cargo nextest list (archive, no default features, lib backend_ tests)$nextestShardSuffix" -ListFilterArgs @("-E", "test(backend_)") -ArchiveFile $noDefaultLibArchiveFile -JunitOutput $noDefaultLibJunitOutput
+                Invoke-WeightedArchiveShard -WorkPrefix "nextest-no-default-int-extract-" -ConfigName "nextest-no-default-int-shard.toml" -LogLabel "NoDefaultTests integration shard" -StepLabel "cargo nextest run (archive, no default features, integration backend_ tests)$nextestShardSuffix" -ListFailLabel "cargo nextest list (archive, no default features, integration backend_ tests)$nextestShardSuffix" -ListFilterArgs @("-E", "test(backend_)") -ArchiveFile $ArchiveFile -JunitOutput $JunitOutput
+            } else {
+                Step-TestRun "cargo nextest run (no default features, lib backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimLib --lib -E 'test(backend_)' }
+                Step-TestRun "cargo nextest run (no default features, integration backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimTests --test integration --test unit_backend --test backend_integration -E 'test(backend_)' }
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (no default features, lib)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interimLib --lib }; Record-CargoJsonUnits "record active Cargo units (no default features, integration)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interimTests --test integration --test unit_backend --test backend_integration } }
+            }
+        } finally {
+            if ($hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = $originalOrdTestNoFsync } else { Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue }
         }
     }
     if (Test-StepEnabled "FaultTests") {
@@ -525,82 +546,103 @@ if ($CiBuild) {
         Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS }
     }
 } elseif ($hasNextest) {
-    # Extra caller-selected features are outside the canonical qualification
-    # matrix. Quick mode also keeps a direct workspace lane because Quick
-    # skips the feature-qualification adapter below.
-    if ($Quick -or $featureArgs.Count -gt 0) {
-        $e5ExcludeArgs = @(
-            "--exclude", "pqvcs-server-admission",
-            "--exclude", "pqvcs-server-concealment",
-            "--exclude", "pqvcs-server-foundation",
-            "--exclude", "pqvcs-server-governance",
-            "--exclude", "pqvcs-server-hosted", "--exclude", "pqvcs-server-hosted-lifecycle", "--exclude", "pqvcs-server-hosted-ops", "--exclude", "pqvcs-server-hosted-runtime",
-            "--exclude", "pqvcs-server-identity",
-            "--exclude", "pqvcs-server-ops", "--exclude", "pqvcs-server-ops-core", "--exclude", "pqvcs-server-ops-workflows",
-            "--exclude", "pqvcs-server-proofs", "--exclude", "pqvcs-server-proofs-aux", "--exclude", "pqvcs-server-proofs-change", "--exclude", "pqvcs-server-proofs-core", "--exclude", "pqvcs-server-proofs-custody", "--exclude", "pqvcs-server-proofs-witness",
-            "--exclude", "pqvcs-server-qualification"
-        )
-        Step-TestRun "cargo nextest run" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
-        if (Test-StepEnabled "E5") {
-            $e5AdapterArgs = @("--workspace-build")
-            $e5AdapterArgs += $nextestProfileArgs
-            Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
+    $hadOrdTestNoFsync = Test-Path Env:ORD_TEST_NO_FSYNC
+    $originalOrdTestNoFsync = $env:ORD_TEST_NO_FSYNC
+    try {
+        if (-not $hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = "1" }
+        # Extra caller-selected features are outside the canonical qualification
+        # matrix. Quick mode also keeps a direct workspace lane because Quick
+        # skips the feature-qualification adapter below.
+        if ($Quick -or $featureArgs.Count -gt 0) {
+            $e5ExcludeArgs = @(
+                "--exclude", "pqvcs-server-admission",
+                "--exclude", "pqvcs-server-concealment",
+                "--exclude", "pqvcs-server-foundation",
+                "--exclude", "pqvcs-server-governance",
+                "--exclude", "pqvcs-server-hosted", "--exclude", "pqvcs-server-hosted-lifecycle", "--exclude", "pqvcs-server-hosted-ops", "--exclude", "pqvcs-server-hosted-runtime",
+                "--exclude", "pqvcs-server-identity",
+                "--exclude", "pqvcs-server-ops", "--exclude", "pqvcs-server-ops-core", "--exclude", "pqvcs-server-ops-workflows",
+                "--exclude", "pqvcs-server-proofs", "--exclude", "pqvcs-server-proofs-aux", "--exclude", "pqvcs-server-proofs-change", "--exclude", "pqvcs-server-proofs-core", "--exclude", "pqvcs-server-proofs-custody", "--exclude", "pqvcs-server-proofs-witness",
+                "--exclude", "pqvcs-server-qualification"
+            )
+            Step-TestRun "cargo nextest run" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
+            if (Test-StepEnabled "E5") {
+                $e5AdapterArgs = @("--workspace-build")
+                $e5AdapterArgs += $nextestProfileArgs
+                Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
+            }
+            if (Test-StepEnabled "DocTests") {
+                Step "cargo test --doc" { Invoke-DocTests }
+            }
+            if ($Quick) {
+                Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
+            } else {
+                # The adapter is the execution lane for the canonical default, backend,
+                # fault-injection and production-refusal selectors; running those lanes
+                # separately would duplicate the full test matrix.
+                Step "feature qualification exact-selector execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-feature-qualification-adapter -- @cargoWrapperArgs }
+            }
+        } else {
+            $prevEvidenceDir = $env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR
+            $createdEvidenceDir = [string]::IsNullOrEmpty($prevEvidenceDir)
+            $evidenceDir = if ($createdEvidenceDir) {
+                $dir = Join-Path ([IO.Path]::GetTempPath()) ("ord-e5-evidence-{0}" -f [guid]::NewGuid())
+                New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                $env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR = $dir
+                $dir
+            } else {
+                $prevEvidenceDir
+            }
+            try {
+                # The adapter is the execution lane for the canonical default, backend,
+                # fault-injection and production-refusal selectors; reuse its captured
+                # DefaultWorkspace streams for E5 verification instead of running the
+                # nine pqvcs-server-* suites twice.
+                Step "feature qualification exact-selector execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-feature-qualification-adapter -- @cargoWrapperArgs }
+                if (Test-StepEnabled "E5") {
+                    $e5ListPath = Join-Path $evidenceDir "default-workspace-list.json"
+                    $e5ExecutionPath = Join-Path $evidenceDir "default-workspace-execution.jsonl"
+                    Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- --from-evidence $e5ListPath $e5ExecutionPath }
+                }
+            } finally {
+                if ($createdEvidenceDir) {
+                    Remove-Item Env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR -ErrorAction SilentlyContinue
+                    Remove-Item -LiteralPath $evidenceDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            if (Test-StepEnabled "DocTests") { Step "cargo test --doc" { Invoke-DocTests } }
+            if (-not $Quick) { Step-TestRun "cargo nextest run (pqvcs-sign https-transport)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-sign --features https-transport --lib --test integration } }
+            Step-TestRun "cargo nextest run (pqvcs-build-firewall provenance)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-build-firewall --features provenance --test integration -E 'test(at_c20_provenance) | test(provenance_bounded_reads)' }
         }
-        if (Test-StepEnabled "DocTests") {
-            Step "cargo test --doc" { Invoke-DocTests }
-        }
+        if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) { Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS } }
+    } finally {
+        if ($hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = $originalOrdTestNoFsync } else { Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue }
+    }
+} else {
+    $hadOrdTestNoFsync = Test-Path Env:ORD_TEST_NO_FSYNC
+    $originalOrdTestNoFsync = $env:ORD_TEST_NO_FSYNC
+    try {
+        if (-not $hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = "1" }
+        Write-Host "==> cargo-nextest not found; falling back to cargo test" -ForegroundColor Yellow
+        Step-TestRun "cargo test" { cargo test @cargoWrapperArgs --locked --workspace @featureArgs }
         if ($Quick) {
             Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
         } else {
-            # The adapter is the execution lane for the canonical default, backend,
-            # fault-injection and production-refusal selectors; running those lanes
-            # separately would duplicate the full test matrix.
-            Step "feature qualification exact-selector execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-feature-qualification-adapter -- @cargoWrapperArgs }
-        }
-    } else {
-        $prevEvidenceDir = $env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR
-        $createdEvidenceDir = [string]::IsNullOrEmpty($prevEvidenceDir)
-        $evidenceDir = if ($createdEvidenceDir) {
-            $dir = Join-Path ([IO.Path]::GetTempPath()) ("ord-e5-evidence-{0}" -f [guid]::NewGuid())
-            New-Item -ItemType Directory -Path $dir -Force | Out-Null
-            $env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR = $dir
-            $dir
-        } else {
-            $prevEvidenceDir
-        }
-        try {
-            # The adapter is the execution lane for the canonical default, backend,
-            # fault-injection and production-refusal selectors; reuse its captured
-            # DefaultWorkspace streams for E5 verification instead of running the
-            # nine pqvcs-server-* suites twice.
-            Step "feature qualification exact-selector execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-feature-qualification-adapter -- @cargoWrapperArgs }
-            if (Test-StepEnabled "E5") {
-                $e5ListPath = Join-Path $evidenceDir "default-workspace-list.json"
-                $e5ExecutionPath = Join-Path $evidenceDir "default-workspace-execution.jsonl"
-                Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- --from-evidence $e5ListPath $e5ExecutionPath }
+            Step-TestRun "cargo test (no default features, lib backend_ tests)" { cargo test @cargoWrapperArgs --locked @interimLib --lib backend_ }
+            Step-TestRun "cargo test (no default features, integration backend_ tests)" { cargo test @cargoWrapperArgs --locked @interimTests --test integration --test unit_backend --test backend_integration backend_ }
+            $hadFaultLocalNoFsync = Test-Path Env:ORD_TEST_NO_FSYNC
+            $prevFaultLocalNoFsync = $env:ORD_TEST_NO_FSYNC
+            try {
+                Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue
+                Step-TestRun "cargo test (checkout, bridge and export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env }
+            } finally {
+                if ($hadFaultLocalNoFsync) { $env:ORD_TEST_NO_FSYNC = $prevFaultLocalNoFsync } else { Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue }
             }
-        } finally {
-            if ($createdEvidenceDir) {
-                Remove-Item Env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR -ErrorAction SilentlyContinue
-                Remove-Item -LiteralPath $evidenceDir -Recurse -Force -ErrorAction SilentlyContinue
-            }
+            Step-TestRun "cargo test (pqvcs-sign https-transport)" { cargo test @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --test integration }
+            Step-TestRun "cargo test (pqvcs-build-firewall provenance)" { cargo test @cargoWrapperArgs --locked -p pqvcs-build-firewall --features provenance --test integration -- at_c20_provenance provenance_bounded_reads }
         }
-        if (Test-StepEnabled "DocTests") { Step "cargo test --doc" { Invoke-DocTests } }
-        if (-not $Quick) { Step-TestRun "cargo nextest run (pqvcs-sign https-transport)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-sign --features https-transport --lib --test integration } }
-        Step-TestRun "cargo nextest run (pqvcs-build-firewall provenance)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-build-firewall --features provenance --test integration -E 'test(at_c20_provenance) | test(provenance_bounded_reads)' }
-    }
-    if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) { Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS } }
-} else {
-    Write-Host "==> cargo-nextest not found; falling back to cargo test" -ForegroundColor Yellow
-    Step-TestRun "cargo test" { cargo test @cargoWrapperArgs --locked --workspace @featureArgs }
-    if ($Quick) {
-        Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
-    } else {
-        Step-TestRun "cargo test (no default features, lib backend_ tests)" { cargo test @cargoWrapperArgs --locked @interimLib --lib backend_ }
-        Step-TestRun "cargo test (no default features, integration backend_ tests)" { cargo test @cargoWrapperArgs --locked @interimTests --test integration --test unit_backend --test backend_integration backend_ }
-        Step-TestRun "cargo test (checkout, bridge and export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env }
-        Step-TestRun "cargo test (pqvcs-sign https-transport)" { cargo test @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --test integration }
-        Step-TestRun "cargo test (pqvcs-build-firewall provenance)" { cargo test @cargoWrapperArgs --locked -p pqvcs-build-firewall --features provenance --test integration -- at_c20_provenance provenance_bounded_reads }
+    } finally {
+        if ($hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = $originalOrdTestNoFsync } else { Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue }
     }
 }
 if (-not $isCiMode -and (Test-StepEnabled "ConformanceBinary")) { Invoke-BinaryConformanceSuites }
