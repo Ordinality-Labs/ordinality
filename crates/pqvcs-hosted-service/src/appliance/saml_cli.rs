@@ -58,6 +58,11 @@ pub struct RemoteFlags {
 }
 
 impl RemoteFlags {
+    /// Returns the shared CLI usage fragment covering all remote-admin flags.
+    pub const fn usage() -> &'static str {
+        "--admin-endpoint <HTTPS_URL> [--credentials <FILE>] [--ca-cert <FILE>] [--admin-token <TOKEN>] [--admin-token-env <ENV>] [--server-name <HOST>]"
+    }
+
     /// Attempts to parse a remote-admin flag at `args[*i]`, advancing `*i` when matched.
     pub fn try_parse(&mut self, args: &[String], i: &mut usize) -> Result<bool, String> {
         match args[*i].as_str() {
@@ -146,11 +151,12 @@ pub fn run_saml_configure_cli(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "pqvcs-appliance saml-configure (--admin-endpoint <HTTPS_URL> [--credentials <FILE>] [--ca-cert <FILE>] | --appliance-dir <DIR>)\n\
+                    "pqvcs-appliance saml-configure ({} | --appliance-dir <DIR>)\n\
                      --sp-entity-id <URI> --acs-url <HTTPS_URL> --idp-entity-id <URI> --idp-sso-url <HTTPS_URL>\n\
                      --idp-cert-file <PEM_OR_DER>... --group-binding <GROUP=GRANT1,GRANT2[:REPO1,REPO2]>...\n\
                      [--groups-attribute <ATTR>] [--email-attribute <ATTR>] [--cert-ttl-secs <SECS>]\n\
-                     [--clock-skew-secs <SECS>] [--disallow-idp-initiated]"
+                     [--clock-skew-secs <SECS>] [--disallow-idp-initiated]",
+                    RemoteFlags::usage()
                 );
                 return Ok(());
             }
