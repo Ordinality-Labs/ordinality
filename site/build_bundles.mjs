@@ -120,6 +120,23 @@ export function buildRouteStyles({
   };
 }
 
+function extractRouteCliFixtures(html, attrName, tryFixtures, sourceLabel) {
+  const pattern = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]+)"|'([^']+)')`, 'g');
+  const subset = {};
+  for (const match of html.matchAll(pattern)) {
+    const key = (match[1] ?? match[2] ?? '').trim();
+    if (!key) continue;
+    if (!Object.hasOwn(tryFixtures, key)) {
+      throw new Error(`${sourceLabel} references unknown tryFixtures key "${key}" via ${attrName}.`);
+    }
+    subset[key] = tryFixtures[key];
+  }
+  if (Object.keys(subset).length === 0) {
+    throw new Error(`${sourceLabel} is missing ${attrName} attributes.`);
+  }
+  return `window.__ORD_CLI_FIXTURES__=${JSON.stringify(subset)};`;
+}
+
 export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtures }) {
   const siteJsRaw = read('site.js');
   const siteWidgetsRaw = read('site-widgets.js');
@@ -143,6 +160,8 @@ export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtur
   const tryJs = `${cliEnvelopeRaw}\n;\n${siteTryEngineRaw}\n${siteTryRaw}`;
   const docsJs = stripTaggedSections(sitePagesRaw, 'status-only');
   const statusJs = stripTaggedSections(sitePagesRaw, 'docs-only');
+  const docsFixturesJs = extractRouteCliFixtures(read('docs.html'), 'data-fixture-cmd', tryFixtures, 'site/docs.html');
+  const statusFixturesJs = extractRouteCliFixtures(read('status.html'), 'data-probe-cmd', tryFixtures, 'site/status.html');
   const cliFixturesJs = `window.__ORD_CLI_FIXTURES__=${JSON.stringify(tryFixtures)};`;
 
   const fullSource = `${siteJsRaw}\n${siteWidgetsRaw}\n${siteTryEngineRaw}\n${siteTryRaw}\n${sitePagesRaw}`;
@@ -155,8 +174,8 @@ export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtur
       ['/assets/site.js', minifyJs(coreSiteJs, 'site.js')],
       ['/assets/site-workflow.js', minifyJs(workflowJs, 'site-workflow.js')],
       ['/assets/site-try.js', minifyJs(tryJs, 'site-try.js')],
-      ['/assets/site-docs.js', minifyJs(docsJs, 'site-docs.js')],
-      ['/assets/site-status.js', minifyJs(statusJs, 'site-status.js')],
+      ['/assets/site-docs.js', `${docsFixturesJs}${minifyJs(docsJs, 'site-docs.js')}`],
+      ['/assets/site-status.js', `${statusFixturesJs}${minifyJs(statusJs, 'site-status.js')}`],
       ['/assets/site-cli-fixtures.js', cliFixturesJs],
       ['/assets/site-billing.js', minifyJs(siteBillingRaw, 'site-billing.js')]
     ],
@@ -168,8 +187,8 @@ export function routeScriptUrls(path, interactive, isBilling) {
   if (!interactive) return [];
   if (path === '/how-it-works/') return ['/assets/site.js', '/assets/site-workflow.js'];
   if (path === '/try/') return ['/assets/site-cli-fixtures.js', '/assets/site.js', '/assets/site-try.js'];
-  if (path === '/docs/') return ['/assets/site-cli-fixtures.js', '/assets/site.js', '/assets/site-docs.js'];
-  if (path === '/status/') return ['/assets/site-cli-fixtures.js', '/assets/site.js', '/assets/site-status.js'];
+  if (path === '/docs/') return ['/assets/site.js', '/assets/site-docs.js'];
+  if (path === '/status/') return ['/assets/site.js', '/assets/site-status.js'];
   if (isBilling) return ['/assets/site.js', '/assets/site-billing.js'];
   return ['/assets/site.js'];
 }

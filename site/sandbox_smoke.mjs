@@ -382,8 +382,8 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     await Promise.all(assetPaths.map(p => fetchText(worker, origin, p, env)));
   const workflowScripts = [siteJs, siteWorkflowJs];
   const tryScripts = [siteCliFixturesJs, siteJs, siteTryJs];
-  const docsScripts = [siteCliFixturesJs, siteJs, siteDocsJs];
-  const statusScripts = [siteCliFixturesJs, siteJs, siteStatusJs];
+  const docsScripts = [siteJs, siteDocsJs];
+  const statusScripts = [siteJs, siteStatusJs];
   const billingScripts = [siteJs, siteBillingJs];
 
   assert.match(workflowHtml, /<noscript>[\s\S]*Workflow summary:/i, '/how-it-works/ must preserve <noscript> fallback');

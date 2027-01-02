@@ -1,5 +1,6 @@
 const byId = id => document.getElementById(id);
-// Populated via /assets/site-cli-fixtures.<hash>.js on /try/, /docs/, and /status/,
+// Populated via /assets/site-cli-fixtures.<hash>.js on /try/, inlined into
+// /assets/site-docs.<hash>.js and /assets/site-status.<hash>.js for /docs/ and /status/,
 // or at build time by site/build.mjs for standalone prototypes.
 const getCliFixtures = () =>
   (typeof window !== 'undefined' && window.__ORD_CLI_FIXTURES__) ||
