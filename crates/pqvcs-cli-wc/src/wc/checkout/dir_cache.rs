@@ -352,8 +352,8 @@ impl DirFdCache {
         self.resolve_calls
     }
 
-    #[cfg(any(target_os = "linux", test))]
-    pub(super) fn cap(&self) -> usize {
+    #[cfg(unix)]
+    pub(crate) fn cap(&self) -> usize {
         self.cap
     }
 

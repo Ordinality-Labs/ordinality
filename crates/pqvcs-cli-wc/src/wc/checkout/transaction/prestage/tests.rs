@@ -678,3 +678,59 @@ fn wave_max_dirs_limit_breaks_cleanly_without_evictions() {
         "respecting syncfs_wave_max_dirs must avoid intra-wave LRU evictions"
     );
 }
+
+#[test]
+fn parallel_prestage_worker_error_reports_lowest_index_and_cleans_up_temps() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = setup();
+    fs::create_dir_all(root(&f).join("p0")).unwrap();
+    fs::create_dir_all(root(&f).join("p1_ro")).unwrap();
+    fs::create_dir_all(root(&f).join("p2")).unwrap();
+    let repo_dev = fs::symlink_metadata(root(&f)).unwrap().dev();
+
+    let mut writes = Vec::new();
+    for i in 0..10usize {
+        writes.push((format!("p0/a_{i:02}.txt").into_bytes(), file(&f, b"ok-0")));
+    }
+    for i in 0..10usize {
+        writes.push((
+            format!("p1_ro/b_{i:02}.txt").into_bytes(),
+            file(&f, b"fail-1"),
+        ));
+    }
+    for i in 0..10usize {
+        writes.push((format!("p2/c_{i:02}.txt").into_bytes(), file(&f, b"ok-2")));
+    }
+    let verified_dir_devs = HashMap::from([
+        (b"p0".to_vec(), repo_dev),
+        (b"p1_ro".to_vec(), repo_dev),
+        (b"p2".to_vec(), repo_dev),
+    ]);
+    let upfront = upfront_with_writes(writes, verified_dir_devs);
+
+    let ro_dir = root(&f).join("p1_ro");
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = fs::File::create(ro_dir.join(".probe_write"));
+    if probe.is_ok() {
+        let _ = fs::remove_file(ro_dir.join(".probe_write"));
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+
+    let mut out = PreStagedWrites::default();
+    let err = match pre_stage_writes_linux(&f.repo, &upfront, None, "nonce-err", repo_dev, &mut out)
+    {
+        Err(err) => err,
+        Ok(_) => panic!("expected permission error on read-only directory"),
+    };
+    drop(out);
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let msg = err.to_string();
+    assert!(
+        msg.contains("b_00.txt"),
+        "expected lowest-index failing path b_00.txt, got: {msg}"
+    );
+    crate::wc::test_support::assert_no_temp_files(&root(&f));
+}

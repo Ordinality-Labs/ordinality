@@ -7,6 +7,7 @@
 //! or [`crate::wc::state::WcState`].
 
 mod listing;
+mod parallel;
 mod plan;
 mod remove;
 
@@ -30,7 +31,7 @@ use pqvcs_cli_core::helpers::is_real_dir_metadata;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{check_entry_name, EntryKind};
+use pqvcs_kernel::history::check_entry_name;
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -563,33 +564,7 @@ impl<'a> Materializer<'a> {
         store: &dyn ObjectStore,
         entries: &[(Vec<u8>, Entry)],
     ) -> Result<(), CliError> {
-        for chunk in entries.chunks(MATERIALIZE_BATCH_SIZE) {
-            let mut ids: Vec<&ObjectId> = Vec::new();
-            let mut seen: HashSet<&ObjectId> = HashSet::new();
-            for (_, entry) in chunk {
-                if matches!(
-                    entry.kind,
-                    EntryKind::File | EntryKind::Executable | EntryKind::Symlink
-                ) && seen.insert(&entry.target)
-                {
-                    ids.push(&entry.target);
-                }
-            }
-            let prefetched: HashMap<&ObjectId, Vec<u8>> = if ids.is_empty() {
-                HashMap::new()
-            } else {
-                match store.get_batch(&ids) {
-                    Ok(payloads) if payloads.len() == ids.len() => {
-                        ids.into_iter().zip(payloads).collect()
-                    }
-                    _ => HashMap::new(),
-                }
-            };
-            for (rel, entry) in chunk {
-                self.write_entry(store, rel, entry, &prefetched)?;
-            }
-        }
-        Ok(())
+        self.write_entries_batched_parallel(store, entries)
     }
 
     fn read_materialized_bytes(
@@ -626,6 +601,7 @@ impl<'a> Materializer<'a> {
         Ok(())
     }
 
+    #[cfg(test)]
     fn write_entry(
         &mut self,
         store: &dyn ObjectStore,
@@ -634,24 +610,7 @@ impl<'a> Materializer<'a> {
         prefetched: &HashMap<&ObjectId, Vec<u8>>,
     ) -> Result<(), CliError> {
         self.ensure_parents(rel)?;
-        match entry.kind {
-            EntryKind::File | EntryKind::Executable => {
-                let bytes = Self::read_materialized_bytes(store, &entry.target, prefetched)?;
-                let executable = entry.kind == EntryKind::Executable;
-                self.create_or_replace(rel, |this| {
-                    this.create_regular_file(rel, &bytes, executable)
-                })?;
-            }
-            EntryKind::Symlink => {
-                let bytes = Self::read_materialized_bytes(store, &entry.target, prefetched)?;
-                self.create_or_replace(rel, |this| this.create_symlink(rel, &bytes))?;
-            }
-            EntryKind::Conflict | EntryKind::Submodule | EntryKind::Directory => {
-                // Historical conflict/submodule/directory entries are not
-                // materialized as ordinary files; skip without failing.
-            }
-        }
-        Ok(())
+        self.write_entry_after_parents(store, rel, entry, prefetched, false)
     }
 
     fn create_regular_file(

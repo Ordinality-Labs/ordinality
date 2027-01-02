@@ -13,15 +13,17 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
-use pqvcs_kernel::object::Blob;
+use pqvcs_kernel::object::{has_tag, Blob};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 use rustix::fs::{openat, unlinkat, AtFlags, Mode as FsMode, OFlags};
 use rustix::io::Errno;
 
 use super::{PreStagedWrites, UpfrontPlan};
 use crate::wc::checkout::dir_cache::{self, DirFdCache};
 use crate::wc::checkout::staging::PreparedWrite;
+use crate::wc::checkout::sync::stage_pool::{
+    run_scoped_stage, write_staged_temp_file, StagePayload, StageTempError,
+};
 use crate::wc::checkout::sync::{configured_syncfs_wave_limits, syncfs_wave_max_dirs, PendingSync};
 use crate::wc::checkout::{abs_path, ancestors, set_exec, split_last, temp_path_with, Staged};
 use crate::wc::portable::is_hfs_repository_alias;
@@ -39,19 +41,43 @@ struct EligibleWrite<'a> {
     abs: PathBuf,
 }
 
-fn read_prestaged_bytes(
-    store: &dyn ObjectStore,
-    id: &ObjectId,
-    prefetched: &HashMap<&ObjectId, Vec<u8>>,
-) -> Result<Vec<u8>, KernelError> {
-    if let Some(encoded) = prefetched.get(id)
-        && encoded
-            .strip_prefix(Blob::TAG.name().as_bytes())
-            .is_some_and(|rest| rest.first() == Some(&0))
-    {
-        return Ok(Blob::decode(encoded)?.content);
+enum PrestagePayload<'a> {
+    Cached(std::rc::Rc<[u8]>),
+    Prefetched(&'a [u8]),
+}
+
+enum PrestagePlan<'a> {
+    Worker {
+        item: EligibleWrite<'a>,
+        temp: PathBuf,
+        payload: PrestagePayload<'a>,
+    },
+    Inline {
+        item: EligibleWrite<'a>,
+        bytes: Vec<u8>,
+    },
+}
+
+struct PrestageWorkerTask<'a> {
+    slot_idx: usize,
+    parent_fd: BorrowedFd<'a>,
+    temp: &'a PathBuf,
+    payload: StagePayload<'a>,
+    exec: bool,
+}
+
+type WorkerOutcome = Result<(Option<File>, usize), StageTempError>;
+
+/// Cleans up worker-created pre-staged temp files that have not yet been
+/// moved into `PreStagedWrites` if an earlier index returns an error.
+struct UnclaimedPrestageTemps(Vec<Option<PathBuf>>);
+
+impl Drop for UnclaimedPrestageTemps {
+    fn drop(&mut self) {
+        for temp in self.0.iter_mut().flatten() {
+            let _ = std::fs::remove_file(temp);
+        }
     }
-    pqvcs_kernel::chunk::read_file(store, id)
 }
 
 /// Pre-stages a bounded first wave of eligible regular-file writes into temp
@@ -201,26 +227,53 @@ pub(super) fn pre_stage_writes_linux_with_store(
             }
         };
 
+        // Pass A (main thread): resolve parent FDs and devices, classify cached
+        // or prefetched single-blob payloads vs inline multi-chunk/misses,
+        // enforce wave byte/file limits, and allocate unique temp paths.
+        let mut plans: Vec<PrestagePlan<'_>> = Vec::with_capacity(chunk.len());
+        let mut early_err: Option<CliError> = None;
+
         for item in chunk {
-            let Some((parent_fd, parent_dev)) =
-                dir_cache.resolve_with_dev(repo.root(), item.parent_rel)?
-            else {
-                continue;
+            let parent_dev = match dir_cache.resolve_with_dev(repo.root(), item.parent_rel) {
+                Ok(Some((_, dev))) => dev,
+                Ok(None) => continue,
+                Err(err) => {
+                    early_err = Some(err);
+                    break;
+                }
             };
             if parent_dev != repo_dev {
                 continue;
             }
 
-            // Check cached planning blobs before reading from the object store.
             let cached = cached_blobs.and_then(|blobs| blobs.get(&item.entry.target));
-            let owned_bytes;
-            let (bytes, was_hit): (&[u8], bool) = if let Some(ref b) = cached {
-                (b, true)
+            let (plan_kind, byte_len, was_hit) = if let Some(rc) = cached {
+                let len = rc.len();
+                (Ok(PrestagePayload::Cached(rc)), len, true)
+            } else if let Some(encoded) = prefetched
+                .get(&item.entry.target)
+                .filter(|enc| has_tag(enc, Blob::TAG))
+            {
+                let len = StagePayload::EncodedBlob(encoded).byte_len_hint();
+                (
+                    Ok(PrestagePayload::Prefetched(encoded.as_slice())),
+                    len,
+                    false,
+                )
             } else {
-                owned_bytes = read_prestaged_bytes(store, &item.entry.target, &prefetched)?;
-                (&owned_bytes, false)
+                match pqvcs_kernel::chunk::read_file(store, &item.entry.target) {
+                    Ok(owned) => {
+                        let len = owned.len();
+                        (Err(owned), len, false)
+                    }
+                    Err(err) => {
+                        early_err = Some(CliError::from(err));
+                        break;
+                    }
+                }
             };
-            if total_bytes.saturating_add(bytes.len()) > max_bytes {
+
+            if total_bytes.saturating_add(byte_len) > max_bytes {
                 hit_limit = true;
                 break;
             }
@@ -230,32 +283,230 @@ pub(super) fn pre_stage_writes_linux_with_store(
                 dir_cache::note_blob_handoff_miss();
             }
 
-            let temp = create_prestaged_temp(
-                parent_fd,
-                &item.abs,
-                bytes,
-                item.entry.kind == EntryKind::Executable,
-                nonce,
-                &mut seq,
-            )?;
             staged_files = staged_files.saturating_add(1);
-            total_bytes = total_bytes.saturating_add(bytes.len());
-            out.insert(
-                item.path.clone(),
-                PreparedWrite::Staged {
-                    abs: item.abs,
-                    staged: Staged::Temp {
+            total_bytes = total_bytes.saturating_add(byte_len);
+
+            match plan_kind {
+                Ok(payload) => {
+                    let temp = temp_path_with(&item.abs, nonce, seq);
+                    seq = seq.saturating_add(1);
+                    plans.push(PrestagePlan::Worker {
+                        item,
                         temp,
-                        dir_link: false,
-                        state: PathState::Normal(item.entry.clone()),
-                    },
-                    pending_sync: PendingSync::None,
-                },
-            );
+                        payload,
+                    });
+                }
+                Err(bytes) => {
+                    plans.push(PrestagePlan::Inline { item, bytes });
+                }
+            }
+
             if staged_files >= max_files || total_bytes >= max_bytes {
                 hit_limit = true;
                 break;
             }
+        }
+
+        // Pass B (scoped parallel workers): borrow `dir_cache` immutably and
+        // write eligible single-blob temp files concurrently.
+        let mut worker_outcomes: Vec<Option<WorkerOutcome>> =
+            (0..plans.len()).map(|_| None).collect();
+        let mut unclaimed = UnclaimedPrestageTemps((0..plans.len()).map(|_| None).collect());
+
+        {
+            let mut tasks: Vec<PrestageWorkerTask<'_>> = Vec::new();
+            for (slot_idx, plan) in plans.iter().enumerate() {
+                let PrestagePlan::Worker {
+                    item,
+                    temp,
+                    payload,
+                } = plan
+                else {
+                    continue;
+                };
+                let Some(parent_fd) = dir_cache.get_cached(item.parent_rel) else {
+                    continue;
+                };
+                let stage_payload = match payload {
+                    PrestagePayload::Cached(rc) => StagePayload::Raw(rc),
+                    PrestagePayload::Prefetched(enc) => StagePayload::EncodedBlob(enc),
+                };
+                tasks.push(PrestageWorkerTask {
+                    slot_idx,
+                    parent_fd,
+                    temp,
+                    payload: stage_payload,
+                    exec: item.entry.kind == EntryKind::Executable,
+                });
+            }
+
+            let outcomes = run_scoped_stage(&tasks, |task| {
+                write_staged_temp_file(task.parent_fd, task.temp, task.payload, task.exec, false)
+            });
+
+            for (task, outcome_opt) in tasks.iter().zip(outcomes) {
+                let Some(outcome) = outcome_opt else {
+                    continue;
+                };
+                if outcome.is_ok()
+                    && let Some(slot) = unclaimed.0.get_mut(task.slot_idx)
+                {
+                    *slot = Some(task.temp.clone());
+                }
+                if let Some(slot) = worker_outcomes.get_mut(task.slot_idx) {
+                    *slot = Some(outcome);
+                }
+            }
+        }
+
+        // Pass C (main thread, original index order): insert staged temps into
+        // `out`, handle rare `EEXIST` collisions or inline multi-chunk writes,
+        // and report the lowest-index error on failure (cleaning up all
+        // remaining unclaimed worker temps on drop).
+        for (slot_idx, plan) in plans.into_iter().enumerate() {
+            match plan {
+                PrestagePlan::Inline { item, bytes } => {
+                    let temp = if let Some(parent_fd) = dir_cache.get_cached(item.parent_rel) {
+                        create_prestaged_temp(
+                            parent_fd,
+                            &item.abs,
+                            &bytes,
+                            item.entry.kind == EntryKind::Executable,
+                            nonce,
+                            &mut seq,
+                        )?
+                    } else if let Some((parent_fd, _)) =
+                        dir_cache.resolve_with_dev(repo.root(), item.parent_rel)?
+                    {
+                        create_prestaged_temp(
+                            parent_fd,
+                            &item.abs,
+                            &bytes,
+                            item.entry.kind == EntryKind::Executable,
+                            nonce,
+                            &mut seq,
+                        )?
+                    } else {
+                        continue;
+                    };
+                    out.insert(
+                        item.path.clone(),
+                        PreparedWrite::Staged {
+                            abs: item.abs,
+                            staged: Staged::Temp {
+                                temp,
+                                dir_link: false,
+                                state: PathState::Normal(item.entry.clone()),
+                            },
+                            pending_sync: PendingSync::None,
+                        },
+                    );
+                }
+                PrestagePlan::Worker {
+                    item,
+                    temp,
+                    payload,
+                } => {
+                    let outcome = worker_outcomes.get_mut(slot_idx).and_then(Option::take);
+                    match outcome {
+                        Some(Ok(_)) => {
+                            if let Some(u) = unclaimed.0.get_mut(slot_idx) {
+                                *u = None;
+                            }
+                            out.insert(
+                                item.path.clone(),
+                                PreparedWrite::Staged {
+                                    abs: item.abs,
+                                    staged: Staged::Temp {
+                                        temp,
+                                        dir_link: false,
+                                        state: PathState::Normal(item.entry.clone()),
+                                    },
+                                    pending_sync: PendingSync::None,
+                                },
+                            );
+                        }
+                        Some(Err(StageTempError::Io(err)))
+                            if err.kind() == io::ErrorKind::AlreadyExists =>
+                        {
+                            let bytes = match &payload {
+                                PrestagePayload::Cached(rc) => rc.as_ref(),
+                                PrestagePayload::Prefetched(enc) => {
+                                    StagePayload::EncodedBlob(enc).decode()?
+                                }
+                            };
+                            let Some((parent_fd, _)) =
+                                dir_cache.resolve_with_dev(repo.root(), item.parent_rel)?
+                            else {
+                                continue;
+                            };
+                            let retried = create_prestaged_temp(
+                                parent_fd,
+                                &item.abs,
+                                bytes,
+                                item.entry.kind == EntryKind::Executable,
+                                nonce,
+                                &mut seq,
+                            )?;
+                            out.insert(
+                                item.path.clone(),
+                                PreparedWrite::Staged {
+                                    abs: item.abs,
+                                    staged: Staged::Temp {
+                                        temp: retried,
+                                        dir_link: false,
+                                        state: PathState::Normal(item.entry.clone()),
+                                    },
+                                    pending_sync: PendingSync::None,
+                                },
+                            );
+                        }
+                        Some(Err(StageTempError::Io(err))) => {
+                            return Err(CliError::io(temp.as_path(), err));
+                        }
+                        Some(Err(StageTempError::Kernel(err))) => {
+                            return Err(err.into());
+                        }
+                        None => {
+                            let bytes = match &payload {
+                                PrestagePayload::Cached(rc) => rc.as_ref(),
+                                PrestagePayload::Prefetched(enc) => {
+                                    StagePayload::EncodedBlob(enc).decode()?
+                                }
+                            };
+                            let Some((parent_fd, _)) =
+                                dir_cache.resolve_with_dev(repo.root(), item.parent_rel)?
+                            else {
+                                continue;
+                            };
+                            let retried = create_prestaged_temp(
+                                parent_fd,
+                                &item.abs,
+                                bytes,
+                                item.entry.kind == EntryKind::Executable,
+                                nonce,
+                                &mut seq,
+                            )?;
+                            out.insert(
+                                item.path.clone(),
+                                PreparedWrite::Staged {
+                                    abs: item.abs,
+                                    staged: Staged::Temp {
+                                        temp: retried,
+                                        dir_link: false,
+                                        state: PathState::Normal(item.entry.clone()),
+                                    },
+                                    pending_sync: PendingSync::None,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(err) = early_err {
+            return Err(err);
         }
     }
 

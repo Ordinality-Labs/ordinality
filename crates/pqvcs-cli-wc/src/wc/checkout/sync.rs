@@ -36,7 +36,11 @@ use super::is_real_dir;
 use super::{ancestors, split_last, NameFolding, Staged};
 use super::{depth, Action, BatchGuard, Ctx, PreparedWrite};
 
+mod parallel_stage;
 mod pool;
+pub(in crate::wc) mod stage_pool;
+#[cfg(test)]
+mod stage_pool_tests;
 pub(super) use self::pool::SyncPool;
 
 /// Maximum number of same-depth write entries staged before running parallel
@@ -51,7 +55,7 @@ pub(super) const SYNC_WORKERS: usize = 16;
 /// Maximum number of sync tasks executed inline on the calling thread before
 /// dispatching to the shared worker pool. Keeps tiny checkouts free of worker
 /// wakeups, queue contention, and lazy thread creation.
-pub(super) const SYNC_INLINE_THRESHOLD: usize = 4;
+pub(in crate::wc) const SYNC_INLINE_THRESHOLD: usize = 4;
 
 /// Maximum total staged bytes per Linux `syncfs` wave before issuing pre-rename
 /// `syncfs` barriers and committing renames, keeping temporary disk usage
@@ -373,73 +377,92 @@ impl<'a> Ctx<'a> {
             let mut wave_files: usize = 0;
             let mut syncfs_devs: HashSet<u64> = HashSet::new();
             let mut syncfs_dirs: Vec<PathBuf> = Vec::new();
-            let mut prefetched: HashMap<&ObjectId, Vec<u8>> = HashMap::new();
-            let mut prefetch_remaining: usize = 0;
+            let max_dirs = syncfs_wave_max_dirs(self.dir_cache.cap());
 
-            while let Some((item, rest)) = remaining.split_first() {
-                let (path, e) = item;
-                if !wave_items.is_empty() && wave_paths.conflicts_with(path, self.folding) {
+            while !remaining.is_empty() && wave_bytes < max_bytes && wave_files < max_files {
+                let window_cap = WRITE_BATCH_SIZE
+                    .min(remaining.len())
+                    .min(max_files.saturating_sub(wave_files).max(1));
+                let mut window_len: usize = 0;
+                let mut window_paths = WavePaths::new(self.folding);
+                let mut window_parents: HashSet<&[u8]> = HashSet::new();
+
+                for (path, _) in remaining.get(..window_cap).unwrap_or(remaining) {
+                    if (!wave_items.is_empty() || window_len > 0)
+                        && (wave_paths.conflicts_with(path, self.folding)
+                            || window_paths.conflicts_with(path, self.folding))
+                    {
+                        break;
+                    }
+                    let action = actions.get(path);
+                    let (parent, _) = split_last(path);
+                    if (!wave_items.is_empty() || window_len > 0)
+                        && matches!(action, Some(Action::Proceed))
+                        && !parent.is_empty()
+                        && !wave_parents.contains(parent)
+                        && !window_parents.contains(parent)
+                        && wave_parents.len().saturating_add(window_parents.len()) >= max_dirs
+                    {
+                        break;
+                    }
+                    if matches!(action, Some(Action::Proceed))
+                        && !parent.is_empty()
+                        && !wave_parents.contains(parent)
+                    {
+                        window_parents.insert(parent);
+                    }
+                    window_paths.insert(path, self.folding);
+                    window_len = window_len.saturating_add(1);
+                }
+
+                if window_len == 0 {
                     break;
                 }
-                let action = actions.get(path);
-                let (parent, _) = split_last(path);
-                if !wave_items.is_empty()
-                    && matches!(action, Some(Action::Proceed))
-                    && !parent.is_empty()
-                    && !wave_parents.contains(parent)
-                    && wave_parents.len() >= syncfs_wave_max_dirs(self.dir_cache.cap())
-                {
-                    break;
-                }
-                if prefetch_remaining == 0 {
-                    drop(std::mem::take(&mut prefetched));
-                    let window_len = WRITE_BATCH_SIZE
-                        .min(remaining.len())
-                        .min(max_files.saturating_sub(wave_files).max(1));
-                    let window = remaining.get(..window_len).unwrap_or(remaining);
-                    prefetched = self.prefetch_write_batch(window, actions);
-                    prefetch_remaining = window.len();
-                }
-                prefetch_remaining = prefetch_remaining.saturating_sub(1);
-                remaining = rest;
-                let mut prepared = match action {
-                    Some(Action::Proceed) => {
-                        self.stage_write_with_mode(path, e, true, &prefetched)?
-                    }
-                    Some(Action::Left) => PreparedWrite::Leave,
-                    _ => PreparedWrite::Skip,
-                };
-                if let PreparedWrite::Staged {
-                    abs,
-                    staged,
-                    pending_sync,
-                } = &mut prepared
-                {
-                    if !parent.is_empty() {
-                        wave_parents.insert(parent);
-                    }
-                    if matches!(staged, Staged::Temp { .. }) {
-                        wave_files = wave_files.saturating_add(1);
-                    }
-                    if let PendingSync::SyncFs { dev, bytes } = std::mem::take(pending_sync) {
-                        wave_bytes = wave_bytes.saturating_add(bytes);
-                        if syncfs_devs.insert(dev) {
-                            let dir = abs
-                                .parent()
-                                .map(Path::to_path_buf)
-                                .unwrap_or_else(|| self.root().to_path_buf());
-                            syncfs_dirs.push(dir);
+                let window = remaining.get(..window_len).unwrap_or(remaining);
+                let prefetched = self.prefetch_write_batch(window, actions);
+                let prev_guard_len = guard.0.len();
+                let consumed = self.stage_window_parallel(
+                    window,
+                    actions,
+                    &prefetched,
+                    true,
+                    Some((max_bytes, max_files, wave_bytes, wave_files)),
+                    &mut guard,
+                )?;
+                drop(prefetched);
+
+                let consumed_slice = window.get(..consumed).unwrap_or(window);
+                for (offset, item) in consumed_slice.iter().enumerate() {
+                    let (path, _) = item;
+                    let (parent, _) = split_last(path);
+                    if let Some(PreparedWrite::Staged {
+                        abs,
+                        staged,
+                        pending_sync,
+                    }) = guard.0.get_mut(prev_guard_len.saturating_add(offset))
+                    {
+                        if !parent.is_empty() {
+                            wave_parents.insert(parent);
+                        }
+                        if matches!(staged, Staged::Temp { .. }) {
+                            wave_files = wave_files.saturating_add(1);
+                        }
+                        if let PendingSync::SyncFs { dev, bytes } = std::mem::take(pending_sync) {
+                            wave_bytes = wave_bytes.saturating_add(bytes);
+                            if syncfs_devs.insert(dev) {
+                                let dir = abs
+                                    .parent()
+                                    .map(Path::to_path_buf)
+                                    .unwrap_or_else(|| self.root().to_path_buf());
+                                syncfs_dirs.push(dir);
+                            }
                         }
                     }
+                    wave_paths.insert(path, self.folding);
+                    wave_items.push(item);
                 }
-                wave_paths.insert(path, self.folding);
-                guard.0.push_back(prepared);
-                wave_items.push(item);
-                if wave_bytes >= max_bytes || wave_files >= max_files {
-                    break;
-                }
+                remaining = remaining.get(consumed..).unwrap_or(&[]);
             }
-            drop(prefetched);
 
             if !syncfs_dirs.is_empty() {
                 match self.syncfs_barrier(&syncfs_dirs)? {
@@ -496,22 +519,26 @@ impl<'a> Ctx<'a> {
         let mut pending_syncs: Vec<(usize, PathBuf, File)> = Vec::new();
         let prefetched = self.prefetch_write_batch(batch, actions);
 
-        for (idx, (path, e)) in batch.iter().enumerate() {
-            let mut prepared = match actions.get(path) {
-                Some(Action::Proceed) => self.stage_write_with_mode(path, e, false, &prefetched)?,
-                Some(Action::Left) => PreparedWrite::Leave,
-                _ => PreparedWrite::Skip,
-            };
+        self.stage_window_parallel(
+            batch,
+            actions,
+            &prefetched,
+            false,
+            #[cfg(target_os = "linux")]
+            None,
+            &mut guard,
+        )?;
+        drop(prefetched);
+
+        for (idx, prepared) in guard.0.iter_mut().enumerate() {
             if let PreparedWrite::Staged {
                 abs, pending_sync, ..
-            } = &mut prepared
+            } = prepared
                 && let PendingSync::File(file) = std::mem::take(pending_sync)
             {
                 pending_syncs.push((idx, abs.clone(), file));
             }
-            guard.0.push_back(prepared);
         }
-        drop(prefetched);
 
         #[cfg(windows)]
         let mut synced_metadata = self.sync_pool.sync_files(pending_syncs)?;
