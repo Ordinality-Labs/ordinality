@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use crate::wc::scan::{scan_revision_with_store, scan_revision_with_store_and_context};
 use pqvcs_cli_core::display::escape;
@@ -13,14 +14,14 @@ use pqvcs_cli_core::ops::PendingOp;
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::tree_path;
 use pqvcs_cli_core::wc::portable::NameFolding;
-use pqvcs_cli_core::wc::state::Entry;
-use pqvcs_cli_core::wc::tree::{flatten, EmptyDirs, TreeCache, TreePatch, TreeStatsIndex};
+use pqvcs_cli_core::wc::state::{Entry, WcStateDelta};
+use pqvcs_cli_core::wc::tree::{EmptyDirs, TreeBudget, TreeCache, TreePatch, TreeStatsIndex};
 use pqvcs_cli_wc::wc::checkout::{self, CheckoutTx};
 use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Tree};
+use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -77,15 +78,20 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
     let active_wc = repo.workspace_working_copy(&view)?.clone();
     let current = load_change(&batch, &active_wc)?;
 
-    let target_paths =
-        resolve_and_validate_untrack_paths(&repo, &batch, &current.tree, &requested, folding)?;
+    let mut tree_cache = TreeCache::new(&batch);
+    tree_cache.load_local_stats(&repo);
+    let target_paths = resolve_and_validate_untrack_paths(
+        &repo,
+        &mut tree_cache,
+        &current.tree,
+        &requested,
+        folding,
+    )?;
 
     let patches: Vec<(Vec<u8>, TreePatch)> = target_paths
         .iter()
         .map(|p| (p.clone(), TreePatch::Remove))
         .collect();
-    let mut tree_cache = TreeCache::new(&batch);
-    tree_cache.load_local_stats(&repo);
     let new_tree = tree_cache.splice_into(&batch, &current.tree, &patches)?;
     let new_tree_stats = tree_cache.cached_root_stats(&new_tree);
     let dirty_records = tree_cache.take_dirty_records();
@@ -128,6 +134,7 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
         second_input: None,
     });
 
+    let scan_delta = scan.state_delta().cloned();
     let mut wc_state = scan.state;
     let tx_res = checkout::execute_transaction(
         &repo,
@@ -162,8 +169,9 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
         wc_state.records.apply_delta(&[], &target_paths);
         wc_state.set_base_tree(None, 0);
     }
+    let delta = build_untrack_state_delta(scan_delta, &target_paths, &wc_state);
     wc_state
-        .save(&repo)
+        .save_with_delta(&repo, Some(&delta))
         .and_then(|()| {
             bridge.set_wc_state(wc_state);
             super::super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
@@ -210,8 +218,14 @@ fn untrack_dry_run(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliEr
     };
     let active_wc = repo.workspace_working_copy(&view)?;
     let current = load_change(&overlay, active_wc)?;
-    let target_paths =
-        resolve_and_validate_untrack_paths(&repo, &overlay, &current.tree, &requested, folding)?;
+    let mut tree_cache = TreeCache::new(&overlay);
+    let target_paths = resolve_and_validate_untrack_paths(
+        &repo,
+        &mut tree_cache,
+        &current.tree,
+        &requested,
+        folding,
+    )?;
 
     emit_untrack_output(ctx, true, None, None, &target_paths)
 }
@@ -235,19 +249,42 @@ fn normalize_requested_paths(
         .collect()
 }
 
+fn build_untrack_state_delta(
+    scan_delta: Option<WcStateDelta>,
+    target_paths: &[Vec<u8>],
+    wc_state: &pqvcs_cli_core::wc::state::WcState,
+) -> WcStateDelta {
+    let (upserts, deletes) = match scan_delta {
+        Some(WcStateDelta::Records {
+            upserts, deletes, ..
+        }) => {
+            let filtered_upserts = upserts
+                .into_iter()
+                .filter(|(path, _)| target_paths.binary_search(path).is_err())
+                .collect();
+            let mut merged_deletes: BTreeSet<Vec<u8>> = deletes.into_iter().collect();
+            merged_deletes.extend(target_paths.iter().cloned());
+            (filtered_upserts, merged_deletes.into_iter().collect())
+        }
+        Some(WcStateDelta::TimestampOnly { .. }) | None => (Vec::new(), target_paths.to_vec()),
+    };
+    WcStateDelta::Records {
+        written_ms: wc_state.written_ms,
+        upserts,
+        deletes,
+        base_tree: wc_state.base_tree.clone(),
+        summary_flags: wc_state.summary_flags,
+        base_tree_stats: wc_state.base_tree_stats,
+    }
+}
+
 fn resolve_and_validate_untrack_paths(
     repo: &Repo,
-    store: &dyn ObjectStore,
+    tree_cache: &mut TreeCache<'_>,
     tree_id: &ObjectId,
     requested: &[Vec<u8>],
     folding: NameFolding,
 ) -> Result<Vec<Vec<u8>>, CliError> {
-    let tree_bytes = store.get(tree_id)?;
-    let tree = Tree::decode(&tree_bytes).map_err(KernelError::from)?;
-    let mut entries: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
-    flatten(store, &tree, &mut entries, None, EmptyDirs::Omit)?;
-
-    let strict = NameFolding::default();
     let mut resolved = BTreeSet::new();
     for filter in requested {
         if filter.is_empty() {
@@ -256,21 +293,8 @@ fn resolve_and_validate_untrack_paths(
                     .to_owned(),
             ));
         }
-        let Some(matched_prefix) =
-            tree_path::resolve_path_filter(entries.keys().map(Vec::as_slice), filter, folding)?
-        else {
-            return Err(CliError::PathNotFound(filter.clone()));
-        };
-        let mut count = 0usize;
-        for path in entries.keys() {
-            if tree_path::path_matches_prefix(path, &matched_prefix, strict) {
-                resolved.insert(path.clone());
-                count = count.saturating_add(1);
-            }
-        }
-        if count == 0 {
-            return Err(CliError::PathNotFound(filter.clone()));
-        }
+        let matched = resolve_filter_in_tree(tree_cache, tree_id, filter, folding)?;
+        resolved.extend(matched);
     }
 
     let targets: Vec<Vec<u8>> = resolved.into_iter().collect();
@@ -288,6 +312,105 @@ fn resolve_and_validate_untrack_paths(
         )));
     }
     Ok(targets)
+}
+
+fn resolve_filter_in_tree(
+    tree_cache: &mut TreeCache<'_>,
+    tree_id: &ObjectId,
+    filter: &[u8],
+    folding: NameFolding,
+) -> Result<Vec<Vec<u8>>, CliError> {
+    let components: Vec<&[u8]> = filter.split(|&b| b == b'/').collect();
+    let Some((last_comp, parent_comps)) = components.split_last() else {
+        return Err(CliError::PathNotFound(filter.to_vec()));
+    };
+
+    let root_tree = tree_cache.load(tree_id)?;
+    let mut frontier: Vec<(Vec<u8>, Rc<Tree>)> = vec![(Vec::new(), root_tree)];
+
+    for comp in parent_comps {
+        let mut next_frontier = Vec::new();
+        for (prefix, tree) in frontier {
+            for entry in matching_entries(&tree, comp, folding) {
+                if entry.kind != EntryKind::Directory {
+                    continue;
+                }
+                if let Some(sub) = tree_cache.try_load(&entry.target)? {
+                    next_frontier.push((join_path(&prefix, &entry.name), sub));
+                }
+            }
+        }
+        if next_frontier.is_empty() {
+            return Err(CliError::PathNotFound(filter.to_vec()));
+        }
+        frontier = next_frontier;
+    }
+
+    let depth = components.len();
+    let mut matched_paths: Option<Vec<Vec<u8>>> = None;
+    for (prefix, tree) in frontier {
+        for entry in matching_entries(&tree, last_comp, folding) {
+            let canonical_path = join_path(&prefix, &entry.name);
+            let is_expandable_dir =
+                entry.kind == EntryKind::Directory && tree_cache.try_load(&entry.target)?.is_some();
+            if is_expandable_dir {
+                if matched_paths.is_some() {
+                    let mut budget = TreeBudget::default();
+                    if tree_cache.dir_entry_has_leaf(
+                        &entry.target,
+                        depth,
+                        EmptyDirs::Omit,
+                        &mut budget,
+                    )? {
+                        return Err(CliError::AmbiguousPath(filter.to_vec()));
+                    }
+                    continue;
+                }
+                let mut sub_entries: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
+                tree_cache.flatten(&entry.target, &mut sub_entries, None, EmptyDirs::Omit)?;
+                if sub_entries.is_empty() {
+                    continue;
+                }
+                let paths = sub_entries
+                    .into_keys()
+                    .map(|rel| join_path(&canonical_path, &rel))
+                    .collect();
+                matched_paths = Some(paths);
+            } else {
+                if matched_paths.is_some() {
+                    return Err(CliError::AmbiguousPath(filter.to_vec()));
+                }
+                matched_paths = Some(vec![canonical_path]);
+            }
+        }
+    }
+
+    matched_paths.ok_or_else(|| CliError::PathNotFound(filter.to_vec()))
+}
+
+fn matching_entries<'a>(tree: &'a Tree, comp: &[u8], folding: NameFolding) -> Vec<&'a TreeEntry> {
+    if let Some(entry) = tree.get(comp) {
+        return vec![entry];
+    }
+    if !folding.any() {
+        return Vec::new();
+    }
+    let key = folding.key(comp);
+    tree.entries()
+        .iter()
+        .filter(|entry| folding.key(&entry.name) == key)
+        .collect()
+}
+
+fn join_path(prefix: &[u8], name: &[u8]) -> Vec<u8> {
+    if prefix.is_empty() {
+        return name.to_vec();
+    }
+    let mut out = Vec::with_capacity(prefix.len().saturating_add(1).saturating_add(name.len()));
+    out.extend_from_slice(prefix);
+    out.push(b'/');
+    out.extend_from_slice(name);
+    out
 }
 
 fn emit_untrack_output(
@@ -366,3 +489,6 @@ impl clap::FromArgMatches for FileUntrackArgs {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
