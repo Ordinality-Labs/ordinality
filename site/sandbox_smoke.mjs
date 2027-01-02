@@ -153,6 +153,17 @@ class MiniElement {
     this.attrs.set(name.toLowerCase(), String(val));
   }
 
+  removeAttribute(name) {
+    this.attrs.delete(name.toLowerCase());
+  }
+
+  remove() {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx !== -1) this.parentNode.children.splice(idx, 1);
+    this.parentNode = null;
+  }
+
   toggleAttribute(name, force) {
     const key = name.toLowerCase();
     const shouldHave = force === undefined ? !this.attrs.has(key) : Boolean(force);

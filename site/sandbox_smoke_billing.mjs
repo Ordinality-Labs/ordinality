@@ -4,6 +4,7 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
   // 0. Default preview contact mode must never call billing.ordinality.dev
   if (pricingHtml.includes('data-billing-mode="preview"')) {
     const previewFetches = [];
+    const previewPricingReplaced = [];
     const previewDoc = loadPageIntoVm(pricingHtml, siteJs, {
       window: {
         getSelection: () => null,
@@ -11,17 +12,29 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
           origin: 'https://ordinality.dev',
           hostname: 'ordinality.dev',
           pathname: '/pricing/',
-          search: '',
-          hash: '',
+          search: '?checkout=cancelled&ref=preview',
+          hash: '#pricing-configurator',
           assign: () => {}
         },
-        history: { replaceState: () => {} }
+        history: {
+          replaceState: (_state, _title, url) => previewPricingReplaced.push(url)
+        }
       },
       fetch: async (url, init) => {
         previewFetches.push({ url, init });
         throw new Error('should not fetch in preview mode');
       }
     });
+    assert.deepEqual(
+      previewPricingReplaced,
+      ['/pricing/?ref=preview#pricing-configurator'],
+      'Preview /pricing/?checkout=cancelled must strip checkout query parameter'
+    );
+    assert.equal(
+      previewDoc.getElementById('pricing-checkout-banner').hidden,
+      true,
+      'Preview /pricing/?checkout=cancelled must keep #pricing-checkout-banner hidden'
+    );
     assert.equal(previewDoc.getElementById('team-estimator').hidden, false, 'Team estimator must be visible in preview mode');
     assert.equal(previewDoc.getElementById('team-preview-gate').hidden, false, 'Team preview gate must be visible in preview mode');
     assert.equal(previewDoc.getElementById('pilot-preview-gate').hidden, false, 'Pilot preview gate must be visible in preview mode');
@@ -97,6 +110,7 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     assert.match(previewDoc.getElementById('team-checkout-status').textContent, /enterprise@ordinality\.dev/i);
     assert.match(previewDoc.getElementById('pilot-trial-status').textContent, /local-evaluation-pilot/i);
 
+    const previewPortalReplaced = [];
     const portalPreviewDoc = loadPageIntoVm(portalHtml, siteJs, {
       window: {
         getSelection: () => null,
@@ -104,17 +118,29 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
           origin: 'https://ordinality.dev',
           hostname: 'ordinality.dev',
           pathname: '/portal/',
-          search: '',
+          search: '?checkout=success&ref=preview',
           hash: '',
           href: 'https://ordinality.dev/portal/'
         },
-        history: { replaceState: () => {} }
+        history: {
+          replaceState: (_state, _title, url) => previewPortalReplaced.push(url)
+        }
       },
       fetch: async (url, init) => {
         previewFetches.push({ url, init });
         throw new Error('should not fetch in preview mode');
       }
     });
+    assert.deepEqual(
+      previewPortalReplaced,
+      ['/portal/?ref=preview'],
+      'Preview /portal/?checkout=success must strip checkout query parameter'
+    );
+    assert.equal(
+      portalPreviewDoc.getElementById('portal-checkout-banner').hidden,
+      true,
+      'Preview /portal/?checkout=success must keep #portal-checkout-banner hidden'
+    );
     assert.equal(portalPreviewDoc.getElementById('portal-preview-gate').hidden, false, 'Portal preview gate must be visible in preview mode');
     assert.equal(portalPreviewDoc.getElementById('portal-live-workspace').hidden, true, 'Portal live workspace must be hidden in preview mode');
     portalPreviewDoc.getElementById('portal-auth-form').dispatchEvent(new MiniEvent('submit'));
@@ -323,6 +349,11 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     assert.equal(requests.length, 1);
     assert.match(requests[0].url, /\/v1\/billing\/portal\/auth\/challenge$/);
     assert.equal(doc.getElementById('portal-code-field').hidden, false);
+    assert.equal(
+      doc.activeElement,
+      doc.getElementById('portal-code'),
+      'Revealing #portal-code-field must move focus to #portal-code'
+    );
 
     doc.getElementById('portal-code').value = 'deadbeef0123456789abcdef01234567';
     doc.getElementById('portal-auth-form').dispatchEvent(new MiniEvent('submit'));
@@ -403,6 +434,11 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     assert.match(requests[0].url, /\/v1\/billing\/pilot\/challenge$/);
     assert.equal(doc.getElementById('pilot-code-field').hidden, false);
     assert.equal(doc.getElementById('pilot-resend-btn').hidden, false);
+    assert.equal(
+      doc.activeElement,
+      doc.getElementById('pilot-code'),
+      'Revealing #pilot-code-field must move focus to #pilot-code'
+    );
 
     doc.getElementById('pilot-code').value = 'cafe0123456789abcdef0123456789ab';
     pilotForm.dispatchEvent(new MiniEvent('submit'));
@@ -413,5 +449,273 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     assert.equal(doc.getElementById('pilot-result').hidden, false);
     assert.equal(doc.getElementById('pilot-code-field').hidden, true);
     assert.match(doc.getElementById('pilot-trial-status').textContent, /LIC-PILOT-001/);
+  }
+
+  // 4. Concurrent async guards, button locking, aria-busy, redirect locks, and logout state restoration
+  const flushMicrotasks = () => new Promise(resolve => setImmediate(resolve));
+  const createDeferred = () => {
+    let resolve;
+    const promise = new Promise(res => { resolve = res; });
+    return { promise, resolve };
+  };
+  const assertLocked = (buttons, locked = true) => {
+    for (const btn of buttons) {
+      assert.equal(btn.disabled, locked);
+      assert.equal(btn.getAttribute('aria-busy'), locked ? 'true' : null);
+    }
+  };
+  const loadDeferredPage = (html, pathname, extraOverrides = {}) => {
+    const pendingFetches = [];
+    const assignedUrls = [];
+    const doc = loadPageIntoVm(html, siteJs, {
+      window: {
+        getSelection: () => null,
+        location: {
+          origin: 'https://ordinality.dev',
+          hostname: 'ordinality.dev',
+          pathname,
+          search: '',
+          hash: '',
+          href: `https://ordinality.dev${pathname}`,
+          assign: url => assignedUrls.push(url)
+        },
+        history: { replaceState: () => {} }
+      },
+      fetch: (url, init = {}) => {
+        const deferred = createDeferred();
+        pendingFetches.push({ url, init, deferred });
+        return deferred.promise;
+      },
+      ...extraOverrides
+    });
+    return { doc, pendingFetches, assignedUrls };
+  };
+
+  // 4a. /pricing/ Team checkout and Pilot challenge/resend/verify concurrency
+  {
+    const { doc, pendingFetches, assignedUrls } = loadDeferredPage(livePricingHtml, '/pricing/');
+    const checkoutForm = doc.getElementById('team-checkout-form');
+    const checkoutSubmit = doc.getElementById('team-checkout-submit');
+
+    // Client-side validation error must not toggle disabled or aria-busy
+    doc.getElementById('team-email').value = 'invalid-email';
+    doc.getElementById('team-tenant').value = '00112233445566778899aabbccddeeff';
+    checkoutForm.dispatchEvent(new MiniEvent('submit'));
+    assertLocked([checkoutSubmit], false);
+    assert.equal(pendingFetches.length, 0);
+
+    // Team checkout: double-submit sends 1 fetch, locks button, unlocks on HTTP error
+    doc.getElementById('team-email').value = 'ops@company.com';
+    checkoutForm.dispatchEvent(new MiniEvent('submit'));
+    checkoutForm.dispatchEvent(new MiniEvent('submit'));
+    assert.equal(pendingFetches.length, 1, 'Double-submitting #team-checkout-form must send only 1 fetch');
+    assertLocked([checkoutSubmit], true);
+
+    pendingFetches[0].deferred.resolve({ ok: false, status: 500, json: async () => ({ error: 'Checkout unavailable' }) });
+    await flushMicrotasks();
+    assertLocked([checkoutSubmit], false);
+
+    // Team checkout: valid redirect keeps #team-checkout-submit locked after window.location.assign
+    checkoutForm.dispatchEvent(new MiniEvent('submit'));
+    assert.equal(pendingFetches.length, 2);
+    pendingFetches[1].deferred.resolve({ ok: true, status: 200, json: async () => ({ checkout_url: 'https://checkout.stripe.com/c/pay/cs_test_123' }) });
+    await flushMicrotasks();
+    assert.deepEqual(assignedUrls, ['https://checkout.stripe.com/c/pay/cs_test_123']);
+    assert.equal(checkoutSubmit.disabled, true, '#team-checkout-submit must stay locked after valid redirect');
+    checkoutForm.dispatchEvent(new MiniEvent('submit'));
+    assert.equal(pendingFetches.length, 2, 'Locked redirect button must ignore subsequent submits');
+
+    // Pilot challenge, resend, and verify share one lock across #pilot-trial-submit and #pilot-resend-btn
+    const pilotForm = doc.getElementById('pilot-trial-form');
+    const pilotSubmit = doc.getElementById('pilot-trial-submit');
+    const pilotResend = doc.getElementById('pilot-resend-btn');
+    const pilotButtons = [pilotSubmit, pilotResend];
+    doc.getElementById('pilot-email').value = 'sec@company.com';
+    doc.getElementById('pilot-org').value = 'Acme Corp';
+    doc.getElementById('pilot-tenant').value = '00112233445566778899aabbccddeeff';
+    doc.getElementById('pilot-seats').value = '10';
+    doc.getElementById('pilot-repos').value = '10';
+
+    pilotSubmit.focus();
+    pilotForm.dispatchEvent(new MiniEvent('submit'));
+    pilotForm.dispatchEvent(new MiniEvent('submit'));
+    pilotResend.dispatchEvent(new MiniEvent('click'));
+    assert.equal(pendingFetches.length, 3, 'Concurrent Pilot challenge submits/resends must send only 1 fetch');
+    assertLocked(pilotButtons, true);
+
+    pendingFetches[2].deferred.resolve({ ok: true, status: 202, json: async () => ({ status: 'accepted', message: 'Code sent.' }) });
+    await flushMicrotasks();
+    assertLocked(pilotButtons, false);
+    assert.equal(doc.activeElement, doc.getElementById('pilot-code'));
+
+    // Pilot resend locks both buttons and ignores concurrent resend or verify submit
+    pilotResend.dispatchEvent(new MiniEvent('click'));
+    pilotResend.dispatchEvent(new MiniEvent('click'));
+    pilotForm.dispatchEvent(new MiniEvent('submit'));
+    assert.equal(pendingFetches.length, 4, 'Concurrent Pilot resend + verify must send only 1 fetch');
+    assertLocked(pilotButtons, true);
+
+    pendingFetches[3].deferred.resolve({ ok: true, status: 202, json: async () => ({ status: 'accepted', message: 'Code resent.' }) });
+    await flushMicrotasks();
+    assertLocked(pilotButtons, false);
+
+    // Pilot verify locks both buttons and prevents duplicate single-use verify overwriting #pilot-trial-status
+    doc.getElementById('pilot-code').value = 'single-use-code-123';
+    pilotForm.dispatchEvent(new MiniEvent('submit'));
+    pilotForm.dispatchEvent(new MiniEvent('submit'));
+    pilotResend.dispatchEvent(new MiniEvent('click'));
+    assert.equal(pendingFetches.length, 5, 'Concurrent Pilot verify submits must send only 1 fetch');
+    assertLocked(pilotButtons, true);
+
+    pendingFetches[4].deferred.resolve({
+      ok: true,
+      status: 200,
+      json: async () => ({ license_id: 'LIC-PILOT-GUARD', max_seats: 10, max_repos: 10, license_text: 'ORD-LIC-GUARD' })
+    });
+    await flushMicrotasks();
+    assertLocked(pilotButtons, false);
+    assert.equal(doc.getElementById('pilot-result').hidden, false);
+    assert.match(doc.getElementById('pilot-trial-status').textContent, /LIC-PILOT-GUARD/);
+  }
+
+  // 4b. /portal/ challenge, resend, auth, refresh, download, and Stripe concurrency
+  {
+    const createdUrls = [];
+    const { doc, pendingFetches, assignedUrls } = loadDeferredPage(livePortalHtml, '/portal/', {
+      URL: { createObjectURL: () => { createdUrls.push('blob:lic'); return 'blob:lic'; }, revokeObjectURL: () => {} },
+      Blob: class { constructor(parts, opts) { this.parts = parts; this.opts = opts; } }
+    });
+    const authForm = doc.getElementById('portal-auth-form');
+    const authSubmit = doc.getElementById('portal-auth-submit');
+    const resendBtn = doc.getElementById('portal-resend-btn');
+    const stripeBtn = doc.getElementById('portal-stripe-btn');
+    const refreshBtn = doc.getElementById('portal-refresh-btn');
+    const authButtons = [authSubmit, resendBtn];
+
+    doc.getElementById('portal-email').value = 'ops@company.com';
+    doc.getElementById('portal-tenant').value = '00112233445566778899aabbccddeeff';
+
+    authSubmit.focus();
+    authForm.dispatchEvent(new MiniEvent('submit'));
+    authForm.dispatchEvent(new MiniEvent('submit'));
+    resendBtn.dispatchEvent(new MiniEvent('click'));
+    assert.equal(pendingFetches.length, 1, 'Concurrent Portal challenge submits must send only 1 fetch');
+    assertLocked(authButtons, true);
+
+    pendingFetches[0].deferred.resolve({ ok: true, status: 202, json: async () => ({ status: 'accepted', message: 'Verification code sent.' }) });
+    await flushMicrotasks();
+    assertLocked(authButtons, false);
+    assert.equal(doc.activeElement, doc.getElementById('portal-code'));
+
+    resendBtn.dispatchEvent(new MiniEvent('click'));
+    resendBtn.dispatchEvent(new MiniEvent('click'));
+    authForm.dispatchEvent(new MiniEvent('submit'));
+    assert.equal(pendingFetches.length, 2, 'Concurrent Portal resend clicks must send only 1 fetch');
+    assertLocked(authButtons, true);
+
+    pendingFetches[1].deferred.resolve({ ok: true, status: 202, json: async () => ({ status: 'accepted', message: 'Verification code resent.' }) });
+    await flushMicrotasks();
+    assertLocked(authButtons, false);
+
+    doc.getElementById('portal-code').value = 'portal-code-456';
+    authForm.dispatchEvent(new MiniEvent('submit'));
+    authForm.dispatchEvent(new MiniEvent('submit'));
+    resendBtn.dispatchEvent(new MiniEvent('click'));
+    assert.equal(pendingFetches.length, 3, 'Concurrent Portal auth submits must send only 1 fetch');
+    assertLocked(authButtons, true);
+
+    pendingFetches[2].deferred.resolve({
+      ok: true,
+      status: 200,
+      json: async () => ({ access_token: 'tok.guard', email: 'ops@company.com', tenant_id_hex: '00112233445566778899aabbccddeeff' })
+    });
+    await flushMicrotasks();
+    assert.equal(pendingFetches.length, 4);
+    assert.match(pendingFetches[3].url, /\/v1\/billing\/portal\/licenses$/);
+    assertLocked([refreshBtn], true);
+
+    pendingFetches[3].deferred.resolve({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        licenses: [{ license_id: 'LIC-TEAM-001', tier: 'team', max_seats: 10, max_repos: 10, expires_at_ms: Date.UTC(2028, 0, 1), source_event: 'checkout.session.completed' }]
+      })
+    });
+    await flushMicrotasks();
+    assertLocked([...authButtons, refreshBtn], false);
+    assert.equal(stripeBtn.disabled, false);
+
+    const dlBtn = doc.querySelector('.portal-dl-btn');
+    assert.ok(dlBtn, 'Signed-in license table must render .portal-dl-btn');
+    dlBtn.dispatchEvent(new MiniEvent('click'));
+    dlBtn.dispatchEvent(new MiniEvent('click'));
+    assert.equal(pendingFetches.length, 5, 'Double-clicking .portal-dl-btn must send only 1 fetch');
+    assert.match(pendingFetches[4].url, /\/v1\/billing\/portal\/licenses\/LIC-TEAM-001\/download$/);
+    assertLocked([dlBtn], true);
+
+    pendingFetches[4].deferred.resolve({ ok: true, status: 200, text: async () => 'ORD-LIC-TEAM-001' });
+    await flushMicrotasks();
+    assertLocked([dlBtn], false);
+    assert.equal(createdUrls.length, 1);
+
+    refreshBtn.dispatchEvent(new MiniEvent('click'));
+    refreshBtn.dispatchEvent(new MiniEvent('click'));
+    assert.equal(pendingFetches.length, 6, 'Double-clicking #portal-refresh-btn must send only 1 fetch');
+    assertLocked([refreshBtn], true);
+
+    pendingFetches[5].deferred.resolve({ ok: true, status: 200, json: async () => ({ licenses: [] }) });
+    await flushMicrotasks();
+    assertLocked([refreshBtn], false);
+
+    stripeBtn.dispatchEvent(new MiniEvent('click'));
+    stripeBtn.dispatchEvent(new MiniEvent('click'));
+    assert.equal(pendingFetches.length, 7, 'Double-clicking #portal-stripe-btn must send only 1 fetch');
+    assertLocked([stripeBtn], true);
+
+    pendingFetches[6].deferred.resolve({ ok: true, status: 200, json: async () => ({ portal_url: 'https://billing.stripe.com/p/session/bps_test_123' }) });
+    await flushMicrotasks();
+    assert.deepEqual(assignedUrls, ['https://billing.stripe.com/p/session/bps_test_123']);
+    assert.equal(stripeBtn.disabled, true, '#portal-stripe-btn must stay locked after valid redirect');
+    stripeBtn.dispatchEvent(new MiniEvent('click'));
+    assert.equal(pendingFetches.length, 7, 'Locked #portal-stripe-btn must ignore subsequent clicks');
+  }
+
+  // 4c. Signing out while #portal-refresh-btn and #portal-stripe-btn requests are in flight keeps them disabled on settle
+  {
+    const { doc, pendingFetches } = loadDeferredPage(livePortalHtml, '/portal/');
+    const authForm = doc.getElementById('portal-auth-form');
+    const logoutBtn = doc.getElementById('portal-logout-btn');
+    const stripeBtn = doc.getElementById('portal-stripe-btn');
+    const refreshBtn = doc.getElementById('portal-refresh-btn');
+
+    doc.getElementById('portal-email').value = 'ops@company.com';
+    doc.getElementById('portal-tenant').value = '00112233445566778899aabbccddeeff';
+    authForm.dispatchEvent(new MiniEvent('submit'));
+    pendingFetches[0].deferred.resolve({ ok: true, status: 202, json: async () => ({ status: 'accepted' }) });
+    await flushMicrotasks();
+
+    doc.getElementById('portal-code').value = 'code-789';
+    authForm.dispatchEvent(new MiniEvent('submit'));
+    pendingFetches[1].deferred.resolve({
+      ok: true,
+      status: 200,
+      json: async () => ({ access_token: 'tok.signout', email: 'ops@company.com', tenant_id_hex: '00112233445566778899aabbccddeeff' })
+    });
+    await flushMicrotasks();
+    stripeBtn.dispatchEvent(new MiniEvent('click'));
+    assert.equal(pendingFetches.length, 4);
+    assertLocked([refreshBtn, stripeBtn], true);
+
+    logoutBtn.dispatchEvent(new MiniEvent('click'));
+    assert.equal(pendingFetches.length, 5);
+    pendingFetches[4].deferred.resolve({ ok: true, status: 200, json: async () => ({ status: 'signed_out' }) });
+    pendingFetches[2].deferred.resolve({ ok: true, status: 200, json: async () => ({ licenses: [] }) });
+    pendingFetches[3].deferred.resolve({ ok: false, status: 401, json: async () => ({ error: 'Unauthorized' }) });
+    await flushMicrotasks();
+
+    assert.equal(refreshBtn.getAttribute('aria-busy'), null);
+    assert.equal(stripeBtn.getAttribute('aria-busy'), null);
+    assert.equal(refreshBtn.disabled, true, '#portal-refresh-btn must remain disabled after sign-out');
+    assert.equal(stripeBtn.disabled, true, '#portal-stripe-btn must remain disabled after sign-out');
   }
 }
