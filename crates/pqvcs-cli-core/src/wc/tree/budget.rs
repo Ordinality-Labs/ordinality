@@ -281,7 +281,7 @@ pub fn validate_ord_tree_budget_cached(
         prefix.split(|&b| b == b'/').count()
     };
     let budget = TreeBudget::default();
-    if let Some(&Some(root_stats)) = cache.stats.get(root_id) {
+    if let Some(Some(root_stats)) = cache.lookup_stats(root_id) {
         budget.check_depth(initial_depth)?;
         if !root_stats.needs_exact_depth_at(initial_depth) {
             root_stats.check_at(initial_depth, prefix.len())?;
@@ -344,7 +344,7 @@ pub fn validate_ord_tree_budget_cached(
             while let Some((name_len, child_id)) = frame.pending_dirs.pop() {
                 let child_depth = frame.depth.saturating_add(1);
                 budget.check_depth(child_depth)?;
-                if let Some(&Some(child_stats)) = cache.stats.get(&child_id)
+                if let Some(Some(child_stats)) = cache.lookup_stats(&child_id)
                     && !child_stats.needs_exact_depth_at(child_depth)
                 {
                     frame.stats.add_entry(name_len, Some(child_stats))?;
