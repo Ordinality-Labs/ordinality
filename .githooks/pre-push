@@ -21,6 +21,51 @@ cd "$repo_root"
 unset hook_host_uname_s
 hook_host_uname_s="$(uname -s 2>/dev/null || true)"
 
+# Cache exported GIT_* variable names once per hook process (kept unexported
+# so child processes and test stubs never inherit a stale value).
+unset hook_git_env_vars
+hook_git_env_vars=""
+_hook_init_export_p="$(export -p)"
+_hook_init_had_ifs=0
+if [ "${IFS+set}" = "set" ]; then
+    _hook_init_had_ifs=1
+    _hook_init_old_ifs="$IFS"
+fi
+_hook_init_had_noglob=0
+case "$-" in
+    *f*) _hook_init_had_noglob=1 ;;
+esac
+set -f
+IFS='
+'
+for _hook_init_line in $_hook_init_export_p; do
+    case "$_hook_init_line" in
+        "export GIT_"*) _hook_init_var="${_hook_init_line#export }" ;;
+        "declare -x GIT_"*) _hook_init_var="${_hook_init_line#declare -x }" ;;
+        *) continue ;;
+    esac
+    _hook_init_var="${_hook_init_var%%=*}"
+    case "$_hook_init_var" in
+        ""|*[!A-Za-z0-9_]*) continue ;;
+        GIT_*)
+            if [ -n "$hook_git_env_vars" ]; then
+                hook_git_env_vars="${hook_git_env_vars} ${_hook_init_var}"
+            else
+                hook_git_env_vars="${_hook_init_var}"
+            fi
+            ;;
+    esac
+done
+if [ "$_hook_init_had_noglob" -eq 0 ]; then
+    set +f
+fi
+if [ "$_hook_init_had_ifs" -eq 1 ]; then
+    IFS="$_hook_init_old_ifs"
+else
+    unset IFS
+fi
+unset _hook_init_export_p _hook_init_had_ifs _hook_init_old_ifs _hook_init_had_noglob _hook_init_line _hook_init_var
+
 remote_name="${1:-}"
 
 step() {
@@ -45,6 +90,26 @@ resolve_python() {
 
 _exec_without_hook_git_environment() {
     (
+        if [ "${hook_git_env_vars+set}" = "set" ]; then
+            if [ -n "$hook_git_env_vars" ]; then
+                set -f
+                _had_ifs=0
+                if [ "${IFS+set}" = "set" ]; then
+                    _had_ifs=1
+                    _old_ifs="$IFS"
+                fi
+                IFS=' '
+                # shellcheck disable=SC2086
+                unset $hook_git_env_vars
+                if [ "$_had_ifs" -eq 1 ]; then
+                    IFS="$_old_ifs"
+                else
+                    unset IFS
+                fi
+                unset _had_ifs _old_ifs
+            fi
+            exec "$@"
+        fi
         set -f
         _git_vars="$(export -p)"
         _had_ifs=0
