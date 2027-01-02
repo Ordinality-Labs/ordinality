@@ -113,15 +113,26 @@ curl -sS --cacert "${CA_PEM}" \
 rm -f "${CA_PEM}"
 ```
 
-Add `--json` for machine-readable CLI output. To obtain an automated 30-day
-Pilot trial or purchase a self-serve Team license ($49/seat/month billed
-annually, up to 50 seats and 50 repos), visit
-**`https://ordinality.dev/pricing/`**. Existing billing owners can renew,
-expand seats via Stripe Customer Portal, and download signed `license.txt`
-artifacts at **`https://ordinality.dev/portal/`**. For custom Enterprise
-contracts (50+ seats, air-gapped procurement, or SLAs), email
-`enterprise@ordinality.dev` with the structured checklist in
-[SUPPORT.md](../../SUPPORT.md).
+Add `--json` for machine-readable CLI output. While Ordinality is in early
+developer preview, online self-serve checkout and License Portal sign-in on
+**`https://ordinality.dev/pricing/`** and **`https://ordinality.dev/portal/`**
+are gated in preview contact mode:
+
+- **Local non-production evaluation:** Run
+  `pqvcs-appliance bootstrap --local-evaluation-pilot` to self-mint a local
+  30-day evaluation license without contacting sales.
+- **Signed Pilot trials, Team licenses ($49/seat/month billed annually, up to
+  50 seats and 50 repos), renewals, and seat expansions:** Email
+  `enterprise@ordinality.dev` with your work email, organization, target tier,
+  32-char lowercase hex tenant ID, and desired seat/repository limits (see the
+  checklist in [SUPPORT.md](../../SUPPORT.md)).
+- **Custom Enterprise contracts (50+ seats, air-gapped procurement, or SLAs):**
+  Email `enterprise@ordinality.dev` with the structured checklist in
+  [SUPPORT.md](../../SUPPORT.md).
+- **When live self-serve billing is enabled:** `/pricing/` and `/portal/`
+  expose automated 30-day Pilot issuance, Stripe Checkout for Team plans,
+  Stripe Customer Portal renewals and seat expansions, and signed `license.txt`
+  downloads.
 
 To install a newly downloaded license—or promote a `--local-evaluation-pilot`
 appliance to production `self-hosted-single-tenant` mode without rebuilding
