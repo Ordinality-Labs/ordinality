@@ -2,12 +2,11 @@
 //! strictly read-only, non-blocking repository queries.
 
 use std::collections::{HashSet, VecDeque};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::path::Path;
 
 use clap::Command as ClapCommand;
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
-use clap_complete::CompleteEnv;
 use pqvcs_cli_core::helpers::{load_change_from_store, load_view};
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::{LockProbeStatus, Repo};
@@ -20,6 +19,7 @@ use pqvcs_kernel::history::View;
 mod agent_stashes;
 mod fix_tools;
 mod in_process;
+mod revsets;
 mod scope;
 mod static_values;
 mod templates;
@@ -30,11 +30,20 @@ pub(crate) use self::agent_stashes::{complete_checkpoints_in_dir, complete_runs_
 use self::fix_tools::complete_fix_tools;
 #[cfg(test)]
 pub(super) use self::fix_tools::complete_fix_tools_in_dir;
-use self::in_process::completion_cwd;
 pub(super) use self::in_process::try_handle_env_completion_in_process;
-pub(super) use self::scope::{build_completion_command, classify_completion_scope};
 #[cfg(test)]
-pub(super) use self::scope::{build_shallow_completion_command, CompletionScope};
+pub(super) use self::in_process::{
+    append_root_command_alias_candidates, rewrite_leading_command_alias,
+};
+use self::in_process::{completion_cwd, run_process_env_completion};
+use self::revsets::append_revset_candidates;
+#[cfg(test)]
+pub(super) use self::revsets::REVSET_FUNCTION_COMPLETIONS;
+#[cfg(test)]
+pub(super) use self::scope::{
+    build_completion_command, build_shallow_completion_command, classify_completion_scope,
+    classify_completion_scope_words, CompletionScope,
+};
 pub(crate) use self::static_values::{complete_config_keys, complete_op_types};
 use self::templates::complete_templates;
 #[cfg(test)]
@@ -67,25 +76,12 @@ pub(crate) const MAX_CONFLICT_PATHS: usize = 64;
 const MAX_HELP_DESC_CHARS: usize = 48;
 
 /// Handles a dynamic shell completion invocation when `COMPLETE` is set in the
-/// environment, before alias expansion or normal command dispatch.
+/// environment, before normal command dispatch.
 ///
 /// Returns `true` if the process was invoked for shell completion (in which
 /// case the caller should exit cleanly with status 0 and no stderr output).
 pub(super) fn try_handle_env_completion() -> bool {
-    let Some(val) = std::env::var_os("COMPLETE") else {
-        return false;
-    };
-    if val.is_empty() || val == OsStr::new("0") {
-        return false;
-    }
-    let raw_args: Vec<OsString> = std::env::args_os().collect();
-    let complete_index = std::env::var_os("_CLAP_COMPLETE_INDEX");
-    let scope = classify_completion_scope(&raw_args, &val, complete_index.as_deref());
-    let current_dir = std::env::current_dir().ok();
-    let _ = CompleteEnv::with_factory(|| build_completion_command(scope))
-        .bin("ord")
-        .try_complete(raw_args, current_dir.as_deref());
-    true
+    run_process_env_completion()
 }
 
 fn with_arg_completer(cmd: ClapCommand, arg_id: &str, completer: ArgValueCompleter) -> ClapCommand {
@@ -537,89 +533,93 @@ pub(crate) fn complete_revisions_in_dir(cwd: &Path, current: &OsStr) -> Vec<Comp
     let Some(prefix) = current.to_str() else {
         return Vec::new();
     };
-    let Some((repo, view)) = open_view_read_only_nonblocking(cwd) else {
-        return Vec::new();
-    };
-
     let mut out = Vec::new();
 
-    if "@".starts_with(prefix) {
-        out.push(CompletionCandidate::new("@").help(Some("working-copy change".into())));
-    }
-    if "@-".starts_with(prefix) {
-        out.push(CompletionCandidate::new("@-").help(Some("parent of working-copy change".into())));
-    }
-
-    for (name_bytes, rev_id) in view.branches() {
-        let Ok(name) = std::str::from_utf8(name_bytes) else {
-            continue;
-        };
-        if !name.starts_with(prefix) {
-            continue;
+    if let Some((repo, view)) = open_view_read_only_nonblocking(cwd) {
+        if "@".starts_with(prefix) {
+            out.push(CompletionCandidate::new("@").help(Some("working-copy change".into())));
         }
-        let help = describe_target(&repo, rev_id, "branch");
-        out.push(CompletionCandidate::new(name).help(Some(help.into())));
-    }
-
-    for (name_bytes, rev_id) in view.tags() {
-        let Ok(name) = std::str::from_utf8(name_bytes) else {
-            continue;
-        };
-        let tag_ref = format!("tag:{name}");
-        if !tag_ref.starts_with(prefix) {
-            continue;
+        if "@-".starts_with(prefix) {
+            out.push(
+                CompletionCandidate::new("@-").help(Some("parent of working-copy change".into())),
+            );
         }
-        let help = describe_target(&repo, rev_id, "tag");
-        out.push(CompletionCandidate::new(tag_ref).help(Some(help.into())));
-    }
 
-    // Bounded BFS over recent changes reachable from `@` and local branch tips.
-    let mut queue: VecDeque<ObjectId> = VecDeque::new();
-    for (_, rev_id) in view.all_working_copies() {
-        queue.push_back(rev_id.clone());
-    }
-    for (_, rev_id) in view.branches() {
-        queue.push_back(rev_id.clone());
-    }
-
-    let mut visited: HashSet<ObjectId> = HashSet::new();
-    let mut seen_changes: HashSet<String> = HashSet::new();
-    let mut loaded: usize = 0;
-
-    while loaded < MAX_RECENT_REVISIONS {
-        let Some(rev_id) = queue.pop_front() else {
-            break;
-        };
-        if !visited.insert(rev_id.clone()) {
-            continue;
+        for (name_bytes, rev_id) in view.branches() {
+            let Ok(name) = std::str::from_utf8(name_bytes) else {
+                continue;
+            };
+            if !name.starts_with(prefix) {
+                continue;
+            }
+            let help = describe_target(&repo, rev_id, "branch");
+            out.push(CompletionCandidate::new(name).help(Some(help.into())));
         }
-        let Ok(change) = load_change_from_store(repo.store(), &rev_id) else {
-            continue;
-        };
-        loaded = loaded.saturating_add(1);
-        for parent in &change.parents {
-            if !visited.contains(parent) {
-                queue.push_back(parent.clone());
+
+        for (name_bytes, rev_id) in view.tags() {
+            let Ok(name) = std::str::from_utf8(name_bytes) else {
+                continue;
+            };
+            let tag_ref = format!("tag:{name}");
+            if !tag_ref.starts_with(prefix) {
+                continue;
+            }
+            let help = describe_target(&repo, rev_id, "tag");
+            out.push(CompletionCandidate::new(tag_ref).help(Some(help.into())));
+        }
+
+        // Bounded BFS over recent changes reachable from `@` and local branch tips.
+        let mut queue: VecDeque<ObjectId> = VecDeque::new();
+        for (_, rev_id) in view.all_working_copies() {
+            queue.push_back(rev_id.clone());
+        }
+        for (_, rev_id) in view.branches() {
+            queue.push_back(rev_id.clone());
+        }
+
+        let mut visited: HashSet<ObjectId> = HashSet::new();
+        let mut seen_changes: HashSet<String> = HashSet::new();
+        let mut loaded: usize = 0;
+
+        while loaded < MAX_RECENT_REVISIONS {
+            let Some(rev_id) = queue.pop_front() else {
+                break;
+            };
+            if !visited.insert(rev_id.clone()) {
+                continue;
+            }
+            let Ok(change) = load_change_from_store(repo.store(), &rev_id) else {
+                continue;
+            };
+            loaded = loaded.saturating_add(1);
+            for parent in &change.parents {
+                if !visited.contains(parent) {
+                    queue.push_back(parent.clone());
+                }
+            }
+
+            let desc = summarize_description(&change.description);
+
+            let rendered = change.id.render();
+            let ch_prefix = rendered.get(..CHANGE_PREFIX).unwrap_or(&rendered);
+            if ch_prefix.starts_with(prefix) && seen_changes.insert(ch_prefix.to_owned()) {
+                let help = desc.clone().unwrap_or_else(|| "change".to_owned());
+                out.push(CompletionCandidate::new(ch_prefix).help(Some(help.into())));
+            }
+
+            let rev_hex = hex_prefix(rev_id.digest(), HEX_PREFIX);
+            if rev_hex.starts_with(prefix) {
+                let help = match &desc {
+                    Some(d) => format!("rev: {d}"),
+                    None => "revision".to_owned(),
+                };
+                out.push(CompletionCandidate::new(rev_hex).help(Some(help.into())));
             }
         }
 
-        let desc = summarize_description(&change.description);
-
-        let rendered = change.id.render();
-        let ch_prefix = rendered.get(..CHANGE_PREFIX).unwrap_or(&rendered);
-        if ch_prefix.starts_with(prefix) && seen_changes.insert(ch_prefix.to_owned()) {
-            let help = desc.clone().unwrap_or_else(|| "change".to_owned());
-            out.push(CompletionCandidate::new(ch_prefix).help(Some(help.into())));
-        }
-
-        let rev_hex = hex_prefix(rev_id.digest(), HEX_PREFIX);
-        if rev_hex.starts_with(prefix) {
-            let help = match &desc {
-                Some(d) => format!("rev: {d}"),
-                None => "revision".to_owned(),
-            };
-            out.push(CompletionCandidate::new(rev_hex).help(Some(help.into())));
-        }
+        append_revset_candidates(Some(repo.dir()), prefix, &mut out);
+    } else {
+        append_revset_candidates(None, prefix, &mut out);
     }
 
     out
