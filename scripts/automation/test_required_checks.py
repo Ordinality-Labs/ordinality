@@ -16,7 +16,7 @@ try:
     from scripts.automation import test_workflow_permissions as wf_permissions
     from scripts.automation.harness_helpers import strip_yaml_scalar
     from scripts.automation.required_checks_support import (
-        assert_mergify_full_ci_guards, assert_mergify_queue_policy,
+        assert_contributor_docs_align_with_queue_and_checks, assert_mergify_full_ci_guards, assert_mergify_queue_policy,
         assert_reusable_workflow_permission_gap_detection,
         assert_reusable_workflow_permissions_superset,
         assert_ruleset_apply_preflight_behavior, assert_ruleset_plan_preflight_behavior,
@@ -32,7 +32,7 @@ try:
 except ModuleNotFoundError:
     from harness_helpers import strip_yaml_scalar
     from required_checks_support import (
-        assert_mergify_full_ci_guards, assert_mergify_queue_policy,
+        assert_contributor_docs_align_with_queue_and_checks, assert_mergify_full_ci_guards, assert_mergify_queue_policy,
         assert_reusable_workflow_permission_gap_detection,
         assert_reusable_workflow_permissions_superset,
         assert_ruleset_apply_preflight_behavior, assert_ruleset_plan_preflight_behavior,
@@ -94,6 +94,9 @@ class RequiredChecksContractTest(unittest.TestCase):
 
     def test_mergify_queue_batch_sizes_parallel_checks_and_core_routing(self) -> None:
         assert_mergify_queue_policy(self, MERGIFY_CONFIG.read_text(encoding="utf-8"))
+
+    def test_contributor_guides_match_mergify_queue_and_six_check_eligibility(self) -> None:
+        assert_contributor_docs_align_with_queue_and_checks(self, ROOT)
 
     def test_mergify_prioritizes_trunk_repairs(self) -> None:
         text = MERGIFY_CONFIG.read_text(encoding="utf-8")
