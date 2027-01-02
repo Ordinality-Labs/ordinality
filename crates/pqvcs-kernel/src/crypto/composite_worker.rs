@@ -199,10 +199,24 @@ fn worker_loop(shared: Arc<WorkerShared>) {
     }
 }
 
+/// Number of composite operations executed inline before probing
+/// `available_parallelism()` and lazily spawning the persistent worker thread.
+///
+/// Three inline calls cover a full single-shot CLI signing lifecycle on the
+/// main thread: composite key expansion (`SecretKey::key_pair`), signing
+/// (`KeyPair::sign_as`), and Requirement 8.6 self-verification
+/// (`ParsedVerifyKey::verify_signature_bytes`). Starting on the fourth call,
+/// sustained multi-operation workloads initialize and reuse the worker.
+const WORKER_WARMUP_INLINE_CALLS: usize = 3;
+
 struct WorkerPool {
-    /// Warm-up gate: the first composite key operation runs inline so
-    /// single-shot CLI invocations avoid probing `available_parallelism()` and
-    /// spawning a persistent worker thread right before process exit.
+    /// Warm-up gate: the first [`WORKER_WARMUP_INLINE_CALLS`] (3) composite
+    /// operations run inline so single-shot CLI signing invocations—key
+    /// expansion (`SecretKey::key_pair`), signing (`KeyPair::sign_as`), and
+    /// Requirement 8.6 self-verification
+    /// (`ParsedVerifyKey::verify_signature_bytes`)—avoid probing
+    /// `available_parallelism()` and spawning a persistent worker thread right
+    /// before process exit.
     calls: AtomicUsize,
     worker: OnceLock<Option<CompositeWorker>>,
 }
@@ -216,10 +230,10 @@ impl WorkerPool {
     }
 
     fn should_use_worker(&self) -> bool {
-        if self.calls.load(Ordering::Relaxed) >= 1 {
+        if self.calls.load(Ordering::Relaxed) >= WORKER_WARMUP_INLINE_CALLS {
             return true;
         }
-        self.calls.fetch_add(1, Ordering::Relaxed) >= 1
+        self.calls.fetch_add(1, Ordering::Relaxed) >= WORKER_WARMUP_INLINE_CALLS
     }
 
     fn get_or_init_worker_with_cpus(
@@ -332,10 +346,33 @@ impl Drop for WorkerPool {
 
 static GLOBAL_POOL: WorkerPool = WorkerPool::new();
 
+#[cfg(test)]
+struct TestPoolHook {
+    pool: Arc<WorkerPool>,
+    cpu_probes: Arc<AtomicUsize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_POOL_OVERRIDE: std::cell::RefCell<Option<TestPoolHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn dispatch_or_inline<C, R>(job: WorkerJob, caller_fn: C) -> (WorkerOutput, R)
 where
     C: FnOnce() -> R,
 {
+    #[cfg(test)]
+    if let Some((pool, cpu_probes)) = TEST_POOL_OVERRIDE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|h| (Arc::clone(&h.pool), Arc::clone(&h.cpu_probes)))
+    }) {
+        return pool.dispatch_or_inline_with_cpus(job, caller_fn, || {
+            cpu_probes.fetch_add(1, Ordering::Relaxed);
+            2
+        });
+    }
     GLOBAL_POOL.dispatch_or_inline(job, caller_fn)
 }
 
