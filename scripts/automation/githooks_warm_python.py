@@ -46,36 +46,30 @@ class _ScriptSpec:
     requires_no_args: bool = False
 
 
+def _wrapper_spec_pair(module_key: str, extra_companions: tuple[str, ...] = ()) -> dict[str, _ScriptSpec]:
+    cli_name = f"{module_key.replace('_', '-')}.py"
+    impl_name = f"{module_key}.py"
+    impl_rel = f"scripts/{impl_name}"
+    return {
+        cli_name: _ScriptSpec(f"scripts/{cli_name}", impl_rel, (impl_name, *extra_companions), module_key),
+        impl_name: _ScriptSpec(impl_rel, impl_rel, extra_companions, module_key),
+    }
+
+
 _SCRIPT_SPECS: dict[str, _ScriptSpec] = {
-    "naming-guard.py": _ScriptSpec(
-        canonical_rel="scripts/naming-guard.py",
-        impl_rel="scripts/naming_guard.py",
-        companions=("naming_guard.py", "guard_git.py"),
-        module_key="naming_guard",
-    ),
-    "naming_guard.py": _ScriptSpec(
-        canonical_rel="scripts/naming_guard.py",
-        impl_rel="scripts/naming_guard.py",
-        companions=("guard_git.py",),
-        module_key="naming_guard",
-    ),
-    "privacy-guard.py": _ScriptSpec(
-        canonical_rel="scripts/privacy-guard.py",
-        impl_rel="scripts/privacy_guard.py",
-        companions=("privacy_guard.py", "guard_git.py"),
-        module_key="privacy_guard",
-    ),
-    "privacy_guard.py": _ScriptSpec(
-        canonical_rel="scripts/privacy_guard.py",
-        impl_rel="scripts/privacy_guard.py",
-        companions=("guard_git.py",),
-        module_key="privacy_guard",
-    ),
+    **_wrapper_spec_pair("naming_guard", ("guard_git.py",)),
+    **_wrapper_spec_pair("privacy_guard", ("guard_git.py",)),
     "run_tests.py": _ScriptSpec(
         canonical_rel="scripts/automation/run_tests.py",
         impl_rel="scripts/automation/run_tests.py",
         companions=("path_maps.py", "run_tests_batching.py"),
         module_key="run_tests",
+    ),
+    "review_check.py": _ScriptSpec(
+        canonical_rel="scripts/automation/review_check.py",
+        impl_rel="scripts/automation/review_check.py",
+        companions=("installed_tool.py",),
+        module_key="review_check",
     ),
     "staged_rustfmt.py": _ScriptSpec(
         canonical_rel="scripts/staged_rustfmt.py",
@@ -84,84 +78,20 @@ _SCRIPT_SPECS: dict[str, _ScriptSpec] = {
         module_key="staged_rustfmt",
         requires_no_args=True,
     ),
-    "check-python-imports.py": _ScriptSpec(
-        canonical_rel="scripts/check-python-imports.py",
-        impl_rel="scripts/check_python_imports.py",
-        companions=("check_python_imports.py",),
-        module_key="check_python_imports",
-    ),
-    "check_python_imports.py": _ScriptSpec(
-        canonical_rel="scripts/check_python_imports.py",
-        impl_rel="scripts/check_python_imports.py",
-        companions=(),
-        module_key="check_python_imports",
-    ),
-    "check-action-pins.py": _ScriptSpec(
-        canonical_rel="scripts/check-action-pins.py",
-        impl_rel="scripts/check_action_pins.py",
-        companions=("check_action_pins.py",),
-        module_key="check_action_pins",
-    ),
-    "check_action_pins.py": _ScriptSpec(
-        canonical_rel="scripts/check_action_pins.py",
-        impl_rel="scripts/check_action_pins.py",
-        companions=(),
-        module_key="check_action_pins",
-    ),
+    **_wrapper_spec_pair("check_python_imports"),
+    **_wrapper_spec_pair("check_action_pins"),
     "check_fmt.py": _ScriptSpec(
         canonical_rel="scripts/check_fmt.py",
         impl_rel="scripts/check_fmt.py",
         companions=(),
         module_key="check_fmt",
     ),
-    "check-no-path-attrs.py": _ScriptSpec(
-        canonical_rel="scripts/check-no-path-attrs.py",
-        impl_rel="scripts/check_no_path_attrs.py",
-        companions=("check_no_path_attrs.py",),
-        module_key="check_no_path_attrs",
-    ),
-    "check_no_path_attrs.py": _ScriptSpec(
-        canonical_rel="scripts/check_no_path_attrs.py",
-        impl_rel="scripts/check_no_path_attrs.py",
-        companions=(),
-        module_key="check_no_path_attrs",
-    ),
-    "check-file-size-ratchet.py": _ScriptSpec(
-        canonical_rel="scripts/check-file-size-ratchet.py",
-        impl_rel="scripts/check_file_size_ratchet.py",
-        companions=("check_file_size_ratchet.py",),
-        module_key="check_file_size_ratchet",
-    ),
-    "check_file_size_ratchet.py": _ScriptSpec(
-        canonical_rel="scripts/check_file_size_ratchet.py",
-        impl_rel="scripts/check_file_size_ratchet.py",
-        companions=(),
-        module_key="check_file_size_ratchet",
-    ),
-    "check-wildcard-reexports.py": _ScriptSpec(
-        canonical_rel="scripts/check-wildcard-reexports.py",
-        impl_rel="scripts/check_wildcard_reexports.py",
-        companions=("check_wildcard_reexports.py",),
-        module_key="check_wildcard_reexports",
-    ),
-    "check_wildcard_reexports.py": _ScriptSpec(
-        canonical_rel="scripts/check_wildcard_reexports.py",
-        impl_rel="scripts/check_wildcard_reexports.py",
-        companions=(),
-        module_key="check_wildcard_reexports",
-    ),
-    "check-cli-mldsa-cfg.py": _ScriptSpec(
-        canonical_rel="scripts/check-cli-mldsa-cfg.py",
-        impl_rel="scripts/check_cli_mldsa_cfg.py",
-        companions=("check_cli_mldsa_cfg.py",),
-        module_key="check_cli_mldsa_cfg",
-    ),
-    "check_cli_mldsa_cfg.py": _ScriptSpec(
-        canonical_rel="scripts/check_cli_mldsa_cfg.py",
-        impl_rel="scripts/check_cli_mldsa_cfg.py",
-        companions=(),
-        module_key="check_cli_mldsa_cfg",
-    ),
+    **_wrapper_spec_pair("check_no_path_attrs"),
+    **_wrapper_spec_pair("check_file_size_ratchet"),
+    **_wrapper_spec_pair("check_wildcard_reexports"),
+    **_wrapper_spec_pair("check_cli_mldsa_cfg"),
+    **_wrapper_spec_pair("check_archive_bin_allowlist"),
+    **_wrapper_spec_pair("check_test_target_hygiene"),
 }
 
 CANONICAL_SCRIPT_BASENAMES: tuple[str, ...] = tuple(sorted(_SCRIPT_SPECS))
@@ -179,36 +109,41 @@ def _preimport_canonical_modules() -> dict[str, Any]:
     try:
         from scripts import (
             check_action_pins,
+            check_archive_bin_allowlist,
             check_cli_mldsa_cfg,
             check_file_size_ratchet,
             check_fmt,
             check_no_path_attrs,
             check_python_imports,
+            check_test_target_hygiene,
             check_wildcard_reexports,
             naming_guard,
             privacy_guard,
             staged_rustfmt,
         )
-        from scripts.automation import run_tests
+        from scripts.automation import review_check, run_tests
     except ModuleNotFoundError:
         site.addsitedir(str(_REPO_ROOT))
         from scripts import (
             check_action_pins,
+            check_archive_bin_allowlist,
             check_cli_mldsa_cfg,
             check_file_size_ratchet,
             check_fmt,
             check_no_path_attrs,
             check_python_imports,
+            check_test_target_hygiene,
             check_wildcard_reexports,
             naming_guard,
             privacy_guard,
             staged_rustfmt,
         )
-        from scripts.automation import run_tests
+        from scripts.automation import review_check, run_tests
     return {
         "naming_guard": naming_guard,
         "privacy_guard": privacy_guard,
         "run_tests": run_tests,
+        "review_check": review_check,
         "staged_rustfmt": staged_rustfmt,
         "check_python_imports": check_python_imports,
         "check_action_pins": check_action_pins,
@@ -217,6 +152,8 @@ def _preimport_canonical_modules() -> dict[str, Any]:
         "check_file_size_ratchet": check_file_size_ratchet,
         "check_wildcard_reexports": check_wildcard_reexports,
         "check_cli_mldsa_cfg": check_cli_mldsa_cfg,
+        "check_archive_bin_allowlist": check_archive_bin_allowlist,
+        "check_test_target_hygiene": check_test_target_hygiene,
         "py_compile": py_compile,
         "zipfile": zipfile,
     }
@@ -288,6 +225,8 @@ def _patch_module_paths(module_key: str, mod: Any, target_path: Path) -> None:
     if module_key == "run_tests":
         mod.AUTOMATION_DIR = target_path.parent
         return
+    if module_key == "review_check":
+        return
     repo_root = target_path.parents[1]
     if module_key == "check_python_imports":
         mod.ROOT = repo_root
@@ -299,7 +238,12 @@ def _patch_module_paths(module_key: str, mod: Any, target_path: Path) -> None:
             repo_root / ".github" / "actions",
             repo_root / "actions",
         )
-    elif module_key == "check_no_path_attrs":
+    elif module_key in (
+        "check_no_path_attrs",
+        "check_cli_mldsa_cfg",
+        "check_test_target_hygiene",
+        "check_archive_bin_allowlist",
+    ):
         mod.ROOT = repo_root
     elif module_key == "check_file_size_ratchet":
         mod.ROOT = repo_root
@@ -307,8 +251,6 @@ def _patch_module_paths(module_key: str, mod: Any, target_path: Path) -> None:
     elif module_key == "check_wildcard_reexports":
         mod.ROOT = repo_root
         mod.DEFAULT_BASELINE = repo_root / "scripts" / "wildcard-ratchet-baseline.json"
-    elif module_key == "check_cli_mldsa_cfg":
-        mod.ROOT = repo_root
 
 
 def _run_in_child(
@@ -364,11 +306,7 @@ def _run_in_child(
                 sys.path[0] = str(Path(cwd).resolve())
 
         mod = modules[module_key]
-        if module_key == "py_compile":
-            result = mod.main()
-        elif module_key == "zipfile":
-            result = mod.main(call_args)
-        elif module_key == "staged_rustfmt":
+        if module_key in ("py_compile", "staged_rustfmt", "review_check"):
             result = mod.main()
         else:
             result = mod.main(call_args)
