@@ -1176,7 +1176,7 @@
       "role": "replay-oracle",
       "required": true,
       "bytes": 29576,
-      "sha384": "sha384:37eb9e8f982b5490efacbfc4c790bcc5a9c6863b0a1298cedd3340e998ac49d93772cfd3afb04603f35dca187c7d8b5a",
+      "sha384": "sha384:426f6876861b4db7603d7848e78eaa0fca3c6bbd3ad704256f15f86aa51753e71f7f7d648c8a1da45709925ff577386f",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {

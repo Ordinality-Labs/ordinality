@@ -468,6 +468,73 @@ class IndependentReaderNegativeTests(unittest.TestCase):
         self.assertEqual(transition_case["expect"]["field"], refusal.exception.field)
         self.assertEqual(transition_case["expect"]["offset"], refusal.exception.offset)
 
+    def test_transition_package_signature_size_boundaries(self) -> None:
+        from docs.m7 import roster_transition_reader as m7_reader
+
+        base_raw = (ROSTER_DIR / "accept-epoch-1.bin").read_bytes()
+        base = reader.parse_transition_package(base_raw)
+        prefix = reader.frame_bytes(base["payload"]) + reader.frame_bytes(base["signatureAlgorithm"])
+        suffix = reader.frame_bytes(base["authorityEvidence"]) + reader.frame_bytes(base["policyCommitEvidence"])
+        sig_len_offset = len(prefix)
+
+        for size in (16_385, 65_536):
+            with self.subTest(size=size):
+                sig = bytes([0xA5]) * size
+                pkg = prefix + reader.frame_bytes(sig) + suffix
+                parsed = reader.parse_transition_package(pkg)
+                self.assertEqual(size, len(parsed["signature"]))
+                self.assertEqual(sig, parsed["signature"])
+                m7_parsed = m7_reader.decode_package(pkg)
+                self.assertEqual(size, len(m7_parsed["signature"]))
+                self.assertEqual(sig, m7_parsed["signature"])
+
+        oversized = prefix + reader.frame_bytes(bytes([0xA5]) * 65_537) + suffix
+        with self.assertRaises(reader.TransitionVectorError) as caught:
+            reader.parse_transition_package(oversized)
+        self.assertEqual("Malformed", caught.exception.kind)
+        self.assertEqual("S.signature", caught.exception.field)
+        self.assertEqual(sig_len_offset, caught.exception.offset)
+
+        with self.assertRaises(m7_reader.VectorError) as m7_caught:
+            m7_reader.decode_package(oversized)
+        self.assertEqual("Malformed", m7_caught.exception.kind)
+        self.assertEqual("S.signature", m7_caught.exception.field)
+        self.assertEqual(sig_len_offset, m7_caught.exception.offset)
+
+        empty_sig = prefix + reader.frame_bytes(b"") + suffix
+        with self.assertRaises(reader.TransitionVectorError) as empty_caught:
+            reader.parse_transition_package(empty_sig)
+        self.assertEqual("InvalidValue", empty_caught.exception.kind)
+        self.assertEqual("S.signature", empty_caught.exception.field)
+        self.assertEqual(sig_len_offset + 4, empty_caught.exception.offset)
+
+        with self.assertRaises(m7_reader.VectorError) as m7_empty_caught:
+            m7_reader.decode_package(empty_sig)
+        self.assertEqual("InvalidValue", m7_empty_caught.exception.kind)
+        self.assertEqual("S.signature", m7_empty_caught.exception.field)
+        self.assertEqual(sig_len_offset + 4, m7_empty_caught.exception.offset)
+
+    def test_policy_release_package_signature_size_boundaries(self) -> None:
+        base_raw = CorpusData.obj("strict/policy-release/epoch0")
+        base = reader.parse_policy_release_package(base_raw)
+        prefix = reader.frame_bytes(base["payload"]) + reader.frame_bytes(base["algorithm"])
+        sig_len_offset = len(prefix)
+
+        for size in (16_385, 65_536):
+            with self.subTest(size=size):
+                sig = bytes([0x5A]) * size
+                pkg = prefix + reader.frame_bytes(sig)
+                parsed = reader.parse_policy_release_package(pkg)
+                self.assertEqual(size, len(parsed["signature"]))
+                self.assertEqual(sig, parsed["signature"])
+
+        oversized = prefix + reader.frame_bytes(bytes([0x5A]) * 65_537)
+        with self.assertRaises(reader.WireError) as caught:
+            reader.parse_policy_release_package(oversized)
+        self.assertEqual("ERR_POLICY_RELEASE_MALFORMED", caught.exception.code)
+        self.assertEqual("S.signature", caught.exception.field)
+        self.assertEqual(sig_len_offset, caught.exception.offset)
+
 
 class IndependentRosterAuthorityTests(unittest.TestCase):
     def test_all_roster_authority_vectors_match_kind_field_and_offset(self) -> None:
