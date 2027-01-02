@@ -97,6 +97,12 @@ pub struct ArchiveArgs {
     pub prefix: Option<String>,
     /// Destination file path (defaults to writing raw archive bytes to standard output).
     pub output: Option<PathBuf>,
+    /// Overwrite an existing `-o`/`--output` destination without prompting.
+    pub force: bool,
+    /// Confirm overwriting an existing `-o`/`--output` destination without prompting.
+    pub yes: bool,
+    /// Preview archive target, format, entry count, overwrite status, and omitted submodules without writing files.
+    pub dry_run: bool,
     /// Optional repository paths or directories to include in the archive.
     pub paths: Vec<PathBuf>,
 }
@@ -133,6 +139,23 @@ impl Args for ArchiveArgs {
                 .help("Write the archive to `<PATH>` instead of standard output"),
         )
         .arg(
+            pqvcs_cli_runtime::cli_args::flag("force")
+                .short('f')
+                .long("force")
+                .help("Overwrite an existing `-o`/`--output` destination without prompting"),
+        )
+        .arg(
+            pqvcs_cli_runtime::cli_args::flag("yes")
+                .long("yes")
+                .help("Confirm overwriting an existing `-o`/`--output` destination without prompting"),
+        )
+        .arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help("Preview archive target, format, entry count, overwrite status, and omitted submodules without writing files"),
+        )
+        .arg(
             Arg::new("paths")
                 .value_name("PATH")
                 .value_parser(clap::value_parser!(PathBuf))
@@ -157,6 +180,9 @@ impl FromArgMatches for ArchiveArgs {
             format: matches.remove_one::<ArchiveFormat>("format"),
             prefix: matches.remove_one::<String>("prefix"),
             output: matches.remove_one::<PathBuf>("output"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            yes: pqvcs_cli_runtime::cli_args::take_flag(matches, "yes"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
             paths: matches
                 .remove_many::<PathBuf>("paths")
                 .map(Iterator::collect)

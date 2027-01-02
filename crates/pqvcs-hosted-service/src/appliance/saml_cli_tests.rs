@@ -193,3 +193,21 @@ fn remote_flags_into_client_config_reads_set_token_env_and_requires_auth() {
         );
     }
 }
+
+#[test]
+fn remote_flags_usage_lists_all_accepted_remote_flags() {
+    let usage = RemoteFlags::usage();
+    for flag in [
+        "--admin-endpoint",
+        "--credentials",
+        "--ca-cert",
+        "--admin-token",
+        "--admin-token-env",
+        "--server-name",
+    ] {
+        assert!(
+            usage.contains(flag),
+            "RemoteFlags::usage() missing `{flag}`: {usage}"
+        );
+    }
+}
