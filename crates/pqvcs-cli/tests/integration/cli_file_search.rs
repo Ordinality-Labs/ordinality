@@ -409,3 +409,72 @@ fn file_list_styles_regular_executable_symlink_and_conflicted_entries_with_ansi_
         "{json_str}"
     );
 }
+
+#[test]
+fn search_parallel_workers_match_single_worker_byte_for_byte_end_to_end() {
+    let mut b = Built::new_default("file-search-parallel-determinism");
+    let mut root_entries = Vec::new();
+    let mut blob_ids = Vec::new();
+    let mut file_names = Vec::new();
+    for i in 0..72usize {
+        let name = format!("f_{i:03}.txt");
+        let content = if i % 2 == 0 {
+            format!("pre-{i}\nneedle-hit-{i}\nmid-{i}\nneedle-hit2-{i}\npost-{i}\n")
+        } else {
+            format!("no match line {i}\n")
+        };
+        let blob = b.blob(content.as_bytes());
+        file_names.push((name, content));
+        blob_ids.push(blob);
+    }
+    for ((name, _), blob) in file_names.iter().zip(blob_ids.iter()) {
+        root_entries.push((name.as_bytes(), EntryKind::File, blob));
+    }
+    let root = b.tree(&root_entries);
+    let r1 = b.change_with_parents(ChangeId([63; 16]), &[], &root, b"init", 1_700_000_000_000);
+    b.record_wc(By::You, op_type::INIT, &r1);
+    let ord = b.finish();
+
+    for (name, content) in &file_names {
+        fs::write(ord.work().join(name), content.as_bytes()).unwrap();
+    }
+    // Add an unsaved working-copy edit.
+    fs::write(
+        ord.work().join("f_001.txt"),
+        b"unsaved\nneedle-hit-dirty\nafter\n",
+    )
+    .unwrap();
+
+    for args in [
+        &["--json", "file", "search", "needle-hit"][..],
+        &["--color=never", "file", "search", "-C", "1", "needle-hit"][..],
+        &["--color=always", "file", "search", "needle-hit"][..],
+        &["--color=never", "file", "search", "-l", "needle-hit"][..],
+        &["--color=never", "file", "search", "-c", "needle-hit"][..],
+    ] {
+        let single = ord
+            .command_in(&ord.work(), args.iter().copied())
+            .env("ORD_TEST_WORKERS", "1")
+            .output()
+            .unwrap();
+        let parallel = ord
+            .command_in(&ord.work(), args.iter().copied())
+            .env("ORD_TEST_WORKERS", "4")
+            .output()
+            .unwrap();
+        assert_eq!(single.status.code(), Some(0), "{}", stderr(&single));
+        assert_eq!(parallel.status.code(), Some(0), "{}", stderr(&parallel));
+        assert_eq!(
+            single.stdout, parallel.stdout,
+            "stdout mismatch for args={args:?}"
+        );
+        assert_eq!(
+            single.stderr, parallel.stderr,
+            "stderr mismatch for args={args:?}"
+        );
+        assert!(
+            stdout(&parallel).contains("f_001.txt"),
+            "dirty working-copy edit should be found for args={args:?}"
+        );
+    }
+}
