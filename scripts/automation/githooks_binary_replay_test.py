@@ -4,8 +4,16 @@ import shutil
 import subprocess
 
 try:
+    from scripts.automation.githooks_test_support import (
+        fast_import_branches,
+        fast_import_head,
+    )
     from scripts.automation.harness_helpers import git as _git
 except ModuleNotFoundError:
+    from githooks_test_support import (
+        fast_import_branches,
+        fast_import_head,
+    )
     from harness_helpers import git as _git
 
 
@@ -75,17 +83,16 @@ class PreCommitBinaryReplayHooksMixin:
 
     def test_pre_commit_mixed_binary_replay_and_rust_crate_runs_scoped_clippy(self):
         self.init_hook_repo()
-        _write_text(
-            self.repo / "Cargo.toml",
-            '[workspace]\nmembers = ["crates/pqvcs-cli"]\n\n[workspace.package]\nedition = "2021"\n',
+        fast_import_head(
+            self.repo,
+            {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/pqvcs-cli"]\n\n[workspace.package]\nedition = "2021"\n',
+                "crates/pqvcs-cli/Cargo.toml": '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n',
+                "crates/pqvcs-cli/src/main.rs": "fn main() {}\n",
+            },
+            "add crate",
+            sync_index=True,
         )
-        _write_text(
-            self.repo / "crates" / "pqvcs-cli" / "Cargo.toml",
-            '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n',
-        )
-        _write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
-        _git(self.repo, "add", "Cargo.toml", "crates/pqvcs-cli/Cargo.toml", "crates/pqvcs-cli/src/main.rs")
-        _git(self.repo, "commit", "-m", "add crate")
 
         _write_text(self.repo / "scripts" / "m8-check.py", "OK = True\n")
         _write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 1; }\n")
@@ -112,13 +119,11 @@ class PrePushBinaryReplayHooksMixin:
             bin_dir / "pwsh",
             "#!/bin/sh\nprintf 'pwsh:%s\\n' \"$*\" >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
         )
-        _write_executable(
-            self.repo / "scripts" / "check.sh",
-            "#!/usr/bin/env bash\nprintf 'sh:%s\\n' \"$*\" >> \"$HOOK_TEST_CHECK_LOG\"\n",
+        prev_sha = fast_import_head(
+            self.repo,
+            {"scripts/check.sh": ("100755", "#!/usr/bin/env bash\nprintf 'sh:%s\\n' \"$*\" >> \"$HOOK_TEST_CHECK_LOG\"\n")},
+            "record check.sh args",
         )
-        _git(self.repo, "add", "scripts/check.sh")
-        _git(self.repo, "commit", "-m", "record check.sh args")
-        prev_sha = _git(self.repo, "rev-parse", "HEAD")
 
         replay_paths = (
             "docs/m8/test_qualification_cases.py",
@@ -126,30 +131,41 @@ class PrePushBinaryReplayHooksMixin:
             "scripts/m8-check.py",
             "scripts/m8_replay.py",
         )
+        stub_replay = (
+            "import os\nimport unittest\n\n\n"
+            "class StubReplayTest(unittest.TestCase):\n"
+            "    def test_ord_env(self):\n"
+            "        marker = os.environ.get('HOOK_TEST_REPLAY_LOG')\n"
+            "        if marker:\n"
+            "            with open(marker, 'a', encoding='utf-8') as handle:\n"
+            "                handle.write(os.environ.get('ORD_M8_REPLAY_BIN', '') + '\\n')\n"
+            "        self.assertTrue(os.environ.get('ORD_M8_REPLAY_BIN'))\n"
+        )
+        branch_specs = []
+        parent = prev_sha
+        for idx, rel_path in enumerate(replay_paths):
+            _write_text(self.repo / rel_path, stub_replay)
+            bname = f"replay-{idx}"
+            branch_specs.append((bname, parent, {rel_path: stub_replay}, f"update {rel_path}"))
+            parent = bname
+        branch_specs.extend(
+            [
+                ("replay-env", parent, {"scripts/m8_replay.py": "VALUE = 42\n"}, "edit replay with ORD_M8_REPLAY_BIN"),
+                ("replay-target", "replay-env", {"scripts/m8-check.py": "VALUE = 43\n"}, "edit m8-check with target/debug/ord"),
+                ("replay-bad", "replay-target", {"scripts/m8_replay.py": "def broken(:\n"}, "break replay syntax"),
+            ]
+        )
+        shas = fast_import_branches(self.repo, branch_specs)
 
         # Without an ord binary, pushing any of the four replay scripts skips check.sh/check.ps1
         # and runs py_compile on the changed replay script.
-        for rel_path in replay_paths:
+        for idx, rel_path in enumerate(replay_paths):
             with self.subTest(mode="py_compile", path=rel_path):
                 check_log = self.tmp_root / f"check_compile_{Path(rel_path).stem}.log"
                 env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
                 env.pop("ORD_M8_REPLAY_BIN", None)
                 env["CARGO_TARGET_DIR"] = _shell_path(self.tmp_root / "empty_target")
-
-                _write_text(
-                    self.repo / rel_path,
-                    "import os\nimport unittest\n\n\n"
-                    "class StubReplayTest(unittest.TestCase):\n"
-                    "    def test_ord_env(self):\n"
-                    "        marker = os.environ.get('HOOK_TEST_REPLAY_LOG')\n"
-                    "        if marker:\n"
-                    "            with open(marker, 'a', encoding='utf-8') as handle:\n"
-                    "                handle.write(os.environ.get('ORD_M8_REPLAY_BIN', '') + '\\n')\n"
-                    "        self.assertTrue(os.environ.get('ORD_M8_REPLAY_BIN'))\n",
-                )
-                _git(self.repo, "add", rel_path)
-                _git(self.repo, "commit", "-m", f"update {rel_path}")
-                cur_sha = _git(self.repo, "rev-parse", "HEAD")
+                cur_sha = shas[f"replay-{idx}"]
 
                 res = self.run_hook(
                     ".githooks/pre-push",
@@ -175,10 +191,7 @@ class PrePushBinaryReplayHooksMixin:
             HOOK_TEST_REPLAY_LOG=replay_log,
             ORD_M8_REPLAY_BIN=fake_ord,
         )
-        _write_text(self.repo / "scripts" / "m8_replay.py", "VALUE = 42\n")
-        _git(self.repo, "add", "scripts/m8_replay.py")
-        _git(self.repo, "commit", "-m", "edit replay with ORD_M8_REPLAY_BIN")
-        cur_sha = _git(self.repo, "rev-parse", "HEAD")
+        cur_sha = shas["replay-env"]
 
         res_env = self.run_hook(
             ".githooks/pre-push",
@@ -206,10 +219,7 @@ class PrePushBinaryReplayHooksMixin:
         )
         env_target.pop("ORD_M8_REPLAY_BIN", None)
         env_target.pop("CARGO_TARGET_DIR", None)
-        _write_text(self.repo / "scripts" / "m8-check.py", "VALUE = 43\n")
-        _git(self.repo, "add", "scripts/m8-check.py")
-        _git(self.repo, "commit", "-m", "edit m8-check with target/debug/ord")
-        cur_sha = _git(self.repo, "rev-parse", "HEAD")
+        cur_sha = shas["replay-target"]
 
         res_target = self.run_hook(
             ".githooks/pre-push",
@@ -234,9 +244,7 @@ class PrePushBinaryReplayHooksMixin:
         env_bad.pop("ORD_M8_REPLAY_BIN", None)
         env_bad["CARGO_TARGET_DIR"] = _shell_path(self.tmp_root / "empty_target")
         _write_text(self.repo / "scripts" / "m8_replay.py", "def broken(:\n")
-        _git(self.repo, "add", "scripts/m8_replay.py")
-        _git(self.repo, "commit", "-m", "break replay syntax")
-        bad_sha = _git(self.repo, "rev-parse", "HEAD")
+        bad_sha = shas["replay-bad"]
 
         res_bad = self.run_hook(
             ".githooks/pre-push",

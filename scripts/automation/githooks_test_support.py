@@ -27,6 +27,7 @@ try:
     from scripts.automation.harness_helpers import (
         commit_files,
         fast_import_branches,
+        fast_import_head,
         git,
         read_ref_sha,
         with_hook_git_env,
@@ -48,6 +49,7 @@ except ModuleNotFoundError:
     from harness_helpers import (
         commit_files,
         fast_import_branches,
+        fast_import_head,
         git,
         read_ref_sha,
         with_hook_git_env,
@@ -704,32 +706,24 @@ STANDALONE_PACKAGE_ADD_PATHS = (
 
 
 def setup_standalone_packages(repo: Path, *, include_workspace: bool = False, include_check_sh: bool = False) -> None:
-    write_text(
-        repo / "sidecars" / "sentry-telemetry" / "Cargo.toml",
-        '[package]\nname = "ord-sentry-sidecar"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n',
-    )
-    write_text(repo / "sidecars" / "sentry-telemetry" / "src" / "main.rs", "fn main() {}\n")
+    files: dict[str, str | tuple[str, str] | None] = {
+        "sidecars/sentry-telemetry/Cargo.toml": '[package]\nname = "ord-sentry-sidecar"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n',
+        "sidecars/sentry-telemetry/src/main.rs": "fn main() {}\n",
+    }
     for rel_dir in ("infra/pulumi", "infra/pulumi/policy"):
-        write_text(
-            repo / rel_dir / "package.json",
-            '{\n  "name": "test-pulumi",\n  "scripts": {"build": "tsc", "typecheck": "tsc --noEmit"}\n}\n',
-        )
-        write_text(repo / rel_dir / "index.ts", "export const ok = true;\n")
+        files[f"{rel_dir}/package.json"] = '{\n  "name": "test-pulumi",\n  "scripts": {"build": "tsc", "typecheck": "tsc --noEmit"}\n}\n'
+        files[f"{rel_dir}/index.ts"] = "export const ok = true;\n"
         write_text(repo / rel_dir / "node_modules" / ".keep", "")
-    add_paths = list(STANDALONE_PACKAGE_ADD_PATHS)
     if include_workspace:
-        write_text(repo / "Cargo.toml", '[workspace]\nmembers = ["crates/pqvcs-cli"]\n\n[workspace.package]\nedition = "2021"\n')
-        write_text(repo / "crates" / "pqvcs-cli" / "Cargo.toml", '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n')
-        write_text(repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
-        add_paths.extend(["Cargo.toml", "crates/pqvcs-cli"])
+        files["Cargo.toml"] = '[workspace]\nmembers = ["crates/pqvcs-cli"]\n\n[workspace.package]\nedition = "2021"\n'
+        files["crates/pqvcs-cli/Cargo.toml"] = '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n'
+        files["crates/pqvcs-cli/src/main.rs"] = "fn main() {}\n"
     if include_check_sh:
-        write_executable(
-            repo / "scripts" / "check.sh",
+        files["scripts/check.sh"] = (
+            "100755",
             '#!/usr/bin/env bash\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\n',
         )
-        add_paths.append("scripts/check.sh")
-    git(repo, "add", *add_paths)
-    git(repo, "commit", "-m", "add standalone packages")
+    fast_import_head(repo, files, "add standalone packages", sync_index=True)
 
 
 def write_npm_stub(bin_dir: Path) -> None:

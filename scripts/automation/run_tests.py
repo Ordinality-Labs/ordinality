@@ -382,10 +382,13 @@ def _is_valid_ci_scope_fixtures_dir(path: Path) -> bool:
 
 
 def _precompute_ci_scope_fixtures(
+    start_dir: Path | None = None,
     *,
     workers: int = 1,
     include_tracked_non_crate_scopes: bool = True,
 ) -> Path | None:
+    if start_dir is not None and not (start_dir / "ci_scope_shared_fixtures.py").is_file():
+        return None
     try:
         from scripts.automation.ci_scope_shared_fixtures import precompute_shared_ci_scope_fixtures
     except ModuleNotFoundError:
@@ -656,9 +659,11 @@ def main(argv: list[str] | None = None) -> int:
         workers > 1
         and batches
         and not has_existing_ci_scope_fixtures
+        and (start_dir / "ci_scope_shared_fixtures.py").is_file()
         and _needs_ci_scope_fixtures(batches)
     ):
         shared_ci_scope_fixtures_dir = _precompute_ci_scope_fixtures(
+            start_dir,
             workers=workers,
             include_tracked_non_crate_scopes=_needs_tracked_non_crate_scopes(batches),
         )

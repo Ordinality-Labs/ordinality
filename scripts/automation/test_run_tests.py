@@ -638,21 +638,22 @@ class CiScopeSharedFixturesTest(unittest.TestCase):
                         self.assertTrue(created_dir.is_dir())
                         os.environ.pop(run_tests.CI_SCOPE_FIXTURES_ENV_VAR, None)
 
-                        # Multi-worker (-j 2) precomputes, exports, and cleans up even on failure.
-                        with (
-                            mock.patch.object(
-                                run_tests, "CI_SCOPE_FIXTURE_MODULES", run_tests.CI_SCOPE_FIXTURE_MODULES | {mod_name}
-                            ),
-                            mock.patch.object(
-                                run_tests, "_precompute_ci_scope_fixtures", return_value=created_dir
-                            ) as pre_mock,
-                            contextlib.redirect_stderr(io.StringIO()),
-                        ):
+                        # Missing ci_scope_shared_fixtures.py in start_dir skips precomputation even with -j 2.
+                        ci_mods = run_tests.CI_SCOPE_FIXTURE_MODULES | {mod_name}
+                        with mock.patch.object(run_tests, "CI_SCOPE_FIXTURE_MODULES", ci_mods), mock.patch.object(
+                            run_tests, "_precompute_ci_scope_fixtures", return_value=created_dir
+                        ) as pre_mock, contextlib.redirect_stderr(io.StringIO()):
+                            run_tests.main(["-s", str(suite_dir), "-j", "2"])
+                        pre_mock.assert_not_called()
+
+                        # Multi-worker (-j 2) with ci_scope_shared_fixtures.py present precomputes, exports, and cleans up even on failure.
+                        (suite_dir / "ci_scope_shared_fixtures.py").write_text("", encoding="utf-8")
+                        with mock.patch.object(run_tests, "CI_SCOPE_FIXTURE_MODULES", ci_mods), mock.patch.object(
+                            run_tests, "_precompute_ci_scope_fixtures", return_value=created_dir
+                        ) as pre_mock, contextlib.redirect_stderr(io.StringIO()):
                             rc = run_tests.main(["-s", str(suite_dir), "-j", "2"])
                         self.assertEqual(rc, 1 if should_fail else 0)
-                        pre_mock.assert_called_once_with(
-                            workers=2, include_tracked_non_crate_scopes=False
-                        )
+                        pre_mock.assert_called_once_with(suite_dir.resolve(), workers=2, include_tracked_non_crate_scopes=False)
                         self.assertEqual(observed_file.read_text(encoding="utf-8"), str(created_dir))
                         self.assertFalse(created_dir.exists())
                         self.assertNotIn(run_tests.CI_SCOPE_FIXTURES_ENV_VAR, os.environ)
@@ -661,6 +662,33 @@ class CiScopeSharedFixturesTest(unittest.TestCase):
                         shutil.rmtree(created_dir, ignore_errors=True)
                         if prev_env is not None:
                             os.environ[run_tests.CI_SCOPE_FIXTURES_ENV_VAR] = prev_env
+
+    def test_precompute_ci_scope_fixtures_requires_helper_in_start_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            temp_dir = Path(tmp)
+            self.assertIsNone(run_tests._precompute_ci_scope_fixtures(temp_dir, workers=2))
+            (temp_dir / "test_ci_scope_workflows.py").write_text(
+                "import unittest\nclass StubTest(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            prev_env = os.environ.pop(run_tests.CI_SCOPE_FIXTURES_ENV_VAR, None)
+            try:
+                with mock.patch.object(run_tests, "_precompute_ci_scope_fixtures") as pre_mock, contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(run_tests.main(["-s", str(temp_dir), "-j", "2"]), 0)
+                pre_mock.assert_not_called()
+                created_dir = Path(tempfile.mkdtemp(prefix="ci_scope_real_dir_"))
+                try:
+                    _write_fake_shared_ci_scope_fixtures_dir(created_dir)
+                    fake_batch = [{"tests_run": 1, "passed": ["test_ok"], "failures": [], "errors": [], "skipped": [], "expected_failures": [], "unexpected_successes": []}]
+                    with mock.patch.object(run_tests, "_precompute_ci_scope_fixtures", return_value=created_dir) as pre_mock, mock.patch.object(run_tests, "_run_batches", return_value=iter(fake_batch)), contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(run_tests.main(["-s", str(run_tests.AUTOMATION_DIR), "--modules", "test_ci_scope_workflows", "-j", "2"]), 0)
+                    pre_mock.assert_called_once_with(run_tests.AUTOMATION_DIR.resolve(), workers=2, include_tracked_non_crate_scopes=False)
+                finally:
+                    shutil.rmtree(created_dir, ignore_errors=True)
+            finally:
+                sys.modules.pop("test_ci_scope_workflows", None)
+                if prev_env is not None:
+                    os.environ[run_tests.CI_SCOPE_FIXTURES_ENV_VAR] = prev_env
 
     def test_needs_tracked_non_crate_scopes_gates_only_actual_consumers(self) -> None:
         self.assertFalse(run_tests._needs_tracked_non_crate_scopes([]))
