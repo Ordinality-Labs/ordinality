@@ -554,6 +554,7 @@
         appendCliLog: appendCliLog,
         cliEnvelope: cliEnvelope,
         copyCliText: copyCliText,
+        copyValueText: copyValueText,
         escapeHtml: escapeHtml,
         getParkedCount: getParkedCount,
         preserveFocus: preserveFocus,

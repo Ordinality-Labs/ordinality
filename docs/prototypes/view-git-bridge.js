@@ -4,16 +4,22 @@
   function create(ctx) {
     var state = ctx.getState();
     var bound = false;
-    var announceStatus = ctx.announceStatus, appendCliLog = ctx.appendCliLog, cliEnvelope = ctx.cliEnvelope, copyCliText = ctx.copyCliText;
+    var announceStatus = ctx.announceStatus, appendCliLog = ctx.appendCliLog, cliEnvelope = ctx.cliEnvelope, copyCliText = ctx.copyCliText, copyValueText = ctx.copyValueText;
     var escapeHtml = ctx.escapeHtml, getParkedCount = ctx.getParkedCount, preserveFocus = ctx.preserveFocus, recordActionLogEntry = ctx.recordActionLogEntry;
     var renderConflictQueue = ctx.renderConflictQueue, renderOfflineProofs = ctx.renderOfflineProofs, switchView = ctx.switchView, syncSharedRevisionContext = ctx.syncSharedRevisionContext;
     function getFilteredBridgeRevisions() {
-      if (!state.selectedBridgeRefFilter) {
-        return state.data.bridgeRevisions;
+      var list = state.data.bridgeRevisions;
+      if (state.selectedBridgeRefFilter) {
+        list = list.filter(function (r) {
+          return r.ordRef === state.selectedBridgeRefFilter;
+        });
       }
-      return state.data.bridgeRevisions.filter(function (r) {
-        return r.ordRef === state.selectedBridgeRefFilter;
-      });
+      if (state.selectedBridgeStatusFilter === 'parked') {
+        list = list.filter(function (r) {
+          return r.status === 'Parked';
+        });
+      }
+      return list;
     }
     function getSelectedBridgeRevision() {
       var visible = getFilteredBridgeRevisions();
@@ -211,7 +217,108 @@
       if (driftedFile && driftedFile.hunk) {
         hunksToRender.push(driftedFile.hunk);
       }
-      diffBody.innerHTML = renderUnifiedDiffLines(hunksToRender);
+      var activePath = activeFile ? activeFile.path : 'bridge.diff';
+      if (!state.bridgeHunkSelection) {
+        state.bridgeHunkSelection = {};
+      }
+      var normalizedHunks = hunksToRender.map(function (h, idx) {
+        return {
+          id: selected.changeId + ':' + activePath + ':' + idx,
+          header: h.header,
+          filePath: activePath,
+          lines: h.lines || []
+        };
+      });
+      function syncBridgeHunks(targetHunks, label) {
+        if (!targetHunks || targetHunks.length === 0) return;
+        var summaryCount = targetHunks.length + (targetHunks.length === 1 ? ' hunk' : ' hunks');
+        selected.dryRunOutput =
+          'Synced ' + summaryCount + ' in ' + activePath + ' (' + selected.changeId + ').\n' +
+          targetHunks.map(function (h) { return '+ apply ' + h.header; }).join('\n') +
+          '\n0 conflicts detected.';
+        var feedback = document.getElementById('sync-rail-feedback');
+        if (feedback) {
+          feedback.innerHTML = 'Synced ' + escapeHtml(summaryCount) + ' via <code class="mono">ord git sync</code>';
+        }
+        appendCliLog(
+          '$ ord git sync',
+          'Synced ' + summaryCount + ' for ' + activePath + ' in ' + selected.changeId + ' (' + label + ').'
+        );
+        announceStatus('Synced ' + summaryCount + ' in ' + activePath + ' via ord git sync.');
+        renderGitBridge();
+      }
+      if (window.OrdInteractiveDiffSurface && typeof window.OrdInteractiveDiffSurface.render === 'function') {
+        window.OrdInteractiveDiffSurface.render(diffBody, {
+          hunks: normalizedHunks,
+          selectionMap: state.bridgeHunkSelection,
+          selectable: true,
+          lineClassPrefix: 'udiff',
+          showLineNumbers: true,
+          escapeHtml: escapeHtml,
+          preserveFocus: preserveFocus,
+          announceStatus: announceStatus,
+          summaryBar: {
+            idPrefix: 'bridge-diff',
+            actions: [
+              {
+                id: 'copy-patch',
+                domId: 'bridge-copy-patch-btn',
+                label: 'Copy Patch',
+                disabledWhenEmpty: true,
+                onClick: function (selectedHunks, _all, btn) {
+                  var patchText = selectedHunks
+                    .map(function (h) {
+                      return window.OrdInteractiveDiffSurface.formatHunkPatch(h, activePath);
+                    })
+                    .join('\n\n');
+                  if (typeof copyValueText === 'function') {
+                    copyValueText('selected patch for ' + activePath, patchText, null, btn);
+                  } else if (typeof copyCliText === 'function') {
+                    copyCliText(patchText);
+                  }
+                  appendCliLog('$ ord diff', 'Copied ' + selectedHunks.length + ' selected hunk(s) from ' + activePath + '.');
+                }
+              },
+              {
+                id: 'sync-selected',
+                domId: 'bridge-sync-selected-btn',
+                label: 'Sync Selected Hunks',
+                variant: 'primary',
+                disabledWhenEmpty: true,
+                onClick: function (selectedHunks) {
+                  syncBridgeHunks(selectedHunks, 'selective sync');
+                }
+              }
+            ]
+          },
+          hunkActions: [
+            {
+              id: 'sync-hunk',
+              label: 'Sync Hunk',
+              ariaLabel: function (h) { return 'Sync hunk ' + h.header; },
+              onClick: function (hunk) {
+                syncBridgeHunks([hunk], hunk.header);
+              }
+            },
+            {
+              id: 'copy-hunk',
+              label: 'Copy Hunk',
+              ariaLabel: function (h) { return 'Copy hunk ' + h.header; },
+              onClick: function (hunk, btn) {
+                var patchText = window.OrdInteractiveDiffSurface.formatHunkPatch(hunk, activePath);
+                if (typeof copyValueText === 'function') {
+                  copyValueText('hunk ' + hunk.header, patchText, null, btn);
+                } else if (typeof copyCliText === 'function') {
+                  copyCliText(patchText);
+                }
+                appendCliLog('$ ord diff', 'Copied hunk ' + hunk.header + ' from ' + activePath + '.');
+              }
+            }
+          ]
+        });
+      } else {
+        diffBody.innerHTML = renderUnifiedDiffLines(hunksToRender);
+      }
     }
     function renderGitBridge() {
       var parkedCount = getParkedCount();
@@ -224,6 +331,18 @@
         ? driftCount + (driftCount === 1 ? ' drifted file' : ' drifted files')
         : '0 drift';
       driftValEl.classList.toggle('is-warn', isDrifted);
+      var parkedStatBtn = document.getElementById('bridge-stat-parked-btn');
+      var driftStatBtn = document.getElementById('bridge-stat-drift-btn');
+      if (parkedStatBtn) {
+        var parkedActive = state.selectedBridgeStatusFilter === 'parked';
+        parkedStatBtn.setAttribute('aria-pressed', String(parkedActive));
+        parkedStatBtn.classList.toggle('is-active', parkedActive);
+      }
+      if (driftStatBtn) {
+        var driftActive = state.selectedBridgeStatusFilter === 'drift';
+        driftStatBtn.setAttribute('aria-pressed', String(driftActive));
+        driftStatBtn.classList.toggle('is-active', driftActive);
+      }
       var colocationBadge = document.getElementById('bridge-colocation-badge');
       if (isDrifted) {
         colocationBadge.textContent = 'drift detected';
@@ -329,22 +448,24 @@
         totalRevisions +
         ' tracked bridge revisions';
       var filterSlot = document.getElementById('bridge-filter-slot');
-      if (state.selectedBridgeRefFilter) {
+      var activeFilterLabel = state.selectedBridgeRefFilter || (state.selectedBridgeStatusFilter === 'parked' ? 'Parked' : null);
+      if (activeFilterLabel) {
         filterSlot.innerHTML =
-          '<button type="button" class="filter-chip-btn" id="bridge-clear-filter-btn" aria-label="Clear ref filter ' +
-          escapeHtml(state.selectedBridgeRefFilter) +
+          '<button type="button" class="filter-chip-btn" id="bridge-clear-filter-btn" aria-label="Clear filter ' +
+          escapeHtml(activeFilterLabel) +
           '">Filter: ' +
-          escapeHtml(state.selectedBridgeRefFilter) +
+          escapeHtml(activeFilterLabel) +
           ' &times;</button>';
         document
           .getElementById('bridge-clear-filter-btn')
           .addEventListener('click', function () {
             state.selectedBridgeRefFilter = null;
+            state.selectedBridgeStatusFilter = null;
             appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
             renderGitBridge();
             var count = getFilteredBridgeRevisions().length;
             announceStatus(
-              'Cleared ref filter: showing ' + count + (count === 1 ? ' revision.' : ' revisions.')
+              'Cleared bridge filter: showing ' + count + (count === 1 ? ' revision.' : ' revisions.')
             );
           });
       } else {
@@ -613,6 +734,44 @@
           }
         });
       });
+      var parkedStatBtn = document.getElementById('bridge-stat-parked-btn');
+      if (parkedStatBtn) {
+        parkedStatBtn.addEventListener('click', function () {
+          state = ctx.getState();
+          state.selectedBridgeStatusFilter = state.selectedBridgeStatusFilter === 'parked' ? null : 'parked';
+          appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
+          renderGitBridge();
+          var count = getFilteredBridgeRevisions().length;
+          announceStatus(
+            state.selectedBridgeStatusFilter === 'parked'
+              ? 'Filtered revisions to Parked status: showing ' + count + (count === 1 ? ' revision.' : ' revisions.')
+              : 'Cleared Parked status filter: showing ' + count + (count === 1 ? ' revision.' : ' revisions.')
+          );
+        });
+      }
+      var driftStatBtn = document.getElementById('bridge-stat-drift-btn');
+      if (driftStatBtn) {
+        driftStatBtn.addEventListener('click', function () {
+          state = ctx.getState();
+          state.selectedBridgeStatusFilter = state.selectedBridgeStatusFilter === 'drift' ? null : 'drift';
+          var driftCount = state.data.repo.uncommittedDrift;
+          if (state.selectedBridgeStatusFilter === 'drift' && driftCount > 0 && state.data.repo.driftedFiles && state.data.repo.driftedFiles[0]) {
+            state.selectedBridgeFilePath = state.data.repo.driftedFiles[0].path;
+          }
+          appendCliLog(
+            '$ ord status',
+            driftCount > 0
+              ? 'colocated .ord <-> .git (drift detected) | ' + driftCount + ' uncommitted drifted files'
+              : 'colocated .ord <-> .git (synced) | 0 uncommitted drift'
+          );
+          renderGitBridge();
+          announceStatus(
+            driftCount > 0
+              ? 'Inspecting ' + driftCount + ' uncommitted drifted files in Unified Tree Diff.'
+              : '0 uncommitted drift files in colocated working copy.'
+          );
+        });
+      }
       document.getElementById('simulate-drift-btn').addEventListener('click', function () {
         state = ctx.getState();
         if (state.data.repo.uncommittedDrift > 0) {
