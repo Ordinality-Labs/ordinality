@@ -3174,12 +3174,22 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 scripts/prune-target-cache.py --prepare --target sidecars/sentry-telemetry/target --marker "${RUNNER_TEMP}/sidecar-target-cache-marker.json"
+      - name: Restore cargo-deny advisory-db cache
+        id: cargo_deny_advisory_db_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/advisory-dbs
+          key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-
       - name: Validate Sentry telemetry sidecar
         shell: bash
         run: |
           set -euo pipefail
           cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
           cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+          python3 scripts/check-sidecar-deny.py --sidecar sentry-telemetry
           cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
       - name: Extract sidecar AWS-LC static prefix
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
@@ -3323,12 +3333,22 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 scripts/prune-target-cache.py --prepare --target sidecars/ord-tui/target --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json"
+      - name: Restore cargo-deny advisory-db cache
+        id: cargo_deny_advisory_db_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/advisory-dbs
+          key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-
       - name: Validate ord-tui sidecar
         shell: bash
         run: |
           set -euo pipefail
           cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
           cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+          python3 scripts/check-sidecar-deny.py --sidecar ord-tui
           cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
       - name: Prune stale ord-tui target artifacts
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
@@ -3462,12 +3482,22 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_mcp_target_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 scripts/prune-target-cache.py --prepare --target sidecars/ord-mcp/target --marker "${RUNNER_TEMP}/ord-mcp-target-cache-marker.json"
+      - name: Restore cargo-deny advisory-db cache
+        id: cargo_deny_advisory_db_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/advisory-dbs
+          key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-
       - name: Validate ord-mcp sidecar
         shell: bash
         run: |
           set -euo pipefail
           cargo fmt --manifest-path sidecars/ord-mcp/Cargo.toml -- --check
           cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
+          python3 scripts/check-sidecar-deny.py --sidecar ord-mcp
           cargo nextest run --locked --manifest-path sidecars/ord-mcp/Cargo.toml
       - name: Prune stale ord-mcp target artifacts
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_mcp_target_cache.outputs.cache-hit != 'true'
@@ -3932,8 +3962,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          # Restore only packed Cargo registry/index/git caches populated by windows_static on main
-          # to avoid extracting thousands of unpacked files under ~/.cargo/registry/src.
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
@@ -4524,8 +4552,6 @@ jobs:
         if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          # Restore only packed Cargo registry/index/git caches populated by windows_static on main
-          # to avoid extracting thousands of unpacked files under ~/.cargo/registry/src.
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
@@ -4679,8 +4705,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          # Restore only packed Cargo registry/index/git caches populated by windows_static on main
-          # to avoid extracting thousands of unpacked files under ~/.cargo/registry/src.
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
@@ -4970,8 +4994,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          # Restore only packed Cargo registry/index/git caches populated by windows_static on main
-          # to avoid extracting thousands of unpacked files under ~/.cargo/registry/src.
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index

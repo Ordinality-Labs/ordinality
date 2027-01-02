@@ -330,6 +330,9 @@ run_sentry_sidecar_checks() {
     fi
     step "Sentry sidecar cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
     step "Sentry sidecar cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+    if [ -f "scripts/check-sidecar-deny.py" ]; then
+        step "Sentry sidecar cargo deny check" without_hook_git_environment_command "$python_bin" "$python_bin" scripts/check-sidecar-deny.py --sidecar sentry-telemetry
+    fi
     if command -v cargo-nextest >/dev/null 2>&1; then
         step "Sentry sidecar cargo nextest run" without_hook_git_environment_command "$python_bin" cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
     else
@@ -357,6 +360,9 @@ run_ord_tui_checks() {
     if [ "$ord_tui_full" = "true" ]; then
         step "ord-tui cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
         step "ord-tui cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+        if [ -f "scripts/check-sidecar-deny.py" ]; then
+            step "ord-tui cargo deny check" without_hook_git_environment_command "$python_bin" "$python_bin" scripts/check-sidecar-deny.py --sidecar ord-tui
+        fi
         if command -v cargo-nextest >/dev/null 2>&1; then
             step "ord-tui cargo nextest run" without_hook_git_environment_command "$python_bin" cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
         else
@@ -374,15 +380,15 @@ run_ord_tui_checks() {
 }
 
 has_pushed_ord_tui_files() {
-    case "
-${pushed_changed_files}
-" in
-        *"
-sidecars/ord-tui/"*)
-            return 0
-            ;;
-    esac
-    return 1
+    printf '%s\n' "$pushed_changed_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                sidecars/ord-tui/*.md) ;;
+                sidecars/ord-tui/*|deny.toml|scripts/check-sidecar-deny.py|scripts/check_sidecar_deny.py) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
 }
 
 run_ord_mcp_checks() {
@@ -392,6 +398,9 @@ run_ord_mcp_checks() {
     if [ "$ord_mcp_full" = "true" ]; then
         step "ord-mcp cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-mcp/Cargo.toml -- --check
         step "ord-mcp cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
+        if [ -f "scripts/check-sidecar-deny.py" ]; then
+            step "ord-mcp cargo deny check" without_hook_git_environment_command "$python_bin" "$python_bin" scripts/check-sidecar-deny.py --sidecar ord-mcp
+        fi
     fi
     if command -v cargo-nextest >/dev/null 2>&1; then
         step "ord-mcp cargo nextest run" without_hook_git_environment_command "$python_bin" cargo nextest run --locked --manifest-path sidecars/ord-mcp/Cargo.toml
@@ -405,7 +414,7 @@ has_pushed_ord_mcp_files() {
         while IFS= read -r _path; do
             case "$_path" in
                 sidecars/ord-mcp/*.md) ;;
-                sidecars/ord-mcp/*) exit 0 ;;
+                sidecars/ord-mcp/*|deny.toml|scripts/check-sidecar-deny.py|scripts/check_sidecar_deny.py) exit 0 ;;
             esac
         done
         exit 1
