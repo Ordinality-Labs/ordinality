@@ -177,7 +177,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/rust_lexer.py",
     "scripts/check-python-imports.py",
     "scripts/check_python_imports.py",
-    "scripts/test_check_python_imports.py",
+    "scripts/test_check_python_imports.py", "scripts/audit_root.py", "scripts/test_audit_root_split_tree.py",
     "scripts/check-cli-mldsa-cfg.py",
     "scripts/check_cli_mldsa_cfg.py",
     "scripts/check-archive-bin-allowlist.py", "scripts/check_archive_bin_allowlist.py", "scripts/check-test-target-hygiene.py", "scripts/check_test_target_hygiene.py", "scripts/test_check_test_target_hygiene.py",
