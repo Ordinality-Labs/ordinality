@@ -20,7 +20,7 @@ const MS_PER_DAY: u64 = 86_400_000;
 /// Exact multiples render without a fractional suffix (e.g. `1 KiB`);
 /// non-exact values above `1023 B` render rounded to one decimal place (e.g.
 /// `1.5 KiB`).
-pub fn format_bytes(bytes: u64) -> String {
+pub(super) fn format_bytes(bytes: u64) -> String {
     if bytes < KIB {
         return format!("{bytes} B");
     }
@@ -72,7 +72,7 @@ fn format_scaled(whole: u64, tenths: u64, suffix: &str) -> String {
 ///
 /// Zero-valued sub-units are omitted, so `30_000` renders as `30s`, `90_000`
 /// as `1m 30s`, and `86_400_000` as `1d`.
-pub fn format_duration_ms(ms: u64) -> String {
+pub(super) fn format_duration_ms(ms: u64) -> String {
     if ms < MS_PER_SEC {
         return format!("{ms}ms");
     }
