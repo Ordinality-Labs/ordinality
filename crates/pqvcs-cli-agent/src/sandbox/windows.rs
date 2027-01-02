@@ -23,9 +23,6 @@ use std::ptr;
 use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
 use pqvcs_kernel::crypto::SecretKey;
 use windows_sys::Win32::Foundation::{HANDLE, S_OK, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows_sys::Win32::Security::Isolation::{
-    DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
-};
 use windows_sys::Win32::Security::{PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES};
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{
@@ -53,8 +50,10 @@ mod acl;
 mod handles;
 #[cfg(test)]
 pub(crate) mod test_support;
+mod userenv;
 
 use self::handles::{OwnedHandle, ProcThreadAttributeList};
+use self::userenv::userenv;
 
 use self::acl::{
     apply_appcontainer_acl, canonical_win32_path, create_appcontainer_sid, is_under_system_root,
@@ -177,10 +176,12 @@ impl Drop for WindowsSandboxGuard {
         }
 
         // 3. Delete the temporary AppContainer profile.
-        if let Some(ref name) = self.profile_name {
+        if let Some(ref name) = self.profile_name
+            && let Ok(api) = userenv()
+        {
             // SAFETY: `name` is a NUL-terminated UTF-16 AppContainer profile name.
             unsafe {
-                let _ = DeleteAppContainerProfile(name.as_ptr());
+                let _ = (api.delete_appcontainer_profile)(name.as_ptr());
             }
         }
 
@@ -245,10 +246,17 @@ pub(crate) fn probe_backend(
         )
     })?;
 
+    let api = userenv().map_err(|e| {
+        sandbox_unavailable(
+            mode,
+            format!("Windows AppContainer APIs are unavailable: {e}"),
+            "ensure Windows AppContainer support is enabled or pass '--sandbox off' to run unconfined",
+        )
+    })?;
     let probe_name = to_wide_nul(OsStr::new("Ordinality.Agent.Probe"))?;
     let mut sid: PSID = ptr::null_mut();
     // SAFETY: `probe_name` is NUL-terminated UTF-16 and `sid` receives an `HLOCAL` SID.
-    let hr = unsafe { DeriveAppContainerSidFromAppContainerName(probe_name.as_ptr(), &mut sid) };
+    let hr = unsafe { (api.derive_appcontainer_sid)(probe_name.as_ptr(), &mut sid) };
     let _sid_guard = if sid.is_null() {
         None
     } else {
