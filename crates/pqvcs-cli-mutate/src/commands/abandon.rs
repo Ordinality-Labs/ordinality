@@ -102,7 +102,7 @@ fn compute_abandon(
     let to_replay: HashSet<ObjectId> = all_descendants.difference(&abandoned).cloned().collect();
     let replay_order = topo_sort_cached(store, &to_replay, &mut changes)?;
 
-    let mut cache = TreeCache::new(store);
+    let mut cache = TreeCache::with_local_stats(store, repo);
     for rev_id in &replay_order {
         let change = load_change_cached(store, rev_id, &mut changes)?;
         ensure_no_existing_conflicts(&mut cache, rev_id, change, active_wc, "abandon")?;
@@ -231,6 +231,10 @@ fn compute_abandon(
         abandoned_count: abandoned.len(),
         replayed_descendants: replay_order.len(),
     };
+
+    if !dry_run {
+        cache.persist_local_stats(repo);
+    }
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,
