@@ -265,6 +265,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
     WORKER_SILENT_STATIC_STUBS = (
         "scripts/automation/review_check.py",
         "scripts/check-archive-bin-allowlist.py",
+        "scripts/check-feature-parity.py",
         "scripts/check-test-target-hygiene.py",
     )
 
