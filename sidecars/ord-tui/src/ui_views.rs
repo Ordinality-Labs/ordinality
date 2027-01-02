@@ -6,7 +6,7 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::ListItem;
+use ratatui::widgets::{ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
@@ -22,6 +22,9 @@ use crate::ui_detail_lines::{
 use crate::ui_diff::{code_view_mode_indicator, format_hunk_badge, render_code_pane};
 pub(crate) use crate::ui_log::render_log;
 pub(crate) use crate::ui_oplog::render_oplog;
+use crate::ui_status_preview::{
+    build_status_compact_summary_lines, build_status_preview_lines, split_status_right_pane,
+};
 
 pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let theme = &app.theme;
@@ -82,15 +85,60 @@ pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
         pane_block(list_title, app.focused_pane == PaneFocus::Left, theme),
     );
 
-    let lines = build_status_detail_lines(app, theme);
-    render_detail_paragraph(
+    if !app.status_has_preview() {
+        let lines = build_status_detail_lines(app, theme);
+        render_detail_paragraph(
+            frame,
+            app,
+            PaneFocus::Right,
+            panes[1],
+            " Repository Summary ",
+            lines,
+            app.status_scroll,
+            Some(app.pane_search(Tab::Status)),
+        );
+        return;
+    }
+
+    let summary_lines = build_status_compact_summary_lines(app, theme);
+    let summary_inner_width = panes[1].width.saturating_sub(2).max(1);
+    let summary_rows = crate::ui_modals::wrapped_lines_rows(&summary_lines, summary_inner_width);
+    let Some([summary_area, preview_area]) = split_status_right_pane(panes[1], summary_rows) else {
+        let lines = build_status_detail_lines(app, theme);
+        render_detail_paragraph(
+            frame,
+            app,
+            PaneFocus::Right,
+            panes[1],
+            " Repository Summary ",
+            lines,
+            app.status_scroll,
+            Some(app.pane_search(Tab::Status)),
+        );
+        return;
+    };
+
+    let summary_widget = Paragraph::new(summary_lines)
+        .block(pane_block(" Repository Summary ", false, theme))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(summary_widget, summary_area);
+
+    let preview_inner_width = preview_area.width.saturating_sub(2).max(1);
+    let preview_lines = build_status_preview_lines(app, theme, preview_inner_width);
+    let mode = code_view_mode_indicator(app.wrap_code, app.status_hscroll);
+    let preview_title = match app.selected_status_change() {
+        Some(change) => format!(" Diff Preview: {}{mode} ", sanitize_display(&change.path)),
+        None => format!(" Diff Preview{mode} "),
+    };
+    render_code_pane(
         frame,
         app,
         PaneFocus::Right,
-        panes[1],
-        " Repository Summary ",
-        lines,
-        app.status_scroll,
+        preview_area,
+        preview_title,
+        preview_lines,
+        (app.status_scroll, app.status_hscroll),
+        app.wrap_code,
         Some(app.pane_search(Tab::Status)),
     );
 }
