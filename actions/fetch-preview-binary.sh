@@ -285,7 +285,9 @@ if [ "$verify_attestation" = "true" ]; then
         fail "gh CLI is required for build provenance attestation verification; refusing to execute or fall back"
     fi
     if ! env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
-        gh attestation verify "$archive_file" --repo "$action_repo_slug" >&2; then
+        gh attestation verify "$archive_file" \
+            --repo "$action_repo_slug" \
+            --signer-workflow "${action_repo_slug}/.github/workflows/preview-release.yml" >&2; then
         rm -f -- "$archive_file"
         fail "GitHub build provenance attestation verification failed for $archive_name; refusing to execute or fall back"
     fi
