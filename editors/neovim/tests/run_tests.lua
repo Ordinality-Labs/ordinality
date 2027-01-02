@@ -2385,7 +2385,6 @@ run_evolog_provenance_and_hover_tests = function(ord)
   assert_ok(log_ev_text:find("prov update evolved again", 1, true) ~= nil, "evolog from :OrdLog shows selected revision history")
   vim.api.nvim_win_close(log_ev_win, true)
   vim.api.nvim_win_close(log_e_win, true)
-
   -- 34. Optional default keymap `<leader>oe` is registered when keymaps.enabled = true.
   ord.setup({ executable = ord_bin, lock_timeout = "5s", keymaps = { enabled = true, prefix = "<leader>o" } })
   local leader = vim.g.mapleader or "\\"
@@ -2393,6 +2392,7 @@ run_evolog_provenance_and_hover_tests = function(ord)
   assert_ok(type(ev_keymap) == "table" and ev_keymap.desc == "Ordinality: Evolution Log", "default keymap <leader>oe registered")
   pcall(vim.keymap.del, "n", "<leader>oe")
   ord.setup({ executable = ord_bin, lock_timeout = "5s", keymaps = { enabled = false } })
+  dofile(tests_dir .. "/picker_tests.lua")(ord, test_repo, test_env, { assert_eq = assert_eq, assert_ok = assert_ok, find_win_by_ft = find_win_by_ft, assert_has_ordinality_extmarks = assert_has_ordinality_extmarks })
 end
 
 local ok, err = pcall(run_suite)
