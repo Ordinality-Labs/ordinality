@@ -581,3 +581,100 @@ def audit_json_and_wire_contracts(
         "error_count": len(errors),
         "errors": errors,
     }
+
+
+_JSON_STRING_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
+_JSON_PROSE_ORD_STOP_RE = re.compile(
+    r"\s+(?:or|and|to|for|with|from|into|below|above|in|on|at|as|if|when|while|before|after|"
+    r"without|instead|then|that|which|completed|finished|succeeded|failed|passing|failing|offline|"
+    r"output|command|commands|Resolve|to\s+clear|does\s+not\s+support)\b"
+    r"|\s+[\u2014(\u00b7]|\s+--\s+|`|(?<!\s)[.,;:?!)]+(?:\s|$)|[,;:?!)]+(?:\s|$)"
+)
+
+
+def _strip_json_cmd_trailing_punct(seg: str) -> str:
+    """Trim trailing sentence punctuation while preserving standalone `.` path arguments."""
+    out = seg.strip()
+    while out:
+        if out[-1] in ",;:)":
+            out = out[:-1].rstrip()
+        elif out[-1] == "." and (len(out) == 1 or not out[-2].isspace()):
+            out = out[:-1].rstrip()
+        else:
+            break
+    if out.endswith("'") and out.count("'") % 2 == 1:
+        out = out[:-1].strip()
+    if out.endswith('"') and out.count('"') % 2 == 1:
+        out = out[:-1].strip()
+    return out
+
+
+def extract_ord_commands_from_json(
+    text: str,
+    non_command_second_tokens: frozenset[str],
+) -> list[tuple[int, str]]:
+    """Extract `ord ...` CLI invocations from string values in a JSON manifest."""
+    try:
+        json.loads(text)
+    except json.JSONDecodeError:
+        return []
+
+    extracted: list[tuple[int, str]] = []
+    seen: set[tuple[int, str]] = set()
+
+    def record(line_no: int, raw: str) -> None:
+        cleaned = re.sub(r"^\$\s*", "", raw.strip())
+        for segment in re.split(r"\s*(?:&&|;|\||\u00b7)\s*", cleaned):
+            seg = re.sub(r"\s+#.*$", "", segment.strip()).strip()
+            if not re.match(r"^ord\s+", seg):
+                continue
+            seg = _strip_json_cmd_trailing_punct(seg)
+            parts = seg.split()
+            if len(parts) < 2:
+                continue
+            second = parts[1].lower()
+            if second in non_command_second_tokens:
+                continue
+            if re.search(r"\bexited\s+\d+\b", seg):
+                continue
+            if second.startswith(("<", "...")) or re.match(r"^\d+\.\d+", second):
+                continue
+            key = (line_no, seg)
+            if key not in seen:
+                seen.add(key)
+                extracted.append(key)
+
+    ord_prose_re = re.compile(r"(?<![A-Za-z0-9_.-])(?:\$\s*)?(ord\s+[a-z][a-z0-9-]*[^\n]*)")
+
+    for match in _JSON_STRING_TOKEN_RE.finditer(text):
+        # Skip JSON object keys (string literals immediately followed by `:`).
+        if text[match.end() :].lstrip().startswith(":"):
+            continue
+        try:
+            value = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(value, str) or "ord " not in value:
+            continue
+        line_no = text.count("\n", 0, match.start()) + 1
+        for line in value.splitlines():
+            stripped = line.strip()
+            if re.match(r"^(?:\$\s*)?ord\s+", stripped):
+                record(line_no, stripped)
+                continue
+            pos = 0
+            while pos < len(line):
+                pm = ord_prose_re.search(line, pos)
+                if pm is None:
+                    break
+                frag = pm.group(1)
+                stop = _JSON_PROSE_ORD_STOP_RE.search(frag)
+                if stop is not None:
+                    frag = frag[: stop.start()]
+                frag = frag.strip()
+                if frag and "[" not in frag:
+                    record(line_no, frag)
+                advance = pm.start(1) + max(len(frag), 3)
+                pos = max(advance, pm.start(1) + 1)
+
+    return extracted
