@@ -302,4 +302,100 @@ if [[ "$ws_list_after" == *"docs:"* ]]; then
     exit 1
 fi
 
+echo "==> 8. Recovery confirmation guards (ord agent rollback, ord undo --op, ord op restore)"
+"$ORD" agent --name refactor-bot --scope "src/**" --allow-env ORD -m "checkpoint rollback smoke" -- \
+    sh -eu -c '
+        mkdir -p src
+        printf "pub fn v1() {}\n" > src/recover.rs
+        "$ORD" agent checkpoint before-refactor -m "tests passing before refactor"
+        cp_list="$("$ORD" agent checkpoint list)"
+        case "$cp_list" in
+            *before-refactor*) ;;
+            *) echo "error: expected before-refactor in ord agent checkpoint list: $cp_list" >&2; exit 1 ;;
+        esac
+
+        printf "pub fn broken() {}\n" > src/recover.rs
+        "$ORD" agent rollback before-refactor --dry-run >/dev/null
+
+        set +e
+        no_yes_out="$("$ORD" agent rollback before-refactor < /dev/null 2>&1)"
+        no_yes_rc=$?
+        json_no_yes_out="$("$ORD" agent rollback before-refactor --json 2>&1)"
+        json_no_yes_rc=$?
+        set -e
+        if [ "$no_yes_rc" -eq 0 ] || [ "${no_yes_out#*refusing to apply without confirmation}" = "$no_yes_out" ]; then
+            echo "error: expected ord agent rollback without --yes to fail with NeedsYes, rc=$no_yes_rc out=$no_yes_out" >&2
+            exit 1
+        fi
+        if [ "$json_no_yes_rc" -eq 0 ] || [ "${json_no_yes_out#*confirmation_required}" = "$json_no_yes_out" ]; then
+            echo "error: expected ord agent rollback --json without --yes to fail with confirmation_required, rc=$json_no_yes_rc out=$json_no_yes_out" >&2
+            exit 1
+        fi
+
+        "$ORD" agent rollback before-refactor -y
+        if ! grep -Fq "pub fn v1()" src/recover.rs; then
+            echo "error: expected ord agent rollback before-refactor -y to restore v1" >&2
+            exit 1
+        fi
+
+        "$ORD" agent rollback --to-start -y
+        if [ -e src/recover.rs ]; then
+            echo "error: expected ord agent rollback --to-start -y to remove src/recover.rs" >&2
+            exit 1
+        fi
+    '
+
+mkdir -p src
+printf "pub fn op_v1() {}\n" > src/op_target.rs
+"$ORD" save -m "op target v1"
+printf "pub fn op_v2() {}\n" > src/op_target.rs
+"$ORD" status >/dev/null
+v2_snap_op_id="$("$ORD" op log -n 1 | awk 'NR == 1 { print $1 }')"
+if [[ -z "$v2_snap_op_id" ]]; then
+    echo "error: could not locate snapshot op ID in ord op log" >&2
+    exit 1
+fi
+
+set +e
+undo_no_yes_out="$("$ORD" undo --op "$v2_snap_op_id" < /dev/null 2>&1)"
+undo_no_yes_rc=$?
+undo_json_no_yes_out="$("$ORD" undo --op "$v2_snap_op_id" --json 2>&1)"
+undo_json_no_yes_rc=$?
+set -e
+if [[ "$undo_no_yes_rc" -eq 0 || "$undo_no_yes_out" != *"refusing to apply without confirmation"* ]]; then
+    echo "error: expected ord undo --op without --yes to fail with NeedsYes, rc=$undo_no_yes_rc out=$undo_no_yes_out" >&2
+    exit 1
+fi
+if [[ "$undo_json_no_yes_rc" -eq 0 || "$undo_json_no_yes_out" != *"confirmation_required"* ]]; then
+    echo "error: expected ord undo --op --json without --yes to fail with confirmation_required, rc=$undo_json_no_yes_rc out=$undo_json_no_yes_out" >&2
+    exit 1
+fi
+
+"$ORD" undo --op "$v2_snap_op_id" --yes --json >/dev/null
+if ! grep -Fq "pub fn op_v1()" src/op_target.rs; then
+    echo "error: expected ord undo --op --yes to restore op_v1" >&2
+    exit 1
+fi
+
+set +e
+restore_no_yes_out="$("$ORD" op restore "$v2_snap_op_id" < /dev/null 2>&1)"
+restore_no_yes_rc=$?
+restore_json_no_yes_out="$("$ORD" op restore "$v2_snap_op_id" --json 2>&1)"
+restore_json_no_yes_rc=$?
+set -e
+if [[ "$restore_no_yes_rc" -eq 0 || "$restore_no_yes_out" != *"refusing to apply without confirmation"* ]]; then
+    echo "error: expected ord op restore without --yes to fail with NeedsYes, rc=$restore_no_yes_rc out=$restore_no_yes_out" >&2
+    exit 1
+fi
+if [[ "$restore_json_no_yes_rc" -eq 0 || "$restore_json_no_yes_out" != *"confirmation_required"* ]]; then
+    echo "error: expected ord op restore --json without --yes to fail with confirmation_required, rc=$restore_json_no_yes_rc out=$restore_json_no_yes_out" >&2
+    exit 1
+fi
+
+"$ORD" op restore "$v2_snap_op_id" --yes --json >/dev/null
+if ! grep -Fq "pub fn op_v2()" src/op_target.rs; then
+    echo "error: expected ord op restore --yes to restore op_v2" >&2
+    exit 1
+fi
+
 echo "Agent workflows doc smoke test passed."

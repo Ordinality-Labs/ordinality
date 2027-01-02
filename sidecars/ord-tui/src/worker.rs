@@ -8,10 +8,28 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::client::{ClientError, OrdClient, ProcessHandle};
+use crate::model::WatchEvent;
 pub use crate::worker_types::{
-    BranchListPurpose, CancelSlot, RequestId, RequestKind, WatchStreamMessage, WorkerPayload,
-    WorkerRequest, WorkerResponse,
+    BranchListPurpose, CancelSlot, RequestId, RequestKind, WorkerPayload, WorkerRequest,
 };
+
+/// Incremental message emitted by the background `ord agent watch --all --json` stream.
+#[derive(Debug)]
+pub enum WatchStreamMessage {
+    /// One parsed NDJSON watch event from `ord agent watch --all --json`.
+    Event(WatchEvent),
+    /// The watch stream exited cleanly (e.g., all active runs ended or none were active).
+    Ended,
+    /// The watch stream terminated with an error.
+    Error(ClientError),
+}
+
+/// Response sent from the background worker pool back to the UI thread.
+#[derive(Debug)]
+pub struct WorkerResponse {
+    pub id: RequestId,
+    pub payload: WorkerPayload,
+}
 
 /// Number of background worker threads executing `ord --json` subprocesses concurrently.
 /// Four threads allow `Tab::ProofAndWaves` (`verify`, `proof_show`, `rehearse_plan`) to run
