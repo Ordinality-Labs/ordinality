@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::agent::merge_additive_deny;
-use super::conditional::{read_repo_remote_urls, repo_root_from_dir};
+use super::conditional::{normalize_match_target, read_repo_remote_urls, repo_root_from_dir};
 use super::fix;
 use super::{
     global_preferences_path, local_preferences_path, read_local_preferences_if_exists,
@@ -241,10 +241,22 @@ impl LayeredPreferences {
         match_path: Option<&Path>,
         remote_urls: &[String],
     ) -> Self {
+        let normalized_target = match_path
+            .filter(|_| {
+                global
+                    .conditionals()
+                    .iter()
+                    .any(|block| matches!(block.condition(), ScopeCondition::Path(_)))
+            })
+            .map(normalize_match_target);
         let matching_conditionals = global
             .conditionals()
             .iter()
-            .filter(|block| block.condition().matches(match_path, remote_urls))
+            .filter(|block| {
+                block
+                    .condition()
+                    .matches_with_normalized_target(normalized_target.as_deref(), remote_urls)
+            })
             .cloned()
             .collect();
         Self {

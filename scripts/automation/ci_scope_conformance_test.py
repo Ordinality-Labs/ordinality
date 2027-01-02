@@ -566,14 +566,8 @@ class CiScopeConformanceMixin:
         self.assertIn("SCOPE_PROTOTYPE_BROWSER: ${{ needs.scope.outputs.prototype_browser }}", linux_gate_body)
         self.assertIn("LINUX_PROTOTYPE_BROWSER_RESULT: ${{ needs.linux_prototype_browser.result }}", linux_gate_body)
 
-        gate_match = re.search(
-            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            linux_gate_body,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(gate_match)
-        assert gate_match is not None
-        gate_script = textwrap.dedent(gate_match.group(1))
+        gate_script = (_REPO_ROOT / "scripts" / "ci-gate-linux.sh").read_text(encoding="utf-8")
+        self.assertIn("run: scripts/ci-gate-linux.sh", linux_gate_body)
 
         base_proto_env = {
             "SCOPE_RESULT": "success",

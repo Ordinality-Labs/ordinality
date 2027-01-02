@@ -459,12 +459,12 @@ fn readers_share_the_lock_and_a_writer_excludes_them() {
         }
     }
     let _writer = Repo::open(&work, LockMode::Write).unwrap();
-    for args in [&["log"][..], &["log", "--ops"], &["who"], &["who", "a"]] {
-        let out = h.ord.run_in_process_with_env(
-            &h.ord.work(),
-            args,
-            &[(LOCK_WAIT_ENV, Some(OsStr::new("0")))],
-        );
+    let env = [(LOCK_WAIT_ENV, Some(OsStr::new("0")))];
+    for args in [&["who"][..], &["who", "--json"]] {
+        ok(h.ord.run_in_process_with_env(&work, args, &env));
+    }
+    for args in [&["log"][..], &["log", "--ops"], &["who", "a"]] {
+        let out = h.ord.run_in_process_with_env(&work, args, &env);
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");
         assert!(out.stdout.is_empty());
         assert!(String::from_utf8_lossy(&out.stderr).contains("locked"));

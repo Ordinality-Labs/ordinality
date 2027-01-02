@@ -9,12 +9,13 @@ use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 
 use super::{
-    dispatch, expand_cli_aliases_with_state, load_ui_preferences, match_fast_path, run_in_process,
-    startup_prefs_mode, StartupPrefsMode, StartupState,
+    cli_flags_decide_ui_prefs, dispatch, expand_cli_aliases_with_state, load_ui_preferences,
+    match_fast_path, reset_startup_ui_prefs_loads, run_in_process, startup_prefs_mode,
+    startup_ui_prefs_loads, StartupPrefsMode, StartupState,
 };
 use crate::commands::config::{self, ConfigCommand, ConfigGetArgs, ConfigSetArgs};
 use crate::commands::OutputBuffer;
-use crate::term::{ColorChoice, TimePref};
+use crate::term::{ColorChoice, TimeChoice, TimePref, Verbosity};
 
 struct TempDir(std::path::PathBuf);
 
@@ -604,4 +605,149 @@ fn config_list_global_uses_global_only_mode_honors_global_ui_prefs_and_ignores_c
         "must honor global ui.color = always"
     );
     assert!(stdout.contains("Global User"));
+}
+
+#[test]
+fn explicit_ui_flags_skip_eager_startup_preference_reads() {
+    assert!(cli_flags_decide_ui_prefs(
+        Some(ColorChoice::Never),
+        true,
+        Some(TimeChoice::Utc),
+        Verbosity::Normal,
+    ));
+    assert!(cli_flags_decide_ui_prefs(
+        Some(ColorChoice::Always),
+        false,
+        Some(TimeChoice::Relative),
+        Verbosity::Quiet,
+    ));
+    assert!(!cli_flags_decide_ui_prefs(
+        Some(ColorChoice::Auto),
+        true,
+        Some(TimeChoice::Utc),
+        Verbosity::Normal,
+    ));
+    assert!(!cli_flags_decide_ui_prefs(
+        None,
+        true,
+        Some(TimeChoice::Utc),
+        Verbosity::Normal,
+    ));
+    assert!(!cli_flags_decide_ui_prefs(
+        Some(ColorChoice::Never),
+        false,
+        Some(TimeChoice::Utc),
+        Verbosity::Normal,
+    ));
+    assert!(!cli_flags_decide_ui_prefs(
+        Some(ColorChoice::Never),
+        true,
+        None,
+        Verbosity::Normal,
+    ));
+
+    let parsed = dispatch::parse_cli_from(&[
+        OsString::from("ord"),
+        OsString::from("--color"),
+        OsString::from("never"),
+        OsString::from("--no-pager"),
+        OsString::from("--time"),
+        OsString::from("utc"),
+        OsString::from("status"),
+    ])
+    .unwrap();
+    let verbosity = Verbosity::from_flags(parsed.global.quiet, parsed.global.verbose);
+    assert!(cli_flags_decide_ui_prefs(
+        parsed.global.color,
+        parsed.global.no_pager,
+        parsed.global.time,
+        verbosity,
+    ));
+
+    let dir = TempDir::new("explicit-ui-flags");
+    let cfg_home = dir.0.join("cfg");
+    fs::create_dir_all(&cfg_home).unwrap();
+    let mut env = EnvGuard::new();
+    env.set("ORD_CONFIG_HOME", &cfg_home);
+
+    let repo_root = dir.0.join("repo");
+    fs::create_dir_all(&repo_root).unwrap();
+    let init_out = run_in_process(&repo_root, ["init"]);
+    assert_eq!(
+        init_out.exit_code,
+        0,
+        "stderr: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    let repo_dir = repo_root.join(".ord");
+
+    fs::write(
+        local_preferences_path(&repo_dir),
+        "ui.color = always\ndiff.context = 6\n",
+    )
+    .unwrap();
+
+    // Non-preference command with explicit UI flags skips eager preference reads
+    // and respects `--color never`.
+    reset_startup_ui_prefs_loads();
+    let status_out = run_in_process(
+        &repo_root,
+        ["--color", "never", "--no-pager", "--time", "utc", "status"],
+    );
+    assert_eq!(
+        status_out.exit_code,
+        0,
+        "stderr: {}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    assert_eq!(
+        startup_ui_prefs_loads(),
+        0,
+        "--color never --no-pager --time utc must skip eager startup preference loading"
+    );
+    assert!(
+        !String::from_utf8_lossy(&status_out.stdout).contains("\x1b["),
+        "explicit --color never must override ui.color = always"
+    );
+
+    // With `--color auto`, startup still loads UI preferences.
+    reset_startup_ui_prefs_loads();
+    let auto_out = run_in_process(
+        &repo_root,
+        ["--color", "auto", "--no-pager", "--time", "utc", "status"],
+    );
+    assert_eq!(auto_out.exit_code, 0);
+    assert_eq!(startup_ui_prefs_loads(), 1);
+
+    // Commands that need non-UI preferences still load them on demand.
+    reset_startup_ui_prefs_loads();
+    let list_out = run_in_process(
+        &repo_root,
+        [
+            "--color",
+            "never",
+            "--no-pager",
+            "--time",
+            "utc",
+            "config",
+            "list",
+        ],
+    );
+    assert_eq!(
+        list_out.exit_code,
+        0,
+        "stderr: {}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    assert_eq!(
+        startup_ui_prefs_loads(),
+        0,
+        "startup should skip eager preference loading before on-demand config list load"
+    );
+    let list_stdout = String::from_utf8_lossy(&list_out.stdout);
+    assert!(
+        !list_stdout.contains("\x1b["),
+        "explicit --color never must remain in effect for on-demand preference commands"
+    );
+    assert!(list_stdout.contains("diff.context = 6"));
 }

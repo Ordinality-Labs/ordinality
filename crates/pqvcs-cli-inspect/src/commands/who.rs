@@ -1,6 +1,8 @@
 //! `ord who [[-r REV] [-n N] <path>]` (Requirements 15.4, 15.5).
 //!
-//! Takes the repository's shared lock and takes no Snapshot.
+//! Takes no Snapshot. Key mode (no `<path>` and no `--owners`) opens the
+//! repository read-only without blocking on `.ord/lock`; `--owners` and
+//! path-blaming modes take the repository's shared lock.
 //!
 //! - Without a path: this computer's Device_Key: its full Key_ID, the
 //!   Repository's Profile, the key's algorithm ID and the Key_Store location,
@@ -51,12 +53,22 @@ pub struct WhoArgs {
 
 /// Shows the device key, who changed a path, or declared `CODEOWNERS` (Requirements 15.4, 15.5).
 pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if !args.owners && args.path.is_none() {
+        let (repo, _lock_status) = ctx.open_repo_read_only_nonblocking()?;
+        if ctx.is_json() {
+            return key_report_json(&repo, ctx);
+        }
+        let text = key_report(&repo, ctx, ctx.presentation().style())?;
+        return print_paged(&text, ctx);
+    }
+
     let repo = ctx.open_repo(LockMode::Read)?;
+    let Some(path) = args.path.as_deref() else {
+        return Err(CliError::InvalidUsage(
+            "ord who --owners requires <PATH>".to_owned(),
+        ));
+    };
     if args.owners {
-        let path = args
-            .path
-            .as_deref()
-            .ok_or_else(|| CliError::InvalidUsage("ord who --owners requires <PATH>".to_owned()))?;
         if ctx.is_json() {
             return owners_report_json(&repo, ctx, path);
         }
@@ -67,20 +79,14 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
     if ctx.is_json() {
-        return match &args.path {
-            None => key_report_json(&repo, ctx),
-            Some(path) => path_report_json(&repo, ctx, path, args.revision.as_deref(), limit),
-        };
+        return path_report_json(&repo, ctx, path, args.revision.as_deref(), limit);
     }
-    let text = match &args.path {
-        None => key_report(&repo, ctx.presentation().style())?,
-        Some(path) => path_report(&repo, ctx, path, args.revision.as_deref(), limit)?,
-    };
+    let text = path_report(&repo, ctx, path, args.revision.as_deref(), limit)?;
     print_paged(&text, ctx)
 }
 
 fn key_report_json(repo: &Repo, ctx: &RunContext) -> Result<(), CliError> {
-    let store = crate::keys::device_key_store()?;
+    let store = ctx.key_store()?;
     let config = repo.config();
     let (key_id, alg, label) = match device_key(repo, &store)? {
         Some((id, alg)) => {
@@ -242,8 +248,8 @@ fn path_report_json(
 }
 
 /// The Device_Key, one `name: value` line each.
-fn key_report(repo: &Repo, style: Style) -> Result<String, CliError> {
-    let store = crate::keys::device_key_store()?;
+fn key_report(repo: &Repo, ctx: &RunContext, style: Style) -> Result<String, CliError> {
+    let store = ctx.key_store()?;
     let config = repo.config();
     let (key_id, alg, label) = match device_key(repo, &store)? {
         Some((id, alg)) => {
@@ -621,3 +627,6 @@ impl clap::FromArgMatches for WhoArgs {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -116,6 +116,13 @@ impl Action {
         Self::PrCheckout,
         Self::PrCreate,
         Self::PrReady,
+        Self::PrCycleDetailView,
+        Self::PrViewDiff,
+        Self::PrViewThreads,
+        Self::PrReview,
+        Self::PrReply,
+        Self::PrResolveThread,
+        Self::PrMerge,
     ];
 
     /// Canonical snake_case identifier for this action.
@@ -222,6 +229,13 @@ impl Action {
             Self::PrCheckout => "pr_checkout",
             Self::PrCreate => "pr_create",
             Self::PrReady => "pr_ready",
+            Self::PrCycleDetailView => "pr_cycle_detail_view",
+            Self::PrViewDiff => "pr_view_diff",
+            Self::PrViewThreads => "pr_view_threads",
+            Self::PrReview => "pr_review",
+            Self::PrReply => "pr_reply",
+            Self::PrResolveThread => "pr_resolve_thread",
+            Self::PrMerge => "pr_merge",
         }
     }
 
@@ -331,6 +345,13 @@ impl Action {
             Self::PrCheckout => "PR: Checkout Selected PR",
             Self::PrCreate => "PR: Create Pull Request",
             Self::PrReady => "PR: Mark Ready / Draft",
+            Self::PrCycleDetailView => "PR: Cycle Detail View (Overview / Diff / Threads)",
+            Self::PrViewDiff => "PR: View Diff",
+            Self::PrViewThreads => "PR: View Review Threads",
+            Self::PrReview => "PR: Submit Review (Approve / Request Changes / Comment)",
+            Self::PrReply => "PR: Reply to Selected Thread",
+            Self::PrResolveThread => "PR: Resolve / Unresolve Selected Thread",
+            Self::PrMerge => "PR: Merge Pull Request",
         }
     }
 
@@ -339,7 +360,7 @@ impl Action {
         match self {
             Self::LogRevset | Self::LogCompare | Self::Rebase | Self::Abandon => "Log",
             Self::ToggleHunk | Self::ClearHunks => "Diff",
-            Self::ToggleDiffLayout => "Diff, Conflicts",
+            Self::ToggleDiffLayout => "Diff, Conflicts, PRs",
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
             | Self::ConflictPrevHunk
@@ -361,9 +382,18 @@ impl Action {
             | Self::WorkspacePrune
             | Self::WorkspaceUpdateStale => "Workspaces",
             Self::OpRestore | Self::OpDiff | Self::OpCompare => "Oplog",
-            Self::PrSync | Self::PrCheck | Self::PrCheckout | Self::PrCreate | Self::PrReady => {
-                "PRs"
-            }
+            Self::PrSync
+            | Self::PrCheck
+            | Self::PrCheckout
+            | Self::PrCreate
+            | Self::PrReady
+            | Self::PrCycleDetailView
+            | Self::PrViewDiff
+            | Self::PrViewThreads
+            | Self::PrReview
+            | Self::PrReply
+            | Self::PrResolveThread
+            | Self::PrMerge => "PRs",
             Self::Clean => "Status",
             Self::OpenEditor => "Status, Diff, Conflicts",
             Self::OpenDiff => "Oplog, Agents, Evolog",
@@ -415,9 +445,18 @@ impl Action {
             | Self::WorkspacePrune
             | Self::WorkspaceUpdateStale => Some(Tab::Workspaces),
             Self::OpRestore | Self::OpDiff | Self::OpCompare => Some(Tab::Oplog),
-            Self::PrSync | Self::PrCheck | Self::PrCheckout | Self::PrCreate | Self::PrReady => {
-                Some(Tab::PullRequests)
-            }
+            Self::PrSync
+            | Self::PrCheck
+            | Self::PrCheckout
+            | Self::PrCreate
+            | Self::PrReady
+            | Self::PrCycleDetailView
+            | Self::PrViewDiff
+            | Self::PrViewThreads
+            | Self::PrReview
+            | Self::PrReply
+            | Self::PrResolveThread
+            | Self::PrMerge => Some(Tab::PullRequests),
             Self::Clean => Some(Tab::Status),
             _ => None,
         }
@@ -522,9 +561,18 @@ impl Action {
             | Self::RemotePush
             | Self::GitSync
             | Self::GitMenu => "Remote & Git",
-            Self::PrSync | Self::PrCheck | Self::PrCheckout | Self::PrCreate | Self::PrReady => {
-                "Pull Requests"
-            }
+            Self::PrSync
+            | Self::PrCheck
+            | Self::PrCheckout
+            | Self::PrCreate
+            | Self::PrReady
+            | Self::PrCycleDetailView
+            | Self::PrViewDiff
+            | Self::PrViewThreads
+            | Self::PrReview
+            | Self::PrReply
+            | Self::PrResolveThread
+            | Self::PrMerge => "Pull Requests",
         }
     }
 
@@ -535,6 +583,149 @@ impl Action {
             title: self.label(),
             category: self.category(),
             scope: self.scope_label(),
+        }
+    }
+
+    /// Returns whether this action is active on `tab` and its resolution priority
+    /// (higher priority wins when two scoped actions share a default key).
+    pub fn tab_priority(self, tab: Tab) -> Option<u8> {
+        match self {
+            // Tab-specific highest-priority actions (priority 3)
+            Self::LogRevset | Self::LogCompare if tab == Tab::Log => Some(3),
+            Self::ToggleHunk | Self::ClearHunks if tab == Tab::Diff => Some(3),
+            Self::ToggleDiffLayout
+                if matches!(tab, Tab::Diff | Tab::Conflicts | Tab::PullRequests) =>
+            {
+                Some(3)
+            }
+            Self::ConflictResolveHunk
+            | Self::ConflictNextHunk
+            | Self::ConflictPrevHunk
+            | Self::ConflictTakeFile
+            | Self::ConflictMarkResolved
+                if tab == Tab::Conflicts =>
+            {
+                Some(3)
+            }
+            Self::WatchToggle
+            | Self::WatchFilterToggle
+            | Self::WatchClear
+            | Self::WorkspaceAdd
+            | Self::WorkspaceRename
+            | Self::WorkspaceRemove
+            | Self::WorkspaceForget
+            | Self::WorkspacePrune
+            | Self::WorkspaceUpdateStale
+                if tab == Tab::Workspaces =>
+            {
+                Some(3)
+            }
+            Self::OpenDiff if matches!(tab, Tab::Oplog | Tab::Agents | Tab::Evolog) => Some(3),
+            Self::AgentClose
+            | Self::AgentCheckpoint
+            | Self::AgentRollback
+            | Self::AgentCompare
+            | Self::AgentPromote
+                if tab == Tab::Agents =>
+            {
+                Some(3)
+            }
+            Self::AgentDiff if tab == Tab::Agents => Some(2),
+            Self::OpenEditor if matches!(tab, Tab::Status | Tab::Diff | Tab::Conflicts) => Some(3),
+            Self::OpRestore | Self::OpDiff | Self::OpCompare if tab == Tab::Oplog => Some(3),
+            Self::PrSync
+            | Self::PrCheck
+            | Self::PrCheckout
+            | Self::PrCreate
+            | Self::PrReady
+            | Self::PrCycleDetailView
+            | Self::PrViewDiff
+            | Self::PrViewThreads
+            | Self::PrReview
+            | Self::PrReply
+            | Self::PrResolveThread
+            | Self::PrMerge
+                if tab == Tab::PullRequests =>
+            {
+                Some(3)
+            }
+            Self::Clean if tab == Tab::Status => Some(3),
+            Self::Rebase | Self::Abandon if tab == Tab::Log => Some(3),
+
+            // Multi-tab scoped actions (priority 2)
+            Self::Restore if matches!(tab, Tab::Status | Tab::Diff) => Some(2),
+            Self::Squash if matches!(tab, Tab::Log | Tab::Diff) => Some(2),
+            Self::Split if matches!(tab, Tab::Status | Tab::Log | Tab::Diff) => Some(2),
+            Self::Save
+            | Self::Describe
+            | Self::BranchSwitch
+            | Self::BranchCreate
+            | Self::BranchDelete
+            | Self::Merge
+            | Self::Revert
+            | Self::Stash
+                if matches!(tab, Tab::Status | Tab::Log) =>
+            {
+                Some(2)
+            }
+            Self::ScrollLeft | Self::ScrollRight | Self::ResetHScroll | Self::ToggleWrap
+                if matches!(
+                    tab,
+                    Tab::Status | Tab::Diff | Tab::Blame | Tab::Conflicts | Tab::PullRequests
+                ) =>
+            {
+                Some(2)
+            }
+            Self::NextBlock | Self::PrevBlock if matches!(tab, Tab::Diff | Tab::Conflicts) => {
+                Some(2)
+            }
+            Self::Filter if tab.has_list() => Some(2),
+            Self::GitMenu if tab != Tab::PullRequests => Some(2),
+
+            // Global actions (priority 1)
+            Self::CommandPalette
+            | Self::AdHocCommand
+            | Self::SwitchTheme
+            | Self::Quit
+            | Self::Help
+            | Self::ErrorInspector
+            | Self::CopyIdentifier
+            | Self::CancelOrClear
+            | Self::CancelRemote
+            | Self::Refresh
+            | Self::TogglePane
+            | Self::NextTab
+            | Self::PrevTab
+            | Self::TabStatus
+            | Self::TabLog
+            | Self::TabDiff
+            | Self::TabBlame
+            | Self::TabEvolog
+            | Self::TabConflicts
+            | Self::TabAgents
+            | Self::TabProof
+            | Self::TabPrs
+            | Self::TabWorkspaces
+            | Self::TabOplog
+            | Self::MoveDown
+            | Self::MoveUp
+            | Self::JumpTop
+            | Self::JumpBottom
+            | Self::HalfPageDown
+            | Self::HalfPageUp
+            | Self::PageDown
+            | Self::PageUp
+            | Self::Activate
+            | Self::OpenBlame
+            | Self::OpenEvolog
+            | Self::Undo
+            | Self::Redo
+            | Self::RemoteFetch
+            | Self::RemotePull
+            | Self::RemotePush
+            | Self::GitSync => Some(1),
+
+            _ => None,
         }
     }
 }

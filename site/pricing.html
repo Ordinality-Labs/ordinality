@@ -16,7 +16,7 @@
 
 <section class="wrap band">
   <div class="pricing-grid" aria-label="License tiers">
-    <article class="card pricing-card">
+    <article class="card pricing-card" data-pricing-tier="community" data-selected="false">
       <div class="pricing-card-head">
         <div class="micro">Open core</div>
         <h2>Community</h2>
@@ -29,11 +29,12 @@
         <li>Unlimited local repositories and contributors</li>
       </ul>
       <div class="pricing-cta">
-        <a class="btn outline" href="/try/">Install Community</a>
+        <button type="button" class="btn outline" data-select-tier="community" aria-pressed="false" aria-controls="pricing-configurator">Select Community</button>
+        <a class="pricing-card-link" href="/try/">Install Community</a>
       </div>
     </article>
 
-    <article class="card pricing-card">
+    <article class="card pricing-card" data-pricing-tier="pilot" data-selected="false">
       <div class="pricing-card-head">
         <div class="micro">30-day evaluation</div>
         <h2>Pilot</h2>
@@ -46,11 +47,12 @@
         <li>Zero-downtime promotion to <code>self-hosted-single-tenant</code> Team or Enterprise evaluation</li>
       </ul>
       <div class="pricing-cta">
-        <a class="btn outline" href="#pilot-trial">Request 30-day Pilot</a>
+        <button type="button" class="btn outline" data-select-tier="pilot" aria-pressed="false" aria-controls="pricing-configurator">Select Pilot</button>
+        <a class="pricing-card-link" href="#pilot-trial">Request 30-day Pilot</a>
       </div>
     </article>
 
-    <article class="card pricing-card is-featured">
+    <article class="card pricing-card is-featured" data-pricing-tier="team" data-selected="true">
       <div class="pricing-card-head">
         <div class="micro">{{team_card_eyebrow}}</div>
         <h2>Team</h2>
@@ -63,11 +65,12 @@
         <li>Zero-downtime hot reload via <code>PUT /v1/admin/license</code></li>
       </ul>
       <div class="pricing-cta">
-        <a class="btn" href="#pricing-configurator">{{team_card_cta}}</a>
+        <button type="button" class="btn outline" data-select-tier="team" aria-pressed="true" aria-controls="pricing-configurator">Selected: Team</button>
+        <a class="pricing-card-link" href="#pricing-configurator">{{team_card_cta}}</a>
       </div>
     </article>
 
-    <article class="card pricing-card">
+    <article class="card pricing-card" data-pricing-tier="enterprise" data-selected="false">
       <div class="pricing-card-head">
         <div class="micro">Custom contract</div>
         <h2>Enterprise</h2>
@@ -80,7 +83,8 @@
         <li>Multi-year license terms and custom legal review</li>
       </ul>
       <div class="pricing-cta">
-        <a class="btn outline" href="mailto:enterprise@ordinality.dev?subject=Ordinality%20Enterprise%20License" aria-label="Contact sales at enterprise@ordinality.dev">Contact sales</a>
+        <button type="button" class="btn outline" data-select-tier="enterprise" aria-pressed="false" aria-controls="pricing-configurator">Select Enterprise</button>
+        <a class="pricing-card-link" href="mailto:enterprise@ordinality.dev?subject=Ordinality%20Enterprise%20License" aria-label="Contact sales at enterprise@ordinality.dev">Contact sales</a>
       </div>
     </article>
   </div>
@@ -89,22 +93,27 @@
 <section class="wrap band" id="pricing-configurator" data-billing-mode="{{billing_mode}}" data-billing-api="{{billing_api}}">
   <div class="configurator-grid">
     <div class="card configurator-panel">
-      <div class="micro">Team &amp; commercial licensing</div>
-      <h2>Configure seats and licensing</h2>
-      <p class="fine">Team licenses are listed at $49/seat/month billed annually ($588/seat/year) for up to 50 seats and 50 repositories. Signed ML-DSA-87 <code>license.txt</code> artifacts are verified offline by the appliance.</p>
+      <div class="configurator-head">
+        <div>
+          <div class="micro">Team &amp; commercial licensing</div>
+          <h2>Configure seats and licensing</h2>
+        </div>
+        <span class="configurator-threshold">51+ seats switches to Enterprise ($99/seat/mo)</span>
+      </div>
+      <p class="fine">Select a tier card above or adjust seats and repositories below. Team licenses are $49/seat/month billed annually (1&ndash;50 seats); Enterprise contracts are $99/seat/month (51&ndash;250 seats). Signed ML-DSA-87 <code>license.txt</code> artifacts are verified offline by the appliance.</p>
 
       <div id="team-estimator" class="billing-form">
         <div class="form-row">
           <div class="form-field">
-            <label for="team-seats">Seats (1&ndash;50)</label>
+            <label for="team-seats">Seats (1&ndash;250)</label>
             <div class="range-pair">
-              <input id="team-seats-range" type="range" min="1" max="50" value="10" aria-label="Seats slider">
-              <input id="team-seats" name="max_seats" type="number" min="1" max="50" value="10" required>
+              <input id="team-seats-range" type="range" min="1" max="250" value="10" aria-label="Seats slider">
+              <input id="team-seats" name="max_seats" type="number" min="1" max="250" value="10" required>
             </div>
           </div>
           <div class="form-field">
-            <label for="team-repos">Repositories (1&ndash;50)</label>
-            <input id="team-repos" name="max_repos" type="number" min="1" max="50" value="10" required>
+            <label for="team-repos">Repositories (1&ndash;250)</label>
+            <input id="team-repos" name="max_repos" type="number" min="1" max="250" value="10" required>
           </div>
         </div>
 
@@ -114,6 +123,15 @@
             <strong id="team-annual-total">$5,880 / year</strong>
           </div>
           <span id="team-summary-breakdown" class="fine">10 seats &times; $49/mo &times; 12 months &middot; 10 repos</span>
+        </div>
+
+        <div class="license-preview">
+          <div class="micro">Offline <code>license.txt</code> quota preview</div>
+          <pre id="license-quota-preview" aria-live="polite">tier: team
+max_seats: 10
+max_repos: 10
+mode: self-hosted-single-tenant
+signature: ML-DSA-87 (offline verified)</pre>
         </div>
       </div>
 

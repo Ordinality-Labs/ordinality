@@ -331,6 +331,8 @@ impl OpIndex {
     /// Records with undecodable payloads or no output View fail with [`KernelError::Corrupt`].
     /// `GitSyncRecord` objects are hydrated lazily on demand.
     pub fn open(repo: &Repo) -> Result<(Self, OpenReport), CliError> {
+        #[cfg(any(test, debug_assertions))]
+        crate::ops_lazy::record_thread_write_open();
         if repo.lock_mode() != LockMode::Write {
             return Err(KernelError::InvalidParams(
                 "opening the operation log for writing requires LockMode::Write",
@@ -538,6 +540,8 @@ impl OpIndex {
     /// frames after `oplog_offset` are read; the full checkpoint body and lookup
     /// tables are loaded lazily on first full-history access.
     pub fn open_read_only(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
+        #[cfg(any(test, debug_assertions))]
+        crate::ops_lazy::record_thread_read_only_open();
         let _oplog_lock = repo.lock_oplog(LockMode::Read)?;
         let path = repo.dir().join("oplog");
         let alg = repo.config().hash;
@@ -546,13 +550,18 @@ impl OpIndex {
         if let Some((ckpt_file, header)) = read_checkpoint_header(repo) {
             let expected_last = header.last_op_id.clone();
             let mut tail_ops = Vec::new();
+            let mut oplog_stat = None;
             if let Some((oplog_file, tail_frames, report, replay_err)) =
                 OpLogFile::open_read_only_from_boundary_and_stream_verified(
                     &path,
                     header.oplog_offset,
                     header.op_count,
                     header.last_frame,
-                    |file, metadata| repo.verify_opened_oplog_owner(&path, file, metadata),
+                    |file, metadata| {
+                        repo.verify_opened_oplog_owner(&path, file, metadata)?;
+                        oplog_stat = OplogStatFingerprint::from_file(file, metadata);
+                        Ok(())
+                    },
                     |payload| ObjectId::of_encoded(alg, payload) == expected_last,
                     |position, payload, op| {
                         let tail = build_streamed_tail_op(alg, position, payload, op)?;
@@ -602,6 +611,7 @@ impl OpIndex {
                             oplog_path: path,
                             oplog_file,
                             oplog_end,
+                            oplog_stat,
                             alg,
                             tail_frames,
                             tail_ops,
