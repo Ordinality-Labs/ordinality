@@ -557,7 +557,8 @@ fn export_with_config_populates_verified_stats_only_for_direct_clean_head_commit
     );
     assert!(dirc_entries.iter().all(|e| e.stat != StatFields::default()));
 
-    // Now dirty a working-tree file so direct_clean is false: verified_stats must be None.
+    // Now dirty a single working-tree file: matching files (`b.up`, `c.up`) keep
+    // their verified_stats hints while the differing file (`a.up`) is excluded.
     fs::write(root.join("a.up"), b"dirty working tree\n").unwrap();
     let dirty_report = export_with_config(
         &fix.repo,
@@ -569,9 +570,31 @@ fn export_with_config_populates_verified_stats_only_for_direct_clean_head_commit
         None,
     )
     .unwrap();
+    let dirty_hints = dirty_report
+        .verified_stats
+        .as_ref()
+        .expect("matching filtered files must retain verified_stats hints");
+    assert_eq!(dirty_hints.entries.len(), 2);
+    assert!(!dirty_hints.entries.contains_key(b"a.up".as_slice()));
+    assert!(dirty_hints.entries.contains_key(b"b.up".as_slice()));
+    assert!(dirty_hints.entries.contains_key(b"c.up".as_slice()));
+
+    // When working-tree `.gitattributes` differs, no file can use direct clean
+    // and verified_stats must be None.
+    fs::write(root.join(".gitattributes"), b"*.up -filter\n").unwrap();
+    let attr_mismatch_report = export_with_config(
+        &fix.repo,
+        &mut fix.idx,
+        &fix.device,
+        &mapping,
+        &git,
+        &cfg,
+        None,
+    )
+    .unwrap();
     assert!(
-        dirty_report.verified_stats.is_none(),
-        "non-direct_clean export must never emit verified_stats hints"
+        attr_mismatch_report.verified_stats.is_none(),
+        "attributes-mismatch export must never emit verified_stats hints"
     );
 }
 
