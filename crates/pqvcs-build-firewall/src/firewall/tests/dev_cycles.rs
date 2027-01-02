@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    add_edge, add_workspace, analyze, assert_has, fixture, PathBuf, SourceFile, Violation,
+    KIND_DEV, KIND_NORMAL,
+};
 
 #[test]
 fn server_sim_fs_permits_sim_and_test_support_dependents_only() {

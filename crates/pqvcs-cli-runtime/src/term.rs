@@ -787,16 +787,7 @@ pub fn strip_ansi(s: &str) -> String {
 }
 
 mod units;
-
-/// Formats a byte count using compact binary IEC units (`B`, `KiB`, `MiB`, `GiB`).
-pub fn format_bytes(bytes: u64) -> String {
-    units::format_bytes(bytes)
-}
-
-/// Formats a millisecond duration into compact human-readable units (`ms`, `s`, `m`, `h`, `d`).
-pub fn format_duration_ms(ms: u64) -> String {
-    units::format_duration_ms(ms)
-}
+pub use units::{format_bytes, format_duration_ms};
 
 #[cfg(test)]
 mod prefs_tests;
