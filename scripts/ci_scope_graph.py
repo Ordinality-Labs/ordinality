@@ -23,18 +23,18 @@ from typing import NamedTuple
 
 try:
     from scripts.ci_scope_graph_cache import (
-        CI_SCOPE_GRAPH_CACHE_ENV, GRAPH_CACHE_VERSION, LinuxTestPlan, WorkspaceGraph,
-        _extract_workspace_deps, _has_doctests, _load_toml, compute_linux_shard_count,
-        compute_workspace_manifest_fingerprint, format_shard_matrix,
-        load_workspace_graph_from_cache, serialize_workspace_graph,
+        CI_SCOPE_GRAPH_CACHE_ENV, GRAPH_CACHE_VERSION, MACOS_PR_CORE_MAX_SHARDS, WINDOWS_PR_CORE_MAX_SHARDS,
+        LinuxTestPlan, PrCoreTestPlan, WorkspaceGraph, _extract_workspace_deps, _has_doctests, _load_toml,
+        compute_linux_shard_count, compute_macos_pr_core_shard_count, compute_windows_pr_core_shard_count,
+        compute_workspace_manifest_fingerprint, format_shard_matrix, load_workspace_graph_from_cache, serialize_workspace_graph,
     )
     from scripts import ci_scope_fixture_patterns as _fixture_patterns
 except ModuleNotFoundError:
     from ci_scope_graph_cache import (
-        CI_SCOPE_GRAPH_CACHE_ENV, GRAPH_CACHE_VERSION, LinuxTestPlan, WorkspaceGraph,
-        _extract_workspace_deps, _has_doctests, _load_toml, compute_linux_shard_count,
-        compute_workspace_manifest_fingerprint, format_shard_matrix,
-        load_workspace_graph_from_cache, serialize_workspace_graph,
+        CI_SCOPE_GRAPH_CACHE_ENV, GRAPH_CACHE_VERSION, MACOS_PR_CORE_MAX_SHARDS, WINDOWS_PR_CORE_MAX_SHARDS,
+        LinuxTestPlan, PrCoreTestPlan, WorkspaceGraph, _extract_workspace_deps, _has_doctests, _load_toml,
+        compute_linux_shard_count, compute_macos_pr_core_shard_count, compute_windows_pr_core_shard_count,
+        compute_workspace_manifest_fingerprint, format_shard_matrix, load_workspace_graph_from_cache, serialize_workspace_graph,
     )
     import ci_scope_fixture_patterns as _fixture_patterns
 
@@ -248,6 +248,7 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "scripts/prune-target-cache.py", "scripts/prune_target_cache.py",
     "scripts/prune_target_cache_units.py",
     "scripts/check_sh/ci_modes.sh", "scripts/check_ps1/sharding.ps1",
+    "scripts/macos-pr-core-build.sh",
     "scripts/cargo-env.sh",
     "scripts/cargo-tee-active-units.sh",
     "scripts/cargo-tee-active-units.cmd",
@@ -701,6 +702,34 @@ def compute_linux_test_plan(repo_root: Path, paths: Iterable[str], *, graph: Wor
     return compute_linux_test_plan_for_graph(resolved_graph, path_list, check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates, weights_path=repo_root / ".config" / "linux-shard-weights.json")
 
 
+def _compute_pr_core_plan_for_graph(graph: WorkspaceGraph, paths: Iterable[str], *, roots: frozenset[str], max_shards: int, shard_counter, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = (), ensure_cli: bool = False, weights_path: Path | None = None) -> PrCoreTestPlan:
+    full_matrix = format_shard_matrix(max_shards, max_shards=max_shards)
+    fail_closed, packages, _ = _collect_scoped_reverse_closure(graph, paths, check_workflow_scoped=check_workflow_scoped, include_runtime_fixtures=True, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
+    if fail_closed or not packages: return PrCoreTestPlan(True, (), max_shards, full_matrix)
+    scoped_set = set(packages) & roots
+    if not scoped_set: return PrCoreTestPlan(True, (), max_shards, full_matrix)
+    if ensure_cli and "pqvcs-cli" in roots: scoped_set.add("pqvcs-cli")
+    scoped = tuple(sorted(scoped_set))
+    shard_count = shard_counter(scoped, weights_path=weights_path)
+    return PrCoreTestPlan(False, scoped, shard_count, format_shard_matrix(shard_count, max_shards=max_shards))
+
+
+def compute_windows_pr_core_plan_for_graph(graph: WorkspaceGraph, paths: Iterable[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = (), ensure_cli: bool = False, weights_path: Path | None = None) -> PrCoreTestPlan:
+    return _compute_pr_core_plan_for_graph(graph, paths, roots=WINDOWS_PR_CORE_ROOTS, max_shards=WINDOWS_PR_CORE_MAX_SHARDS, shard_counter=compute_windows_pr_core_shard_count, check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates, ensure_cli=ensure_cli, weights_path=weights_path)
+
+
+def compute_macos_pr_core_plan_for_graph(graph: WorkspaceGraph, paths: Iterable[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = (), ensure_cli: bool = False, weights_path: Path | None = None) -> PrCoreTestPlan:
+    return _compute_pr_core_plan_for_graph(graph, paths, roots=MACOS_PR_CORE_ROOTS, max_shards=MACOS_PR_CORE_MAX_SHARDS, shard_counter=compute_macos_pr_core_shard_count, check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates, ensure_cli=ensure_cli, weights_path=weights_path)
+
+
+def compute_windows_pr_core_plan(repo_root: Path, paths: Iterable[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = (), ensure_cli: bool = False) -> PrCoreTestPlan:
+    return compute_windows_pr_core_plan_for_graph(load_workspace_graph(repo_root) if graph is None else graph, paths, check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates, ensure_cli=ensure_cli, weights_path=repo_root / ".config" / "windows-shard-weights.json")
+
+
+def compute_macos_pr_core_plan(repo_root: Path, paths: Iterable[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = (), ensure_cli: bool = False) -> PrCoreTestPlan:
+    return compute_macos_pr_core_plan_for_graph(load_workspace_graph(repo_root) if graph is None else graph, paths, check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates, ensure_cli=ensure_cli, weights_path=repo_root / ".config" / "macos-shard-weights.json")
+
+
 class WorkerPlan(NamedTuple):
     fail_closed: bool
     crates: tuple[str, ...]
@@ -712,107 +741,49 @@ class WorkerPlan(NamedTuple):
 
 
 def _normalize_unique_paths(paths: Iterable[str]) -> list[str]:
-    cleaned: list[str] = []
-    seen: set[str] = set()
+    cleaned: list[str] = []; seen: set[str] = set()
     for raw in paths:
         norm = raw.strip().replace("\\", "/")
-        while norm.startswith("./"):
-            norm = norm[2:]
-        if norm and norm not in seen:
-            seen.add(norm)
-            cleaned.append(norm)
+        while norm.startswith("./"): norm = norm[2:]
+        if norm and norm not in seen: seen.add(norm); cleaned.append(norm)
     return cleaned
 
 
-def compute_worker_plan(
-    repo_root: Path, paths: Iterable[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = (),
-) -> WorkerPlan:
-    resolved_root = repo_root.resolve()
-    cleaned = _normalize_unique_paths(paths)
-    if not cleaned:
-        return WorkerPlan(True, (), (), (), True, (), ())
-
-    fail_closed = False
-    changed_crates: set[str] = set()
-    clippy_crates: set[str] = set()
-    compile_paths: list[str] = []
-    existing_files: list[str] = []
-    wildcard_files: list[str] = []
-
+def compute_worker_plan(repo_root: Path, paths: Iterable[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> WorkerPlan:
+    resolved_root, cleaned = repo_root.resolve(), _normalize_unique_paths(paths)
+    if not cleaned: return WorkerPlan(True, (), (), (), True, (), ())
+    fail_closed = False; changed_crates: set[str] = set(); clippy_crates: set[str] = set(); compile_paths: list[str] = []; existing_files: list[str] = []; wildcard_files: list[str] = []
     for path in cleaned:
-        if check_workflow_scoped and path == CHECK_WORKFLOW_PATH:
-            continue
+        if check_workflow_scoped and path == CHECK_WORKFLOW_PATH: continue
         if cargo_lock_internal_only and path == CARGO_LOCK_PATH:
             lock_pkgs = tuple(c.strip() for c in cargo_lock_crates if c.strip())
-            if not lock_pkgs or any(not (resolved_root / "crates" / p / "Cargo.toml").is_file() for p in lock_pkgs):
-                fail_closed = True
-                break
-            changed_crates.update(lock_pkgs)
-            clippy_crates.update(lock_pkgs)
-            compile_paths.extend(f"crates/{p}/Cargo.toml" for p in lock_pkgs)
-            continue
-        if _matches_any(path, FAIL_CLOSED_PATTERNS) or _matches_any(path, WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS):
-            fail_closed = True
-            break
+            if not lock_pkgs or any(not (resolved_root / "crates" / p / "Cargo.toml").is_file() for p in lock_pkgs): fail_closed = True; break
+            changed_crates.update(lock_pkgs); clippy_crates.update(lock_pkgs); compile_paths.extend(f"crates/{p}/Cargo.toml" for p in lock_pkgs); continue
+        if _matches_any(path, FAIL_CLOSED_PATTERNS) or _matches_any(path, WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS): fail_closed = True; break
         fixture_crates = _match_fixture_crates(path)
         if fixture_crates:
             is_embedded = _is_compile_embedded_fixture(path)
             for fixture_crate in fixture_crates:
                 if (resolved_root / "crates" / fixture_crate / "Cargo.toml").is_file():
                     changed_crates.add(fixture_crate)
-                    if is_embedded:
-                        clippy_crates.add(fixture_crate)
-                else:
-                    fail_closed = True
-                    break
-            if fail_closed:
-                break
-            if is_embedded:
-                compile_paths.append(path)
-        elif _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
-            pass
-        elif _matches_any(path, NON_SECONDARY_CI_CONFIG_PATTERNS):
+                    if is_embedded: clippy_crates.add(fixture_crate)
+                else: fail_closed = True; break
+            if fail_closed: break
+            if is_embedded: compile_paths.append(path)
+        elif _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS) or _matches_any(path, NON_SECONDARY_CI_CONFIG_PATTERNS):
             pass
         else:
             parts = path.split("/")
-            if (
-                len(parts) >= 3
-                and parts[0] == "crates"
-                and (resolved_root / "crates" / parts[1] / "Cargo.toml").is_file()
-            ):
+            if len(parts) >= 3 and parts[0] == "crates" and (resolved_root / "crates" / parts[1] / "Cargo.toml").is_file():
                 scoped_crates = {parts[1], *_match_cross_crate_vector_consumers(path)}
-                if any(
-                    not (resolved_root / "crates" / crate / "Cargo.toml").is_file()
-                    for crate in scoped_crates
-                ):
-                    fail_closed = True
-                    break
-                changed_crates.update(scoped_crates)
-                clippy_crates.update(scoped_crates)
-                compile_paths.append(path)
-            else:
-                fail_closed = True
-                break
-
-        candidate = resolved_root / path
-        if candidate.is_file():
-            existing_files.append(path)
-            parts = path.split("/")
-            if len(parts) >= 3 and parts[0] == "crates" and parts[-1].endswith(".rs"):
-                wildcard_files.append(path)
-
-    if fail_closed:
-        return WorkerPlan(True, (), (), (), True, (), ())
-
-    return WorkerPlan(
-        fail_closed=False,
-        crates=tuple(sorted(changed_crates)),
-        existing_files=tuple(sorted(existing_files)),
-        wildcard_files=tuple(sorted(wildcard_files)),
-        run_clippy=bool(clippy_crates),
-        clippy_crates=tuple(sorted(clippy_crates)),
-        compile_paths=tuple(compile_paths),
-    )
+                if any(not (resolved_root / "crates" / crate / "Cargo.toml").is_file() for crate in scoped_crates): fail_closed = True; break
+                changed_crates.update(scoped_crates); clippy_crates.update(scoped_crates); compile_paths.append(path)
+            else: fail_closed = True; break
+        if (resolved_root / path).is_file():
+            existing_files.append(path); parts = path.split("/")
+            if len(parts) >= 3 and parts[0] == "crates" and parts[-1].endswith(".rs"): wildcard_files.append(path)
+    if fail_closed: return WorkerPlan(True, (), (), (), True, (), ())
+    return WorkerPlan(False, tuple(sorted(changed_crates)), tuple(sorted(existing_files)), tuple(sorted(wildcard_files)), bool(clippy_crates), tuple(sorted(clippy_crates)), tuple(compile_paths))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -860,6 +831,9 @@ def main(argv: list[str] | None = None) -> int:
     linux_test = compute_linux_test_plan_for_graph(graph, raw_paths, **kw, weights_path=repo_root / ".config" / "linux-shard-weights.json")
     linux_pkgs = "workspace" if (linux_test.fail_closed or not linux_test.packages) else ",".join(linux_test.packages)
     print(f"linux_test_packages={linux_pkgs}\nlinux_shard_matrix={linux_test.shard_matrix}\nlinux_shard_count={linux_test.shard_count}")
+    win_pr = compute_windows_pr_core_plan_for_graph(graph, raw_paths, **kw, weights_path=repo_root / ".config" / "windows-shard-weights.json")
+    mac_pr = compute_macos_pr_core_plan_for_graph(graph, raw_paths, **kw, weights_path=repo_root / ".config" / "macos-shard-weights.json")
+    print(f"windows_pr_core_packages={'all' if (win_pr.fail_closed or not win_pr.packages) else ','.join(win_pr.packages)}\nwindows_pr_core_shard_matrix={win_pr.shard_matrix}\nwindows_pr_core_shard_count={win_pr.shard_count}\nmacos_pr_core_packages={'all' if (mac_pr.fail_closed or not mac_pr.packages) else ','.join(mac_pr.packages)}\nmacos_pr_core_shard_matrix={mac_pr.shard_matrix}\nmacos_pr_core_shard_count={mac_pr.shard_count}")
     if args.worker_plan:
         plan = compute_worker_plan(repo_root, raw_paths, **kw)
         print(f"FAIL_CLOSED={int(plan.fail_closed)}")

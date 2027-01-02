@@ -101,45 +101,52 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("uses: ./actions/restore-aws-lc-prefix", build_body)
         self.assertIn("- name: Restore target cache", build_body)
         self.assertIn(
-            './scripts/check.ps1 -CiPrCore -CiBuild -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
+            'WINDOWS_PR_CORE_PACKAGES: ${{ needs.scope.outputs.windows_pr_core_packages || \'all\' }}',
             build_body,
         )
-        self.assertIn("name: windows-pr-core-archive", build_body)
-        self.assertIn("${{ runner.temp }}/windows-pr-core-archive.tar.zst", build_body)
-        self.assertIn("${{ runner.temp }}/windows-pr-core-list.json", build_body)
-        self.assertIn("${{ runner.temp }}/cargo-nextest.exe", build_body)
-        self.assertIn("retention-days: 1", build_body)
-        self.assertIn("compression-level: 0", build_body)
+        self.assertIn(
+            'WINDOWS_PR_CORE_SHARD_COUNT: ${{ needs.scope.outputs.windows_pr_core_shard_count || \'6\' }}',
+            build_body,
+        )
+        self.assertIn(
+            './scripts/check.ps1 -CiPrCore -CiBuild -ScopePrCorePackages $env:WINDOWS_PR_CORE_PACKAGES -CiShardCount ([int]$env:WINDOWS_PR_CORE_SHARD_COUNT) -BinariesMetadataJson "$env:RUNNER_TEMP\\windows-pr-core-binaries-metadata.json" -CargoMetadataJson "$env:RUNNER_TEMP\\windows-pr-core-cargo-metadata.json" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json" -ShardPlanJson "$env:RUNNER_TEMP\\windows-pr-core-shard-plan.json"',
+            build_body,
+        )
+        self.assertIn('"scripts/partition-nextest-archive.py", "--target-dir", "target"', build_body)
+        self.assertIn('"--shard-plan", "$env:RUNNER_TEMP\\windows-pr-core-shard-plan.json"', build_body)
+        self.assertIn('"--upload-helper-name", "windows-pr-core-helpers"', build_body)
+        self.assertIn('"windows-ord-binary=target/debug/ord.exe"', build_body)
+        self.assertIn("uses: ./actions/batch-upload-artifacts", build_body)
+        self.assertIn("manifest-file: ${{ runner.temp }}/windows-pr-core-upload-manifest.json", build_body)
         self.assertNotIn("Build Windows PR core E5 nextest archive", build_body)
         self.assertNotIn("windows-pr-core-e5-archive", build_body)
         self.assertNotIn("windows-pr-core-e5-test-adapter", build_body)
         self.assertNotIn("pqvcs-e5-test-adapter.exe", build_body)
-        self.assertIn(
-            "      - name: Upload Windows ord binary\n"
-            "        if: needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true'\n",
-            build_body,
-        )
         self.assertNotIn("- name: Save target cache", build_body)
 
         shard_body = _job_body(workflow_text, "windows_pr_core_shard")
-        self.assertIn("name: check (windows pr core shard ${{ matrix.shard }}/6)", shard_body)
+        self.assertIn("name: check (windows pr core shard ${{ matrix.shard }})", shard_body)
         self.assertIn("needs: [scope, windows_pr_core_build]", shard_body)
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
             shard_body,
         )
-        self.assertIn("shard: [1, 2, 3, 4, 5, 6]", shard_body)
+        self.assertIn(
+            "shard: ${{ fromJSON(needs.scope.outputs.windows_pr_core_shard_matrix || '[1,2,3,4,5,6]') }}",
+            shard_body,
+        )
         self.assertIn('RUSTC_WRAPPER: ""', shard_body)
         self.assertIn("PROPTEST_CASES: 32", shard_body)
         self.assertIn("- name: Activate bundled cargo-nextest", shard_body)
         self.assertIn("nextest --version", shard_body)
-        self.assertIn("name: windows-pr-core-archive", shard_body)
+        self.assertIn("name: windows-pr-core-helpers", shard_body)
+        self.assertIn("name: windows-pr-core-archive-shard-${{ matrix.shard }}", shard_body)
         self.assertIn(
-            "- name: Run scripts/check.ps1 (-CiPrCore shard ${{ matrix.shard }}/6)",
+            "- name: Run scripts/check.ps1 (-CiPrCore shard ${{ matrix.shard }}/${{ needs.scope.outputs.windows_pr_core_shard_count || '6' }})",
             shard_body,
         )
         self.assertIn(
-            './scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount 6 -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
+            './scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount ${{ needs.scope.outputs.windows_pr_core_shard_count || \'6\' }} -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive-shard-${{ matrix.shard }}.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
             shard_body,
         )
         for forbidden_in_shard in (
@@ -182,9 +189,15 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn('$prCoreTargetArgs = @("--tests")', text)
         self.assertNotIn('$prCoreTargetArgs = @("--lib", "--tests")', text)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $activePrCoreBuildPackages + $prCoreTargetArgs + $featureArgs)',
             text,
         )
+        self.assertIn(
+            'Invoke-NextestBinariesMetadata "cargo nextest list (Windows PR core binaries metadata)" (@("--locked") + $cargoWrapperArgs + $activePrCoreBuildPackages + $prCoreTargetArgs + $featureArgs) $BinariesMetadataJson',
+            text,
+        )
+        self.assertIn('[string]$ScopePrCorePackages = "all"', text)
+        self.assertIn("Write-WindowsShardPlanJson $TestListJson $ShardPlanJson $CiShardCount $false", text)
         self.assertIn(
             'Step "cargo nextest list (precomputed Windows PR core list)" {',
             text,
@@ -673,6 +686,101 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
 
         self.assertEqual(len(assigned), len(expected_pairs), assigned)
         self.assertEqual(sorted(assigned), sorted(expected_pairs))
+
+    def test_macos_pr_core_build_script_scopes_and_slices_end_to_end(self) -> None:
+        script = ROOT / "scripts" / "macos-pr-core-build.sh"
+        canonical_pkgs = "-p pqvcs-kernel -p pqvcs-keystore -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli -p pqvcs-proof-verifier"
+
+        def run_case(scoped_pkgs: str, shard_count: str, include_ord: str) -> tuple[subprocess.CompletedProcess[str], Path, list[list[str]]]:
+            case_dir = Path(tempfile.mkdtemp(dir=self.tmp_root))
+            bin_dir = case_dir / "bin"
+            bin_dir.mkdir()
+            target_dir = case_dir / "target"
+            (target_dir / "debug" / "deps").mkdir(parents=True)
+            (target_dir / "debug" / "deps" / "pv-123").write_bytes(b"pv-bin")
+            (target_dir / "debug" / "deps" / "cli-123").write_bytes(b"cli-bin")
+            for shim_bin in ("ord", "fake_git", "filter_process", "probe_git", "race_git"):
+                (target_dir / "debug" / shim_bin).write_bytes(b"bin")
+            runner_temp = case_dir / "temp"
+            runner_temp.mkdir()
+            inv_log = case_dir / "cargo.jsonl"
+            fake_cargo = bin_dir / "cargo"
+            fake_cargo.write_text(
+                f"#!/usr/bin/env python3\n"
+                f"import json, sys\n"
+                f"args = sys.argv[1:]\n"
+                f"with open({str(inv_log)!r}, 'a', encoding='utf-8') as f: f.write(json.dumps(args) + '\\n')\n"
+                f"if args[:1] == ['metadata']:\n"
+                f"    print(json.dumps({{'packages': [], 'workspace_members': [], 'target_directory': {str(target_dir)!r}}}))\n"
+                f"elif 'binaries-only' in args:\n"
+                f"    print(json.dumps({{'rust-build-meta': {{'target-directory': {str(target_dir)!r}, 'non-test-binaries': {{'p': [{{'name': n, 'path': f'{target_dir}/debug/{{n}}'}} for n in ('ord','fake_git','filter_process','probe_git','race_git')]}}}}, 'rust-binaries': {{'pqvcs-proof-verifier::pv': {{'binary-path': '{target_dir}/debug/deps/pv-123', 'package-id': 'pv'}}, 'pqvcs-cli::cli': {{'binary-path': '{target_dir}/debug/deps/cli-123', 'package-id': 'cli'}}}}}}))\n"
+                f"elif args[:2] == ['nextest', 'list']:\n"
+                f"    suites = {{}}\n"
+                f"    if 'pqvcs-proof-verifier' in args:\n"
+                f"        suites['pqvcs-proof-verifier::pv'] = {{'package-name': 'pqvcs-proof-verifier', 'binary-name': 'pv', 'binary-id': 'pqvcs-proof-verifier::pv', 'status': 'listed', 'testcases': {{'t1': {{'ignored': False, 'filter-match': {{'status': 'matches'}}}}}}}}\n"
+                f"    if 'pqvcs-cli' in args:\n"
+                f"        suites['pqvcs-cli::cli'] = {{'package-name': 'pqvcs-cli', 'binary-name': 'cli', 'binary-id': 'pqvcs-cli::cli', 'status': 'listed', 'testcases': {{'t2': {{'ignored': False, 'filter-match': {{'status': 'matches'}}}}}}}}\n"
+                f"    print(json.dumps({{'rust-suites': suites}}))\n",
+                encoding="utf-8",
+            )
+            fake_cargo.chmod(0o755)
+            fake_nextest = bin_dir / "cargo-nextest"
+            fake_nextest.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_nextest.chmod(0o755)
+            if shutil.which("zstd") is None:
+                fake_zstd = bin_dir / "zstd"
+                fake_zstd.write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import sys\n"
+                    "out = None\n"
+                    "args = sys.argv[1:]\n"
+                    "for i, a in enumerate(args):\n"
+                    "    if a == '-o' and i + 1 < len(args):\n"
+                    "        out = args[i + 1]\n"
+                    "data = sys.stdin.buffer.read()\n"
+                    "if out:\n"
+                    "    open(out, 'wb').write(data)\n"
+                    "else:\n"
+                    "    sys.stdout.buffer.write(data)\n",
+                    encoding="utf-8",
+                )
+                fake_zstd.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+                "MACOS_PR_CORE_PACKAGES": canonical_pkgs,
+                "MACOS_PR_CORE_SCOPED_PACKAGES": scoped_pkgs,
+                "MACOS_PR_CORE_SHARD_COUNT": shard_count,
+                "INCLUDE_ORD_BINARY": include_ord,
+                "RUNNER_TEMP": str(runner_temp),
+                "CARGO_TARGET_DIR": str(target_dir),
+            }
+            env.pop("CARGO_ACTIVE_UNITS_FILE", None)
+            proc = subprocess.run(["bash", str(script)], cwd=ROOT, env=env, capture_output=True, text=True)
+            invs = [json.loads(l) for l in inv_log.read_text(encoding="utf-8").splitlines() if l.strip()] if inv_log.is_file() else []
+            return proc, runner_temp, invs
+
+        # 1. Scoped single crate, 1 shard, no ord binary
+        proc1, temp1, invs1 = run_case("pqvcs-proof-verifier", "1", "false")
+        self.assertEqual(proc1.returncode, 0, proc1.stdout + proc1.stderr)
+        manifest1 = json.loads((temp1 / "macos-pr-core-upload-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual([e["name"] for e in manifest1], ["macos-pr-core-helpers", "macos-pr-core-archive-shard-1"])
+        self.assertTrue((temp1 / "partitioned-archives" / "macos-pr-core-archive-shard-1.tar.zst").is_file())
+        self.assertIn("pqvcs-proof-verifier", invs1[0])
+        self.assertNotIn("pqvcs-cli", invs1[0])
+
+        # 2. Scoped pqvcs-cli with INCLUDE_ORD_BINARY=true -> provider crate pqvcs-test-git-shim added to binaries-only build only
+        proc2, temp2, invs2 = run_case("pqvcs-cli", "1", "true")
+        self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
+        manifest2 = json.loads((temp2 / "macos-pr-core-upload-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual([e["name"] for e in manifest2], ["macos-pr-core-helpers", "macos-pr-core-archive-shard-1", "macos-ord-binary"])
+        self.assertIn("pqvcs-test-git-shim", invs2[0])  # binaries-only build
+        self.assertNotIn("pqvcs-test-git-shim", invs2[2])  # test list
+
+        # 3. Unknown package outside canonical set fails closed
+        proc3, _, _ = run_case("pqvcs-bench", "1", "false")
+        self.assertNotEqual(proc3.returncode, 0)
+        self.assertIn("outside canonical MACOS_PR_CORE_PACKAGES", proc3.stderr)
 
 
 if __name__ == "__main__":
