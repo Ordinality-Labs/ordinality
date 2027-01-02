@@ -149,6 +149,7 @@ cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-defau
 cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings
 cargo test --locked -p pqvcs-hosted-client --lib
 cargo deny --locked --all-features check
+python3 scripts/check-sidecar-deny.py --all
 python3 scripts/privacy-guard.py
 python3 scripts/check-action-pins.py
 python3 scripts/naming-guard.py --strict-baseline

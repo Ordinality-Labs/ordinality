@@ -253,6 +253,7 @@ def copy_hook_support_into(
     real_automation_runner: bool = False,
     real_m8_lab: bool = False,
     real_staged_rustfmt: bool = False,
+    real_sidecar_deny: bool = False,
 ) -> None:
     for relative in (
         ".githooks/pre-commit",
@@ -277,6 +278,7 @@ def copy_hook_support_into(
         ("scripts/check-action-pins.py", real_action_pins),
         ("scripts/automation/run_tests.py", real_automation_runner),
         ("scripts/staged_rustfmt.py", real_staged_rustfmt),
+        ("scripts/check-sidecar-deny.py", real_sidecar_deny),
         ("scripts/check-cli-docs-coverage.py", False),
         ("scripts/check-python-imports.py", False),
         ("docs/prototypes/prototype_audit.py", False),
@@ -492,6 +494,7 @@ class GitHooksTestBase(unittest.TestCase):
         real_automation_runner=False,
         real_m8_lab=False,
         real_staged_rustfmt=False,
+        real_sidecar_deny=False,
     ):
         self._copy_hook_support_into(
             self.repo,
@@ -501,6 +504,7 @@ class GitHooksTestBase(unittest.TestCase):
             real_automation_runner=real_automation_runner,
             real_m8_lab=real_m8_lab,
             real_staged_rustfmt=real_staged_rustfmt,
+            real_sidecar_deny=real_sidecar_deny,
         )
 
     def make_cargo_stubs(self, include_rustfmt=True):

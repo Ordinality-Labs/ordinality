@@ -1,0 +1,169 @@
+# cargo-deny configuration for sidecars/sentry-telemetry.
+#
+# Parity with repository root `deny.toml` is enforced by
+# `scripts/test_check_sidecar_deny.py`.
+#
+# The ONLY permitted divergence from root `deny.toml` is the crate-scoped
+# license exception for `webpki-roots` (`CDLA-Permissive-2.0`), which is
+# pulled unconditionally by `sentry` (`rustls` feature) -> `ureq` (`rustls-webpki-roots`)
+# for Mozilla NSS root certificates. All 100 banned cryptography crates
+# (including `ring`) remain strictly denied.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+]
+exceptions = [
+    { allow = ["LicenseRef-Ordinality-Commercial"], crate = "pqvcs-hosted-service" },
+    { allow = ["LicenseRef-Ordinality-Commercial"], crate = "pqvcs-m8-production-service" },
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+]
+
+[[licenses.clarify]]
+crate = "pqvcs-hosted-service"
+expression = "LicenseRef-Ordinality-Commercial"
+license-files = [
+    { path = "../../LICENSE-COMMERCIAL", hash = 0xc9e73b4f },
+]
+
+[[licenses.clarify]]
+crate = "pqvcs-m8-production-service"
+expression = "LicenseRef-Ordinality-Commercial"
+license-files = [
+    { path = "../../LICENSE-COMMERCIAL", hash = 0xc9e73b4f },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies between unpublished workspace crates are not wildcards in practice.
+allow-wildcard-paths = true
+deny = [
+    # Named in design.md (Testing Strategy).
+    { name = "ring" },
+    { name = "sha2", wrappers = ["postgres-protocol"], reason = "pinned PostgreSQL SCRAM protocol implementation only" },
+    { name = "blake3" },
+    { name = "chacha20poly1305" },
+    { name = "aes-gcm" },
+    { name = "p384" },
+    { name = "ecdsa" },
+    { name = "ed25519-dalek" },
+    { name = "ml-dsa" },
+    { name = "pqcrypto" },
+    { name = "pqcrypto-traits" },
+    { name = "pqcrypto-internals" },
+    { name = "pqcrypto-dilithium" },
+    { name = "pqcrypto-mldsa" },
+    { name = "pqcrypto-falcon" },
+    { name = "pqcrypto-sphincsplus" },
+    { name = "pqcrypto-kyber" },
+    { name = "pqcrypto-mlkem" },
+    { name = "pqcrypto-hqc" },
+    { name = "pqcrypto-classicmceliece" },
+    { name = "pqcrypto-ntru" },
+    { name = "pqcrypto-ntruprime" },
+    { name = "pqcrypto-saber" },
+    { name = "pqcrypto-frodo" },
+    { name = "pqcrypto-rainbow" },
+    { name = "pqcrypto-newhope" },
+    { name = "pqcrypto-qtesla" },
+    { name = "oqs" },
+    { name = "oqs-sys" },
+    # Additional implementations of the same primitives, banned for the same reason.
+    { name = "sha3" },
+    { name = "p256" },
+    { name = "p521" },
+    { name = "k256" },
+    { name = "ed25519" },
+    { name = "curve25519-dalek" },
+    { name = "x25519-dalek" },
+    { name = "rsa" },
+    { name = "openssl", wrappers = ["native-tls"], reason = "pinned PostgreSQL TLS transport only" },
+    { name = "openssl-sys", wrappers = ["native-tls", "openssl"], reason = "pinned PostgreSQL TLS transport only" },
+    { name = "boring" },
+    { name = "boring-sys" },
+    { name = "botan" },
+    { name = "botan-sys" },
+    { name = "sodiumoxide" },
+    { name = "libsodium-sys" },
+    { name = "wolfssl" },
+    { name = "mbedtls" },
+    { name = "libcrux" },
+    { name = "libcrux-traits" },
+    { name = "libcrux-sha3" },
+    { name = "libcrux-ml-dsa" },
+    { name = "libcrux-ml-kem" },
+    { name = "libcrux-chacha20poly1305" },
+    { name = "libcrux-aesgcm" },
+    { name = "slh-dsa" },
+    { name = "ml-kem" },
+    { name = "fips204" },
+    { name = "fips203" },
+    { name = "fips205" },
+    { name = "dilithium" },
+    { name = "crystals-dilithium" },
+    # Broader primitive implementations and modes that must not become a second
+    # cryptography provider. The checked-in approved graph is default-deny for
+    # every new crate; these names give defense-in-depth even if a future policy
+    # edit is attempted without reviewing the crypto-provider boundary.
+    { name = "aes" },
+    { name = "aes-soft" },
+    { name = "blowfish" },
+    { name = "camellia" },
+    { name = "cast5" },
+    { name = "cbc" },
+    { name = "cfb-mode" },
+    { name = "ctr" },
+    { name = "des" },
+    { name = "ecb" },
+    { name = "idea" },
+    { name = "ofb" },
+    { name = "rc2" },
+    { name = "serpent" },
+    { name = "sm4" },
+    { name = "twofish" },
+    { name = "blake2" },
+    { name = "md5" },
+    { name = "md-5", wrappers = ["postgres-protocol"], reason = "pinned PostgreSQL password-protocol implementation only" },
+    { name = "ripemd" },
+    { name = "sha1" },
+    { name = "sha1-checked" },
+    { name = "sm3" },
+    { name = "streebog" },
+    { name = "whirlpool" },
+    { name = "hkdf" },
+    { name = "hmac", wrappers = ["postgres-protocol"], reason = "pinned PostgreSQL SCRAM protocol implementation only" },
+    { name = "pbkdf2" },
+    { name = "argon2" },
+    { name = "bcrypt" },
+    { name = "scrypt" },
+    { name = "poly1305" },
+    { name = "polyval" },
+    { name = "cmac" },
+    { name = "pmac" },
+    { name = "curve448" },
+    { name = "x448" },
+    { name = "ed448" },
+    { name = "secp256k1" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
