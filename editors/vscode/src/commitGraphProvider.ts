@@ -28,6 +28,7 @@ export interface CommitGraphMessage {
   readonly searchText?: string;
   readonly selectedRef?: string;
   readonly conflictsOnly?: boolean;
+  readonly revset?: string;
 }
 
 export class CommitGraphViewProvider
@@ -50,12 +51,15 @@ export class CommitGraphViewProvider
     selectedRef: "",
     conflictsOnly: false,
   };
+  private activeRevset = "";
   private readonly repoKeys = new Map<string, string>();
   private nextRepoKeyId = 1;
   private refreshSeq = 0;
   private refreshController?: AbortController;
   private inspectSeq = 0;
   private inspectController?: AbortController;
+  private compareSeq = 0;
+  private compareController?: AbortController;
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(
@@ -73,6 +77,7 @@ export class CommitGraphViewProvider
   public resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.abortRefresh();
     this.abortInspect();
+    this.abortCompare();
     this.view = webviewView;
     const mediaUri = this.vscodeApi.Uri.joinPath
       ? this.vscodeApi.Uri.joinPath(this.extensionUri, "media")
@@ -110,6 +115,7 @@ export class CommitGraphViewProvider
           if (this.view === webviewView) {
             this.abortRefresh();
             this.abortInspect();
+            this.abortCompare();
             this.view = undefined;
           }
         })
@@ -135,16 +141,19 @@ export class CommitGraphViewProvider
     searchText: string;
     selectedRef: string;
     conflictsOnly: boolean;
+    revset: string;
   } {
     return {
       searchText: this.activeFilter.searchText ?? "",
       selectedRef: this.activeFilter.selectedRef ?? "",
       conflictsOnly: Boolean(this.activeFilter.conflictsOnly),
+      revset: this.activeRevset,
     };
   }
 
   private resetFilterAndPagination(): void {
     this.limit = INITIAL_LIMIT;
+    this.activeRevset = "";
     this.activeFilter = {
       searchText: "",
       selectedRef: "",
@@ -166,6 +175,13 @@ export class CommitGraphViewProvider
     }
   }
 
+  private abortCompare(): void {
+    if (this.compareController) {
+      this.compareController.abort();
+      this.compareController = undefined;
+    }
+  }
+
   public async refresh(): Promise<void> {
     if (!this.view) {
       return;
@@ -178,6 +194,8 @@ export class CommitGraphViewProvider
     if (!this.vscodeApi.workspace.isTrusted) {
       this.inspectSeq++;
       this.abortInspect();
+      this.compareSeq++;
+      this.abortCompare();
       this.cachedRevisions.clear();
       this.cachedRevisionList = [];
       this.lastHasMore = false;
@@ -203,6 +221,8 @@ export class CommitGraphViewProvider
     if (!repoRoot) {
       this.inspectSeq++;
       this.abortInspect();
+      this.compareSeq++;
+      this.abortCompare();
       this.cachedRevisions.clear();
       this.cachedRevisionList = [];
       this.lastHasMore = false;
@@ -226,6 +246,8 @@ export class CommitGraphViewProvider
     if (this.lastRepoRoot && this.lastRepoRoot !== repoRoot) {
       this.inspectSeq++;
       this.abortInspect();
+      this.compareSeq++;
+      this.abortCompare();
       this.resetFilterAndPagination();
     }
     this.lastRepoRoot = repoRoot;
@@ -239,11 +261,19 @@ export class CommitGraphViewProvider
     this.refreshController = controller;
 
     try {
-      const log = await client.log({
-        all: true,
-        limit: this.limit + 1,
-        signal: controller.signal,
-      });
+      const log = await client.log(
+        this.activeRevset
+          ? {
+              revision: this.activeRevset,
+              limit: this.limit + 1,
+              signal: controller.signal,
+            }
+          : {
+              all: true,
+              limit: this.limit + 1,
+              signal: controller.signal,
+            }
+      );
       if (
         seq !== this.refreshSeq ||
         controller.signal.aborted ||
@@ -314,7 +344,7 @@ export class CommitGraphViewProvider
       ? filterRevisionsForLayout(this.cachedRevisionList, this.activeFilter)
       : this.cachedRevisionList;
     const layout = computeGraphLayout(revisionsForLayout, {
-      pruneMissingParents: filtered,
+      pruneMissingParents: Boolean(this.activeRevset) || filtered,
     });
     const nowMs = Date.now();
     const rows = layout.rows.map((row) => ({
@@ -361,6 +391,17 @@ export class CommitGraphViewProvider
       return;
     }
 
+    if (msg.type === "setRevset") {
+      const nextRevset =
+        typeof msg.revset === "string" ? msg.revset.trim() : "";
+      if (nextRevset !== this.activeRevset) {
+        this.activeRevset = nextRevset;
+        this.limit = INITIAL_LIMIT;
+      }
+      await this.refresh();
+      return;
+    }
+
     if (msg.type === "filter") {
       this.activeFilter = {
         searchText: typeof msg.searchText === "string" ? msg.searchText : "",
@@ -371,12 +412,80 @@ export class CommitGraphViewProvider
       return;
     }
 
+    if (msg.type === "compareRevisions" && msg.fromRev && msg.toRev) {
+      const client = this.getClient(repoRoot);
+      const view = this.view;
+      if (!client || !view) {
+        return;
+      }
+      this.inspectSeq++;
+      this.abortInspect();
+      const seq = ++this.compareSeq;
+      this.abortCompare();
+      const controller = new AbortController();
+      this.compareController = controller;
+      try {
+        const diff = await client.diff(
+          { from: msg.fromRev, to: msg.toRev, stat: true },
+          { signal: controller.signal }
+        );
+        if (
+          seq !== this.compareSeq ||
+          controller.signal.aborted ||
+          this.view !== view
+        ) {
+          return;
+        }
+        await view.webview.postMessage({
+          type: "compareFiles",
+          status: "ready",
+          fromRev: diff.from ?? msg.fromRev,
+          toRev: diff.to || msg.toRev,
+          requestedFromRev: msg.fromRev,
+          requestedToRev: msg.toRev,
+          files: diff.files ?? [],
+          summary: diff.summary ?? null,
+        });
+      } catch (err) {
+        if (
+          seq !== this.compareSeq ||
+          controller.signal.aborted ||
+          this.view !== view ||
+          (err instanceof OrdClientError && err.kind === "cancelled")
+        ) {
+          return;
+        }
+        const errorMessage =
+          err instanceof OrdClientError
+            ? err.formatForUser()
+            : err instanceof Error
+              ? err.message
+              : String(err);
+        await view.webview.postMessage({
+          type: "compareFiles",
+          status: "error",
+          fromRev: msg.fromRev,
+          toRev: msg.toRev,
+          requestedFromRev: msg.fromRev,
+          requestedToRev: msg.toRev,
+          errorMessage,
+        });
+      } finally {
+        if (this.compareController === controller) {
+          this.compareController = undefined;
+        }
+      }
+      return;
+    }
+
     if (msg.type === "inspectFiles" && msg.revision) {
       const client = this.getClient(repoRoot);
       const view = this.view;
       if (!client || !view) {
         return;
       }
+      this.compareSeq++;
+      this.abortCompare();
       const seq = ++this.inspectSeq;
       this.abortInspect();
       const controller = new AbortController();
@@ -537,8 +646,10 @@ export class CommitGraphViewProvider
   public dispose(): void {
     this.refreshSeq++;
     this.inspectSeq++;
+    this.compareSeq++;
     this.abortRefresh();
     this.abortInspect();
+    this.abortCompare();
     for (const d of this.disposables) {
       d.dispose();
     }

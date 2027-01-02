@@ -35,6 +35,8 @@
   --ord-error-bg: var(--vscode-inputValidation-errorBackground, #5a1d1d);
   --ord-error-border: var(--vscode-inputValidation-errorBorder, #f48771);
   --ord-error-fg: var(--vscode-inputValidation-errorForeground, #ffffff);
+  --ord-compare-bg: var(--vscode-editorInfo-background, rgba(55, 148, 255, 0.12));
+  --ord-compare-border: var(--vscode-focusBorder, #007fd4);
 }
 
 body.vscode-light,
@@ -113,6 +115,19 @@ body {
   border-bottom: 1px solid var(--ord-border);
 }
 
+.revset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 6px;
+  border-bottom: 1px solid var(--ord-border);
+}
+
+.revset-input {
+  font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
 .toolbar-input,
 .toolbar-select {
   min-height: 24px;
@@ -188,6 +203,36 @@ body {
   text-overflow: ellipsis;
 }
 
+.compare-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 11px;
+  background: var(--ord-compare-bg);
+  border-bottom: 1px solid var(--ord-compare-border);
+  color: var(--ord-fg);
+}
+
+.compare-banner[hidden],
+[hidden] {
+  display: none !important;
+}
+
+.compare-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.empty-state-actions {
+  margin-top: 8px;
+  display: flex;
+  justify-content: center;
+}
+
 .graph-container {
   flex: 1 1 auto;
   overflow: auto;
@@ -227,6 +272,22 @@ body {
 .graph-row.selected {
   background: var(--ord-selected);
   color: var(--ord-selected-fg);
+}
+
+.graph-row.compare-base {
+  background: var(--ord-compare-bg);
+  box-shadow: inset 3px 0 0 var(--ord-compare-border);
+}
+
+.graph-row.selected.compare-base {
+  background: var(--ord-selected);
+  box-shadow: inset 3px 0 0 var(--ord-compare-border);
+}
+
+.badge-compare-base {
+  color: var(--ord-link);
+  border-color: var(--vscode-contrastBorder, var(--ord-compare-border));
+  background: var(--ord-badge-surface);
 }
 
 .graph-row.selected .row-meta,
@@ -420,6 +481,10 @@ body {
   margin-bottom: 8px;
 }
 
+.compare-header {
+  margin-bottom: 8px;
+}
+
 .detail-files-header {
   font-size: 11px;
   font-weight: 600;
@@ -523,6 +588,15 @@ body {
 
   .toolbar-input {
     flex: 1 1 100%;
+  }
+
+  .compare-banner {
+    flex-wrap: wrap;
+  }
+
+  .compare-banner-text {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .graph-row {

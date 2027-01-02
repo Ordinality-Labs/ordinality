@@ -51,7 +51,32 @@ export function buildCommitGraphHtml(options: CommitGraphHtmlOptions): string {
         Refresh
       </button>
     </div>
+    <div class="revset-bar">
+      <input
+        id="filter-revset"
+        class="toolbar-input revset-input"
+        type="text"
+        placeholder="Revset (e.g. ancestors(@), conflicts()) — Enter"
+        aria-label="Revset expression"
+      />
+      <select id="filter-revset-preset" class="toolbar-select" aria-label="Revset presets">
+        <option value="">Revset presets</option>
+        <option value="ancestors(@)">ancestors(@)</option>
+        <option value="mutable()">mutable()</option>
+        <option value="heads(all())">heads(all())</option>
+        <option value="conflicts()">conflicts()</option>
+        <option value="bookmarks()">bookmarks()</option>
+        <option value="mine()">mine()</option>
+      </select>
+      <button id="btn-revset-clear" class="toolbar-btn" type="button" title="Clear revset" hidden>
+        Clear
+      </button>
+    </div>
     <div id="repo-banner" class="repo-banner" hidden></div>
+    <div id="compare-banner" class="compare-banner" role="status" aria-live="polite" hidden>
+      <span id="compare-banner-text" class="compare-banner-text"></span>
+      <button id="btn-compare-cancel" class="toolbar-btn" type="button">Cancel</button>
+    </div>
   </header>
   <main id="graph-container" class="graph-container" aria-label="Commit graph">
     <div id="filter-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -62,7 +87,7 @@ export function buildCommitGraphHtml(options: CommitGraphHtmlOptions): string {
     </div>
   </main>
   <section id="detail-panel" class="detail-panel" hidden aria-label="Selected revision details">
-    <div class="detail-header">
+    <div id="detail-header" class="detail-header">
       <div class="detail-title-row">
         <span id="detail-change-id" class="detail-id"></span>
         <span id="detail-rev-id" class="detail-subid"></span>
@@ -82,6 +107,16 @@ export function buildCommitGraphHtml(options: CommitGraphHtmlOptions): string {
         <button class="action-btn" data-action="evolog" type="button">Evolution Log</button>
         <button class="action-btn" data-action="copyChangeId" type="button">Copy Change ID</button>
         <button class="action-btn" data-action="copyRevisionId" type="button">Copy Rev ID</button>
+        <button id="btn-compare-pin" class="action-btn" data-compare-action="pin" type="button">Compare...</button>
+        <button id="btn-compare-wc" class="action-btn" data-compare-action="wc" type="button">Compare with @</button>
+      </div>
+    </div>
+    <div id="compare-header" class="compare-header" hidden>
+      <div class="detail-title-row">
+        <span id="compare-title" class="detail-id"></span>
+        <span id="compare-summary" class="detail-subid"></span>
+        <button id="btn-compare-swap" class="toolbar-btn" type="button" title="Swap compare endpoints">Swap</button>
+        <button id="btn-compare-exit" class="toolbar-btn" type="button" title="Exit compare mode">Exit compare</button>
       </div>
     </div>
     <div class="detail-files-header">Changed files</div>
