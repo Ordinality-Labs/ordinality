@@ -125,7 +125,7 @@
   font: 500 var(--text-sm)/1.2 var(--font-mono);
   color: var(--ink-subtle);
 }
-.probe-cmd::before { content: "$ "; color: var(--ink-subtle) }
+.probe-cmd:not(.probe-cmd-route)::before { content: "$ "; color: var(--ink-subtle) }
 .probe-live {
   margin: 0;
   font-size: var(--text-sm);
