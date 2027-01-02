@@ -101,7 +101,8 @@ const publicFiles = new Map();
 const assetUrls = new Map();
 const workbenchAssetUrls = new Map();
 const { buildRouteJsonLd, buildWorkbenchJsonLd } = createJsonLdBuilders({ origin, repo, blob, homeDescription: pages[0][3] });
-const pageLastModByPath = new Map(pages.map(([path, id]) => [path, lastModDate(repoRoot, [`site/${id}.html`, 'site/layout.html'])]));
+const routeExtraSources = { '/try/': ['site/try-fixtures.generated.json'], '/pricing/': ['site/build_billing.mjs'], '/portal/': ['site/build_billing.mjs'] };
+const pageLastModByPath = new Map(pages.map(([path, id]) => [path, lastModDate(repoRoot, [`site/${id}.html`, 'site/layout.html', ...(routeExtraSources[path] || [])])]));
 
 const renderNav = activePath => navItems.map(([href, label]) => `<li><a href="${href}"${activePath === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
 function renderMasthead(activePath) {
@@ -212,11 +213,11 @@ if (existsSync(new URL('index.html', protoDir))) {
 
 if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
   const workbenchSourcePaths = [
-    'index.html', 'cli-envelope.js', ...workbenchCoreCssFiles, ...Object.values(workbenchLazyCssChunks).flat(),
-    ...workbenchCoreJsFiles, ...Object.values(workbenchLazyChunks).flat()
-  ].map(n => `docs/prototypes/${n}`);
+    'site/build_workbench.mjs', 'site/workbench-masthead.css',
+    ...['index.html', 'cli-envelope.js', ...workbenchCoreCssFiles, ...Object.values(workbenchLazyCssChunks).flat(), ...workbenchCoreJsFiles, ...Object.values(workbenchLazyChunks).flat()].map(n => `docs/prototypes/${n}`)
+  ];
   const sitemapRoutes = [
-    ...pages.map(([path, id]) => [path, [`site/${id}.html`, 'site/layout.html']]),
+    ...pages.map(([path, id]) => [path, [`site/${id}.html`, 'site/layout.html', ...(routeExtraSources[path] || [])]]),
     ['/workbench/', workbenchSourcePaths]
   ];
   guardShallowGitHistory(repoRoot);
