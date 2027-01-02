@@ -11,10 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pqvcs_kernel::git::{GitId, ObjectFormat};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
-use super::cat_file::{batch_smudge_path_is_safe, FilteredCatFile};
 use super::{
-    attribute_dir_is_safe, clean_with_git, os_path, path_arg, remove_empty_parents,
-    stage_path_is_safe, AttributeScratch,
+    attribute_dir_is_safe, clean_with_git, os_path, remove_empty_parents, stage_path_is_safe,
+    AttributeScratch,
 };
 #[cfg(all(debug_assertions, unix))]
 use super::{record_clean_scratch_write, record_clean_with_git_call};
@@ -27,8 +26,7 @@ use pqvcs_cli_core::CliError;
 /// Hard upper bound on parallel Git filter worker processes.
 const MAX_FILTER_WORKERS: usize = 8;
 /// Minimum items per worker before sharding across additional processes.
-const MIN_ITEMS_PER_CLEAN_WORKER: usize = 16;
-const MIN_ITEMS_PER_SMUDGE_WORKER: usize = 24;
+pub(crate) const MIN_ITEMS_PER_CLEAN_WORKER: usize = 16;
 
 static WORKER_SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -47,7 +45,7 @@ pub fn filter_worker_count_with_budget(
     desired.clamp(1, max_workers)
 }
 
-pub(super) fn filter_worker_count(item_count: usize, min_per_worker: usize) -> usize {
+pub(crate) fn filter_worker_count(item_count: usize, min_per_worker: usize) -> usize {
     let threshold = min_per_worker.saturating_mul(2);
     if item_count < threshold || min_per_worker == 0 {
         return 1;
@@ -57,6 +55,15 @@ pub(super) fn filter_worker_count(item_count: usize, min_per_worker: usize) -> u
         min_per_worker,
         pqvcs_kernel::store::worker_budget(MAX_FILTER_WORKERS),
     )
+}
+
+fn clean_worker_count(item_count: usize, worker_budget_override: Option<usize>) -> usize {
+    match worker_budget_override {
+        Some(budget) => {
+            filter_worker_count_with_budget(item_count, MIN_ITEMS_PER_CLEAN_WORKER, budget)
+        }
+        None => filter_worker_count(item_count, MIN_ITEMS_PER_CLEAN_WORKER),
+    }
 }
 
 /// Checks whether the real working tree's `.gitattributes` files match `attrs`
@@ -150,12 +157,16 @@ fn work_tree_file_matches_bytes(
 
 /// Isolated per-worker scratch dir under `<base_dir>/w<id>-<pid>-<seq>/`,
 /// removed unconditionally on drop (success, error, or panic).
-struct WorkerScratchDir {
+pub(super) struct WorkerScratchDir {
     dir: PathBuf,
 }
 
 impl WorkerScratchDir {
-    fn create(base_dir: &Path, worker_id: usize, attrs: &Attributes) -> Result<Self, CliError> {
+    pub(super) fn create(
+        base_dir: &Path,
+        worker_id: usize,
+        attrs: &Attributes,
+    ) -> Result<Self, CliError> {
         let seq = WORKER_SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = base_dir.join(format!("w{worker_id}-{}-{seq}", std::process::id()));
         let guard = Self { dir };
@@ -174,11 +185,11 @@ impl WorkerScratchDir {
         Ok(guard)
     }
 
-    fn work_tree(&self) -> PathBuf {
+    pub(super) fn work_tree(&self) -> PathBuf {
         self.dir.join("tree")
     }
 
-    fn index(&self) -> PathBuf {
+    pub(super) fn index(&self) -> PathBuf {
         self.dir.join("index")
     }
 }
@@ -316,134 +327,173 @@ fn clean_batch_with_git_impl(
         }
     }
 
-    let direct_clean = if !safe_indices.is_empty()
+    let mut direct_indices = Vec::new();
+    let mut scratch_indices = Vec::new();
+    if !safe_indices.is_empty()
         && work_tree_matches_attributes(
             git.work_tree(),
             attrs,
             safe_indices
                 .iter()
                 .filter_map(|&idx| items.get(idx).map(|&(p, _)| p)),
-        ) {
-        let mut all_match = true;
-        for &idx in &safe_indices {
-            let Some(&(p, b)) = items.get(idx) else {
-                all_match = false;
-                break;
-            };
-            match work_tree_file_matches_bytes(git.work_tree(), p, b) {
-                Some(stat) => {
+        )
+    {
+        let check_workers = clean_worker_count(safe_indices.len(), worker_budget_override);
+        if check_workers == 1 {
+            for &idx in &safe_indices {
+                let Some(&(p, b)) = items.get(idx) else {
+                    scratch_indices.push(idx);
+                    continue;
+                };
+                match work_tree_file_matches_bytes(git.work_tree(), p, b) {
+                    Some(stat) => {
+                        if let Some(slot) = verified_stats.get_mut(idx) {
+                            *slot = stat;
+                        }
+                        direct_indices.push(idx);
+                    }
+                    None => scratch_indices.push(idx),
+                }
+            }
+        } else {
+            let chunk_size = safe_indices.len().div_ceil(check_workers).max(1);
+            let chunks: Vec<&[usize]> = safe_indices.chunks(chunk_size).collect();
+            type PartitionChunk = (Vec<(usize, Option<StatFields>)>, Vec<usize>);
+            let partition_results: Vec<Result<PartitionChunk, CliError>> =
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = chunks
+                        .into_iter()
+                        .map(|chunk| {
+                            scope.spawn(move || {
+                                let mut local_direct = Vec::new();
+                                let mut local_scratch = Vec::new();
+                                for &idx in chunk {
+                                    let Some(&(p, b)) = items.get(idx) else {
+                                        local_scratch.push(idx);
+                                        continue;
+                                    };
+                                    match work_tree_file_matches_bytes(git.work_tree(), p, b) {
+                                        Some(stat) => local_direct.push((idx, stat)),
+                                        None => local_scratch.push(idx),
+                                    }
+                                }
+                                Ok((local_direct, local_scratch))
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| {
+                            h.join().unwrap_or(Err(CliError::GitData(
+                                "clean verify worker thread panicked",
+                            )))
+                        })
+                        .collect()
+                });
+            for chunk_out in partition_results {
+                let (local_direct, local_scratch) = chunk_out?;
+                for (idx, stat) in local_direct {
                     if let Some(slot) = verified_stats.get_mut(idx) {
                         *slot = stat;
                     }
+                    direct_indices.push(idx);
                 }
-                None => {
-                    all_match = false;
-                    break;
-                }
+                scratch_indices.extend(local_scratch);
             }
         }
-        if !all_match {
-            verified_stats.fill(None);
-        }
-        all_match
     } else {
-        false
-    };
+        scratch_indices = safe_indices;
+    }
 
-    if !safe_indices.is_empty() {
-        let worker_count = match worker_budget_override {
-            Some(budget) => filter_worker_count_with_budget(
-                safe_indices.len(),
-                MIN_ITEMS_PER_CLEAN_WORKER,
-                budget,
-            ),
-            None => filter_worker_count(safe_indices.len(), MIN_ITEMS_PER_CLEAN_WORKER),
-        };
-        if direct_clean {
-            let empty_index = scratch.index();
-            let env_snapshot = pqvcs_cli_core::env::snapshot_overrides();
-            if worker_count == 1 {
-                let mut stdin_paths = Vec::new();
-                for &idx in &safe_indices {
-                    let &(path, _) = items
-                        .get(idx)
-                        .ok_or(CliError::GitData("missing clean item"))?;
-                    stdin_paths.extend_from_slice(path);
-                    stdin_paths.push(b'\n');
-                }
+    if !direct_indices.is_empty() {
+        let worker_count = clean_worker_count(direct_indices.len(), worker_budget_override);
+        let empty_index = scratch.index();
+        let env_snapshot = pqvcs_cli_core::env::snapshot_overrides();
+        if worker_count == 1 {
+            let mut stdin_paths = Vec::new();
+            for &idx in &direct_indices {
+                let &(path, _) = items
+                    .get(idx)
+                    .ok_or(CliError::GitData("missing clean item"))?;
+                stdin_paths.extend_from_slice(path);
+                stdin_paths.push(b'\n');
+            }
+            #[cfg(all(debug_assertions, unix))]
+            record_clean_with_git_call();
+            let ids = run_hash_object_stdin_paths(
+                git,
+                git.work_tree(),
+                &empty_index,
+                &[],
+                format,
+                &stdin_paths,
+                direct_indices.len(),
+            )?;
+            for (idx, id) in direct_indices.into_iter().zip(ids) {
+                let slot = results
+                    .get_mut(idx)
+                    .ok_or(CliError::GitData("missing cleaned object ID slot"))?;
+                *slot = Some(id);
+            }
+        } else {
+            let chunk_size = direct_indices.len().div_ceil(worker_count).max(1);
+            let chunks: Vec<&[usize]> = direct_indices.chunks(chunk_size).collect();
+            let worker_results: Vec<Result<Vec<(usize, GitId)>, CliError>> =
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = chunks
+                        .into_iter()
+                        .map(|chunk| {
+                            let empty_index = &empty_index;
+                            let env_snapshot = &env_snapshot;
+                            scope.spawn(move || {
+                                env_snapshot.apply_scoped(|| {
+                                    let mut stdin_paths = Vec::new();
+                                    for &idx in chunk {
+                                        let &(path, _) = items
+                                            .get(idx)
+                                            .ok_or(CliError::GitData("missing clean item"))?;
+                                        stdin_paths.extend_from_slice(path);
+                                        stdin_paths.push(b'\n');
+                                    }
+                                    let ids = run_hash_object_stdin_paths(
+                                        git,
+                                        git.work_tree(),
+                                        empty_index,
+                                        &[],
+                                        format,
+                                        &stdin_paths,
+                                        chunk.len(),
+                                    )?;
+                                    Ok(chunk.iter().copied().zip(ids).collect())
+                                })
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| {
+                            h.join()
+                                .unwrap_or(Err(CliError::GitData("clean worker thread panicked")))
+                        })
+                        .collect()
+                });
+            for worker_out in worker_results {
+                let pairs = worker_out?;
                 #[cfg(all(debug_assertions, unix))]
                 record_clean_with_git_call();
-                let ids = run_hash_object_stdin_paths(
-                    git,
-                    git.work_tree(),
-                    &empty_index,
-                    &[],
-                    format,
-                    &stdin_paths,
-                    safe_indices.len(),
-                )?;
-                for (idx, id) in safe_indices.into_iter().zip(ids) {
+                for (idx, id) in pairs {
                     let slot = results
                         .get_mut(idx)
                         .ok_or(CliError::GitData("missing cleaned object ID slot"))?;
                     *slot = Some(id);
                 }
-            } else {
-                let chunk_size = safe_indices.len().div_ceil(worker_count).max(1);
-                let chunks: Vec<&[usize]> = safe_indices.chunks(chunk_size).collect();
-                let worker_results: Vec<Result<Vec<(usize, GitId)>, CliError>> =
-                    std::thread::scope(|scope| {
-                        let handles: Vec<_> = chunks
-                            .into_iter()
-                            .map(|chunk| {
-                                let empty_index = &empty_index;
-                                let env_snapshot = &env_snapshot;
-                                scope.spawn(move || {
-                                    env_snapshot.apply_scoped(|| {
-                                        let mut stdin_paths = Vec::new();
-                                        for &idx in chunk {
-                                            let &(path, _) = items
-                                                .get(idx)
-                                                .ok_or(CliError::GitData("missing clean item"))?;
-                                            stdin_paths.extend_from_slice(path);
-                                            stdin_paths.push(b'\n');
-                                        }
-                                        let ids = run_hash_object_stdin_paths(
-                                            git,
-                                            git.work_tree(),
-                                            empty_index,
-                                            &[],
-                                            format,
-                                            &stdin_paths,
-                                            chunk.len(),
-                                        )?;
-                                        Ok(chunk.iter().copied().zip(ids).collect())
-                                    })
-                                })
-                            })
-                            .collect();
-                        handles
-                            .into_iter()
-                            .map(|h| {
-                                h.join().unwrap_or(Err(CliError::GitData(
-                                    "clean worker thread panicked",
-                                )))
-                            })
-                            .collect()
-                    });
-                for worker_out in worker_results {
-                    let pairs = worker_out?;
-                    #[cfg(all(debug_assertions, unix))]
-                    record_clean_with_git_call();
-                    for (idx, id) in pairs {
-                        let slot = results
-                            .get_mut(idx)
-                            .ok_or(CliError::GitData("missing cleaned object ID slot"))?;
-                        *slot = Some(id);
-                    }
-                }
             }
-        } else if worker_count == 1 {
+        }
+    }
+
+    if !scratch_indices.is_empty() {
+        let worker_count = clean_worker_count(scratch_indices.len(), worker_budget_override);
+        if worker_count == 1 {
             scratch.sync_attributes(attrs)?;
             let work_tree = scratch.work_tree();
             let mut staged_indices = Vec::new();
@@ -453,7 +503,7 @@ fn clean_batch_with_git_impl(
                 files: Vec::new(),
             };
 
-            for idx in safe_indices {
+            for idx in scratch_indices {
                 let &(path, bytes) = items
                     .get(idx)
                     .ok_or(CliError::GitData("missing clean item"))?;
@@ -514,8 +564,8 @@ fn clean_batch_with_git_impl(
             let common = scratch.common_args()?;
             let base_dir = scratch.dir.clone();
             let env_snapshot = pqvcs_cli_core::env::snapshot_overrides();
-            let chunk_size = safe_indices.len().div_ceil(worker_count).max(1);
-            let chunks: Vec<&[usize]> = safe_indices.chunks(chunk_size).collect();
+            let chunk_size = scratch_indices.len().div_ceil(worker_count).max(1);
+            let chunks: Vec<&[usize]> = scratch_indices.chunks(chunk_size).collect();
             type CleanWorkerOutput = (Vec<(usize, GitId)>, Vec<usize>, usize);
             let worker_results: Vec<Result<CleanWorkerOutput, CliError>> =
                 std::thread::scope(|scope| {
@@ -640,283 +690,7 @@ fn clean_batch_with_git_impl(
         .zip(verified_stats)
         .map(|(id, stat)| {
             let id = id.ok_or(CliError::GitData("missing cleaned object ID"))?;
-            Ok((id, if direct_clean { stat } else { None }))
+            Ok((id, stat))
         })
         .collect()
-}
-
-/// Answers [`super::Smudged::AskGit`] at import: Git's smudged bytes for `blob` at
-/// `path`, converted under `attrs`, the imported Tree's attributes. Uses a
-/// persistent [`FilteredCatFile`] batch process whenever `path` can use
-/// line-delimited batch framing, bypassing the scratch work tree and shell
-/// wrapper when `attrs` matches the real working tree.
-#[doc(hidden)]
-pub fn smudge_with_attributes(
-    git: &Git,
-    scratch: &mut AttributeScratch,
-    attrs: &Attributes,
-    path: &[u8],
-    blob: &GitId,
-) -> Result<Vec<u8>, CliError> {
-    let direct = work_tree_matches_attributes(git.work_tree(), attrs, std::iter::once(path));
-    if !batch_smudge_path_is_safe(path) {
-        return smudge_single_with_attributes(git, scratch, attrs, direct, path, blob);
-    }
-    ensure_batch_smudge_reader(git, scratch, attrs, direct)?;
-    let result = match scratch.batch_smudge.as_mut() {
-        Some(reader) => reader.read(blob, path),
-        None => unreachable!(),
-    };
-    if result.is_err() {
-        // Never reuse a batch child after a stream or filter error.
-        scratch.batch_smudge = None;
-    }
-    result
-}
-
-/// Batches multiple [`super::Smudged::AskGit`] conversions for one commit across
-/// bounded parallel pipelined [`FilteredCatFile`] workers.
-#[doc(hidden)]
-pub fn smudge_batch_with_attributes(
-    git: &Git,
-    scratch: &mut AttributeScratch,
-    attrs: &Attributes,
-    items: &[(&[u8], &GitId)],
-) -> Result<Vec<Vec<u8>>, CliError> {
-    smudge_batch_with_attributes_impl(git, scratch, attrs, items, None)
-}
-
-#[doc(hidden)]
-pub fn smudge_batch_with_attributes_with_budget(
-    git: &Git,
-    scratch: &mut AttributeScratch,
-    attrs: &Attributes,
-    items: &[(&[u8], &GitId)],
-    worker_budget: usize,
-) -> Result<Vec<Vec<u8>>, CliError> {
-    smudge_batch_with_attributes_impl(git, scratch, attrs, items, Some(worker_budget))
-}
-
-fn smudge_batch_with_attributes_impl(
-    git: &Git,
-    scratch: &mut AttributeScratch,
-    attrs: &Attributes,
-    items: &[(&[u8], &GitId)],
-    worker_budget_override: Option<usize>,
-) -> Result<Vec<Vec<u8>>, CliError> {
-    if items.is_empty() {
-        return Ok(Vec::new());
-    }
-    if let &[(path, blob)] = items {
-        return Ok(vec![smudge_with_attributes(
-            git, scratch, attrs, path, blob,
-        )?]);
-    }
-
-    let mut results: Vec<Option<Vec<u8>>> = vec![None; items.len()];
-    let mut batch_indices = Vec::new();
-    let mut fallback_indices = Vec::new();
-    for (index, &(path, _)) in items.iter().enumerate() {
-        if batch_smudge_path_is_safe(path) {
-            batch_indices.push(index);
-        } else {
-            fallback_indices.push(index);
-        }
-    }
-
-    let direct =
-        work_tree_matches_attributes(git.work_tree(), attrs, items.iter().map(|&(path, _)| path));
-
-    if !batch_indices.is_empty() {
-        let worker_count = match worker_budget_override {
-            Some(budget) => filter_worker_count_with_budget(
-                batch_indices.len(),
-                MIN_ITEMS_PER_SMUDGE_WORKER,
-                budget,
-            ),
-            None => filter_worker_count(batch_indices.len(), MIN_ITEMS_PER_SMUDGE_WORKER),
-        };
-        if worker_count == 1 {
-            ensure_batch_smudge_reader(git, scratch, attrs, direct)?;
-            let batch_reqs: Vec<(&GitId, &[u8])> = batch_indices
-                .iter()
-                .filter_map(|&idx| items.get(idx).map(|&(path, blob)| (blob, path)))
-                .collect();
-            let result = match scratch.batch_smudge.as_mut() {
-                Some(reader) => reader.read_batch(&batch_reqs),
-                None => unreachable!(),
-            };
-            match result {
-                Ok(bodies) => {
-                    for (idx, body) in batch_indices.into_iter().zip(bodies) {
-                        let slot = results
-                            .get_mut(idx)
-                            .ok_or(CliError::GitData("missing smudged blob slot"))?;
-                        *slot = Some(body);
-                    }
-                }
-                Err(err) => {
-                    scratch.batch_smudge = None;
-                    return Err(err);
-                }
-            }
-        } else {
-            scratch.batch_smudge = None;
-            let empty_index = scratch.index();
-            let common = if direct {
-                Vec::new()
-            } else {
-                scratch.common_args()?
-            };
-            let base_dir = scratch.dir.clone();
-            let env_snapshot = pqvcs_cli_core::env::snapshot_overrides();
-            let chunk_size = batch_indices.len().div_ceil(worker_count).max(1);
-            let chunks: Vec<&[usize]> = batch_indices.chunks(chunk_size).collect();
-            type SmudgeWorkerResult = Result<Vec<(usize, Vec<u8>)>, CliError>;
-            let worker_results: Vec<SmudgeWorkerResult> = std::thread::scope(|scope| {
-                let handles: Vec<_> = chunks
-                    .into_iter()
-                    .enumerate()
-                    .map(|(worker_id, chunk)| {
-                        let empty_index = &empty_index;
-                        let common = &common;
-                        let base_dir = &base_dir;
-                        let env_snapshot = &env_snapshot;
-                        scope.spawn(move || {
-                            env_snapshot.apply_scoped(|| {
-                                let reqs: Vec<(&GitId, &[u8])> = chunk
-                                    .iter()
-                                    .filter_map(|&idx| {
-                                        items.get(idx).map(|&(path, blob)| (blob, path))
-                                    })
-                                    .collect();
-                                let bodies = if direct {
-                                    let mut reader = FilteredCatFile::start(
-                                        git,
-                                        git.work_tree(),
-                                        empty_index,
-                                        &[],
-                                    )?;
-                                    reader.read_batch(&reqs)?
-                                } else {
-                                    let worker_scratch =
-                                        WorkerScratchDir::create(base_dir, worker_id, attrs)?;
-                                    let mut reader = FilteredCatFile::start(
-                                        git,
-                                        &worker_scratch.work_tree(),
-                                        &worker_scratch.index(),
-                                        common,
-                                    )?;
-                                    let bodies = reader.read_batch(&reqs)?;
-                                    drop(reader);
-                                    drop(worker_scratch);
-                                    bodies
-                                };
-                                Ok(chunk.iter().copied().zip(bodies).collect())
-                            })
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| {
-                        h.join()
-                            .unwrap_or(Err(CliError::GitData("smudge worker thread panicked")))
-                    })
-                    .collect()
-            });
-
-            for worker_out in worker_results {
-                let pairs = worker_out?;
-                for (idx, body) in pairs {
-                    let slot = results
-                        .get_mut(idx)
-                        .ok_or(CliError::GitData("missing smudged blob slot"))?;
-                    *slot = Some(body);
-                }
-            }
-        }
-    }
-
-    for idx in fallback_indices {
-        let &(path, blob) = items
-            .get(idx)
-            .ok_or(CliError::GitData("missing smudge fallback item"))?;
-        let slot = results
-            .get_mut(idx)
-            .ok_or(CliError::GitData("missing smudged blob slot"))?;
-        *slot = Some(smudge_single_with_attributes(
-            git, scratch, attrs, direct, path, blob,
-        )?);
-    }
-
-    results
-        .into_iter()
-        .map(|body| body.ok_or(CliError::GitData("missing smudged blob")))
-        .collect()
-}
-
-fn ensure_batch_smudge_reader(
-    git: &Git,
-    scratch: &mut AttributeScratch,
-    attrs: &Attributes,
-    direct: bool,
-) -> Result<(), CliError> {
-    if direct {
-        if scratch.batch_smudge.is_some()
-            && (!scratch.batch_smudge_direct
-                || scratch.batch_smudge_tree_files.as_slice() != attrs.tree_files())
-        {
-            scratch.batch_smudge = None;
-        }
-        if scratch.batch_smudge.is_none() {
-            let reader = FilteredCatFile::start(git, git.work_tree(), &scratch.index(), &[])?;
-            scratch.batch_smudge = Some(reader);
-            scratch.batch_smudge_direct = true;
-            scratch.batch_smudge_tree_files = attrs.tree_files().to_vec();
-        }
-    } else {
-        if scratch.batch_smudge_direct {
-            scratch.batch_smudge = None;
-            scratch.batch_smudge_direct = false;
-        }
-        scratch.sync_attributes(attrs)?;
-        if scratch.batch_smudge.is_none() {
-            let leading = scratch.common_args()?;
-            let reader =
-                FilteredCatFile::start(git, &scratch.work_tree(), &scratch.index(), &leading)?;
-            scratch.batch_smudge = Some(reader);
-            scratch.batch_smudge_direct = false;
-            scratch.batch_smudge_tree_files = attrs.tree_files().to_vec();
-        }
-    }
-    Ok(())
-}
-
-fn smudge_single_with_attributes(
-    git: &Git,
-    scratch: &mut AttributeScratch,
-    attrs: &Attributes,
-    direct: bool,
-    path: &[u8],
-    blob: &GitId,
-) -> Result<Vec<u8>, CliError> {
-    if direct {
-        let args = [
-            OsString::from("--no-replace-objects"),
-            OsString::from("cat-file"),
-            OsString::from("--filters"),
-            path_arg(os_path(path)?),
-            OsString::from(hex::encode(blob.bytes())),
-        ];
-        let args_ref: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
-        return git.run_in(git.work_tree(), &scratch.index(), &args_ref, &[]);
-    }
-    scratch.sync_attributes(attrs)?;
-    let mut args = scratch.common_args()?;
-    args.extend(["--no-replace-objects", "cat-file", "--filters"].map(OsString::from));
-    args.push(path_arg(os_path(path)?));
-    args.push(OsString::from(hex::encode(blob.bytes())));
-    let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
-    git.run_in(&scratch.work_tree(), &scratch.index(), &args, &[])
 }
