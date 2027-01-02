@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use pqvcs_hosted_service::LifecycleTransactionContext;
+use pqvcs_server_hosted_runtime::hosted_archive::archive_object_decode_count;
 use pqvcs_server_hosted_runtime::hosted_exit::TrustedServiceTime;
 use pqvcs_server_hosted_runtime::hosted_scope::{HostOutcome, HostedCaller, HostedScopeService};
 use pqvcs_server_proofs_change::offline_bundle::change_proof_bundle_decode_count;
@@ -157,5 +158,51 @@ fn lifecycle_retain_proof_set_checked_with_context_decodes_bundle_exactly_once()
         after - before,
         1,
         "LifecycleWorker::retain_proof_set_checked_with_context must decode input.proof_bytes exactly once"
+    );
+}
+
+#[test]
+fn lifecycle_create_export_splices_without_per_object_decode() {
+    let fixture = fixture([0xA3; 16]);
+    let proof_input = input(&fixture.scope);
+    let inv = expected(&proof_input);
+    let mut w = worker();
+
+    let HostOutcome::Accepted(receipt) = w
+        .retain_proof_set(
+            fixture.client,
+            &request("splice-retain"),
+            &proof_input,
+            NOW,
+            &fixture.scopes,
+            &inv,
+        )
+        .expect("retain_proof_set succeeds")
+    else {
+        panic!("expected retain_proof_set to be accepted");
+    };
+
+    let before_decodes = archive_object_decode_count();
+    let before_bundle_decodes = change_proof_bundle_decode_count();
+    let outcome = w
+        .create_export(
+            fixture.client,
+            &request("splice-export"),
+            &fixture.scope,
+            &[receipt.proof_id],
+            NOW,
+            &fixture.scopes,
+        )
+        .expect("create_export succeeds");
+    assert!(matches!(outcome, HostOutcome::Accepted(_)));
+    assert_eq!(
+        archive_object_decode_count(),
+        before_decodes,
+        "LifecycleWorker::create_export must splice verified slices without per-object decode"
+    );
+    assert_eq!(
+        change_proof_bundle_decode_count(),
+        before_bundle_decodes,
+        "LifecycleWorker::create_export must not re-decode proof bundles"
     );
 }
