@@ -434,8 +434,11 @@ if (gc) assert(gc.data.schema === 'pqvcs/git-colocate/v1', 'git colocate schema 
 const gm = parseEnv(env.buildGitMapping({ entries: [{ git: 'abc', revision: 'rev1' }] }), 'git mapping');
 if (gm) assert(Array.isArray(gm.data.entries) && gm.data.entries[0].git === 'abc', 'git mapping missing entries');
 
-const sp = parseEnv(env.buildSparse('list', { enabled: true, patterns: ['src/'] }), 'sparse list');
-if (sp) assert(sp.data.schema === 'pqvcs/sparse/v1' && sp.data.enabled === true, 'sparse schema mismatch');
+const sp = parseEnv(env.buildSparse('list', { enabled: true, patterns: ['src/'] }), 'git sparse list');
+if (sp) assert(sp.data.schema === 'pqvcs/sparse/v1' && sp.data.enabled === true, 'git sparse schema mismatch');
+
+const spLegacy = parseEnv(env.buildSparse('list', { enabled: true, patterns: ['src/'] }, { prefix: 'sparse' }), 'sparse list');
+if (spLegacy) assert(spLegacy.data.schema === 'pqvcs/sparse/v1' && spLegacy.data.enabled === true, 'legacy sparse schema mismatch');
 
 const bs = parseEnv(env.buildBisectStatus({ active: false }), 'bisect status');
 if (bs) assert(bs.data.active === false && Array.isArray(bs.data.good), 'bisect status mismatch');

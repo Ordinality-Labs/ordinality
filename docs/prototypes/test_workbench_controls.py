@@ -276,15 +276,20 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.locator("#sparse-edit-toggle").click()
             assert page.locator("#sparse-editor-panel").is_visible()
             page.locator("#sparse-list-btn").click()
-            assert "src/auth/**" in (page.locator("#command-output-pre").text_content() or "")
+            sparse_list_out = page.locator("#command-output-pre").text_content() or ""
+            assert "src/auth/**" in sparse_list_out and '"command": "git sparse list"' in sparse_list_out
             page.locator("#sparse-pattern-input").fill("Cargo.toml")
             page.locator("#sparse-add-btn").click()
+            assert '"command": "git sparse add"' in (page.locator("#command-output-pre").text_content() or "")
             assert page.locator(".file-row.is-sparse-filtered").count() == 0
             page.locator("#sparse-disable-btn").click()
+            assert '"command": "git sparse disable"' in (page.locator("#command-output-pre").text_content() or "")
             assert "SPARSE: full tree" in (page.locator("#sparse-summary-text").text_content() or "")
             page.locator("#sparse-init-btn").click()
+            assert '"command": "git sparse init"' in (page.locator("#command-output-pre").text_content() or "")
             page.locator("#sparse-pattern-input").fill("src/auth/**")
             page.locator("#sparse-set-btn").click()
+            assert '"command": "git sparse set"' in (page.locator("#command-output-pre").text_content() or "")
             assert page.locator(".file-row[data-file='Cargo.toml'].is-sparse-filtered").count() == 1
             page.locator("#sparse-edit-toggle").click()
 

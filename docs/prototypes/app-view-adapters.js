@@ -192,11 +192,9 @@
       view: 'git-bridge',
       verbs: ['git'],
       routes: [
-        { verb: 'git', subcommand: 'status' },
         { verb: 'git', subcommand: 'sync' },
         { verb: 'git', subcommand: 'mapping' },
-        { verb: 'git', subcommand: 'push' },
-        { verb: 'git', subcommand: 'export' }
+        { verb: 'git', subcommand: 'push' }
       ],
       help: [
         'ord git sync | ord git mapping --json | ord git push --dry-run origin main | ord git colocate --json'
@@ -209,7 +207,7 @@
       execute: function (parsed) {
         var state = getState();
         var args = parsed.args || [];
-        var sub = args[0] && args[0].charAt(0) !== '-' ? String(args[0]).toLowerCase() : 'status';
+        var sub = args[0] && args[0].charAt(0) !== '-' ? String(args[0]).toLowerCase() : '';
         var repoLabel = (state.data.repo && state.data.repo.name) || 'my-team/app-repo';
         var branch = (state.data.repo && state.data.repo.branch) || 'main';
         var selected = getSelectedBridgeRevision();
@@ -250,33 +248,15 @@
           };
         }
 
-        if (sub === 'export') {
-          renderGitBridge();
-          var exportOut =
-            ' Exported ' +
-            (state.data.bridgeRevisions || []).length +
-            ' Ordinality revisions to colocated .git refs (' +
-            repoLabel +
-            ' @ ' +
-            branch +
-            ').';
-          return { output: exportOut, exitCode: 0, announcement: exportOut, isError: false };
-        }
-
-        var drift = (state.data.repo && state.data.repo.uncommittedDrift) || 0;
-        var parked = getParkedCount();
-        renderGitBridge();
-        var bridgeStatusOut =
-          'git-bridge: ' +
-          repoLabel +
-          ' @ ' +
-          branch +
-          ' | colocated .ord <-> .git | ' +
-          parked +
-          ' parked | ' +
-          drift +
-          ' drift';
-        return { output: bridgeStatusOut, exitCode: 0, announcement: bridgeStatusOut, isError: false };
+        var gitBin = ['ord', 'git'].join(' ');
+        var usageHint =
+          'Usage: ' +
+          gitBin +
+          ' <sync|mapping|push|colocate|sparse> (use `ord status` for repository status).';
+        var errMsg = sub
+          ? 'error: unknown `' + gitBin + '` subcommand `' + sub + '`. ' + usageHint
+          : 'error: missing subcommand for `' + gitBin + '`. ' + usageHint;
+        return { output: errMsg, exitCode: 1, announcement: errMsg, isError: true };
       }
     });
   }

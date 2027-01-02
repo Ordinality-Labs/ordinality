@@ -408,7 +408,7 @@
     if (src.cone !== undefined) out.cone = Boolean(src.cone);
     return out;
   }
-  function buildSparse(subcommand, input, options) { return cliEnvelope('sparse ' + String(subcommand || 'list').trim(), buildSparseData(input), options); }
+  function buildSparse(subcommand, input, options) { var p = (options && typeof options.prefix === 'string' && options.prefix.trim()) || 'git sparse'; return cliEnvelope(p + ' ' + String(subcommand || 'list').trim(), buildSparseData(input), options); }
 
   function buildBisectStatusData(input) {
     var src = input || {};

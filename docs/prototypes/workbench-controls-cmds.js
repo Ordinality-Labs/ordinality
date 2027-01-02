@@ -153,18 +153,24 @@
     return false;
   }
 
-  function handleSparse(host, ui, args) {
+  function handleSparse(host, ui, args, prefix) {
     var ws = host.getActiveWorkspace();
     var sub = args[0] || 'list';
+    var cmdPrefix = prefix || 'git sparse';
+    var isDeprecated = cmdPrefix === 'sparse';
+    var envOpts = { pretty: true, prefix: cmdPrefix };
+    var warnNote = isDeprecated
+      ? ' Warning: `' + ['ord', 'sparse'].join(' ') + '` is deprecated; use `' + ['ord', 'git', 'sparse'].join(' ') + '` instead.'
+      : '';
     if (sub === 'init') {
       ws.sparse.enabled = true;
       ws.sparse.cone = args.indexOf('--no-cone') === -1;
       ui.renderSparseStrip();
       host.renderFileTree();
       host.setCommandOutput(
-        global.OrdCliEnvelope.buildSparse('init', { enabled: true, cone: ws.sparse.cone, patterns: ws.sparse.patterns }, { pretty: true }),
+        global.OrdCliEnvelope.buildSparse('init', { enabled: true, cone: ws.sparse.cone, patterns: ws.sparse.patterns }, envOpts),
         0,
-        'Initialized sparse checkout.'
+        'Initialized sparse checkout.' + warnNote
       );
       return true;
     }
@@ -184,17 +190,17 @@
       ui.renderSparseStrip();
       host.renderFileTree();
       host.setCommandOutput(
-        global.OrdCliEnvelope.buildSparse(sub, { enabled: true, patterns: ws.sparse.patterns }, { pretty: true }),
+        global.OrdCliEnvelope.buildSparse(sub, { enabled: true, patterns: ws.sparse.patterns }, envOpts),
         0,
-        'Sparse filter updated: ' + ws.sparse.patterns.join(', ') + '.'
+        'Sparse filter updated: ' + ws.sparse.patterns.join(', ') + '.' + warnNote
       );
       return true;
     }
     if (sub === 'list') {
       host.setCommandOutput(
-        global.OrdCliEnvelope.buildSparse('list', { enabled: ws.sparse.enabled, patterns: ws.sparse.patterns }, { pretty: true }),
+        global.OrdCliEnvelope.buildSparse('list', { enabled: ws.sparse.enabled, patterns: ws.sparse.patterns }, envOpts),
         0,
-        'Listed ' + ws.sparse.patterns.length + ' sparse patterns.'
+        'Listed ' + ws.sparse.patterns.length + ' sparse patterns.' + warnNote
       );
       return true;
     }
@@ -204,9 +210,9 @@
       ui.renderSparseStrip();
       host.renderFileTree();
       host.setCommandOutput(
-        global.OrdCliEnvelope.buildSparse('disable', { enabled: false, patterns: [] }, { pretty: true }),
+        global.OrdCliEnvelope.buildSparse('disable', { enabled: false, patterns: [] }, envOpts),
         0,
-        'Disabled sparse checkout; full working tree visible.'
+        'Disabled sparse checkout; full working tree visible.' + warnNote
       );
       return true;
     }
@@ -386,9 +392,8 @@
     var family = tokens[1];
     var args = tokens.slice(2);
     if (family === 'workspace') return handleWorkspace(host, ui, args);
-    if (family === 'git' && args[0] === 'sparse') return handleSparse(host, ui, args.slice(1));
-    if (family === 'sparse') return handleSparse(host, ui, args);
-    if (family === 'git' && args[0] === 'sparse') return handleSparse(host, ui, args.slice(1));
+    if (family === 'git' && args[0] === 'sparse') return handleSparse(host, ui, args.slice(1), 'git sparse');
+    if (family === 'sparse') return handleSparse(host, ui, args, 'sparse');
     if (family === 'stash' || family === 'shelve') return handleStashOrShelve(host, ui, family, args);
     if (family === 'bisect') return handleBisect(host, ui, args);
     if (global.OrdBranchesHistory && typeof global.OrdBranchesHistory.handleCommand === 'function') {
