@@ -588,23 +588,53 @@ for (const button of document.querySelectorAll('.copy')) {
 const stickyMasthead = document.querySelector('header.masthead');
 if (stickyMasthead && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
   const root = document.documentElement;
-  const syncMastheadOffset = () => {
-    if (!root || !root.style || typeof stickyMasthead.getBoundingClientRect !== 'function') return;
+  const syncMastheadOffset = observedHeight => {
+    if (!root || !root.style) return;
     const pos = window.getComputedStyle(stickyMasthead).position;
     if (pos !== 'sticky' && pos !== 'fixed') {
       root.style.removeProperty('--sticky-header-offset');
       return;
     }
-    const height = Math.ceil(stickyMasthead.getBoundingClientRect().height);
+    const rawHeight =
+      typeof observedHeight === 'number' && Number.isFinite(observedHeight)
+        ? observedHeight
+        : (typeof stickyMasthead.getBoundingClientRect === 'function'
+          ? stickyMasthead.getBoundingClientRect().height
+          : 0);
+    const height = Math.ceil(rawHeight);
     if (height > 0) {
       root.style.setProperty('--sticky-header-offset', `${height + 15}px`);
     }
   };
-  syncMastheadOffset();
+  const scheduleFrame =
+    typeof window.requestAnimationFrame === 'function'
+      ? window.requestAnimationFrame.bind(window)
+      : null;
+  let syncScheduled = false;
+  const scheduleMastheadSync = () => {
+    if (!scheduleFrame || syncScheduled) return;
+    syncScheduled = true;
+    scheduleFrame(() => {
+      syncScheduled = false;
+      syncMastheadOffset();
+    });
+  };
   if (typeof ResizeObserver === 'function') {
-    new ResizeObserver(syncMastheadOffset).observe(stickyMasthead);
+    new ResizeObserver(entries => {
+      const entry = Array.isArray(entries) ? entries[entries.length - 1] : null;
+      const borderBox = Array.isArray(entry?.borderBoxSize)
+        ? entry.borderBoxSize[0]
+        : entry?.borderBoxSize;
+      const observedHeight =
+        typeof borderBox?.blockSize === 'number'
+          ? borderBox.blockSize
+          : entry?.contentRect?.height;
+      syncMastheadOffset(observedHeight);
+    }).observe(stickyMasthead);
+  } else {
+    scheduleMastheadSync();
   }
   if (typeof window.addEventListener === 'function') {
-    window.addEventListener('resize', syncMastheadOffset);
+    window.addEventListener('resize', scheduleMastheadSync);
   }
 }
