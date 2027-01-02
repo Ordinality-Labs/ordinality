@@ -4,6 +4,7 @@ set -euo pipefail
 [[ -z "${SCOPE_WINDOWS_FAULT+x}" ]] && { [[ "${SCOPE_WINDOWS_RUST:-false}" == "true" ]] && SCOPE_WINDOWS_FAULT="${SCOPE_FAULT:-false}" || SCOPE_WINDOWS_FAULT="false"; }
 [[ -z "${SCOPE_WINDOWS_NO_DEFAULT+x}" ]] && { [[ "${SCOPE_WINDOWS_RUST:-false}" == "true" ]] && SCOPE_WINDOWS_NO_DEFAULT="${SCOPE_NO_DEFAULT:-false}" || SCOPE_WINDOWS_NO_DEFAULT="false"; }
 [[ -z "${SCOPE_WINDOWS_PR_CORE+x}" ]] && SCOPE_WINDOWS_PR_CORE="${SCOPE_WINDOWS_RUST:-false}"
+[[ -z "${SCOPE_WINDOWS_STATIC+x}" ]] && SCOPE_WINDOWS_STATIC="${SCOPE_WINDOWS_RUST:-false}"
 
 is_ok() { [[ "$1" == "skipped" || "$1" == "success" ]]; }
 all_ok() { for r in "$@"; do is_ok "$r" || return 1; done; }
@@ -11,7 +12,7 @@ req_ok() { [[ "$1" == "true" ]] && [[ "$2" == "success" ]] || { [[ "$1" != "true
 chk_bool() { for p in "$@"; do local k="${p%%:*}" v="${p#*:}"; [[ "$v" == "true" || "$v" == "false" ]] || { echo "Invalid Windows scope flag $k='$v'."; exit 1; }; done; }
 chk_job() { local req="$1" j="$2" r="$3"; if [[ "$req" == "true" ]]; then [[ "$r" == "success" ]] || { echo "$j failed, was cancelled, or was unexpectedly skipped (result=$r)."; failed=1; }; else is_ok "$r" || { echo "$j failed or was cancelled (result=$r)."; failed=1; }; fi; }
 
-echo "scope result: ${SCOPE_RESULT:-success} (skip=${SCOPE_SKIP:-false}, windows_rust=${SCOPE_WINDOWS_RUST:-}, windows_pr_core=$SCOPE_WINDOWS_PR_CORE, binary_replay=${SCOPE_BINARY_REPLAY:-}, static_scripts=${SCOPE_STATIC_SCRIPTS:-}, sentry_sidecar=${SCOPE_SENTRY_SIDECAR:-}, tier=${SCOPE_TIER:-}, event=${EVENT_NAME:-}, full_ci=${FULL_CI:-}, cache_pruning=${SCOPE_CACHE_PRUNING:-}, fault=${SCOPE_FAULT:-}, no_default=${SCOPE_NO_DEFAULT:-}, windows_fault=$SCOPE_WINDOWS_FAULT, windows_no_default=$SCOPE_WINDOWS_NO_DEFAULT, e5=${SCOPE_E5:-}, doctest=${SCOPE_DOCTEST:-}, lanes=${WINDOWS_SECONDARY_LANES:-})"
+echo "scope result: ${SCOPE_RESULT:-success} (skip=${SCOPE_SKIP:-false}, windows_rust=${SCOPE_WINDOWS_RUST:-}, windows_pr_core=$SCOPE_WINDOWS_PR_CORE, windows_static=$SCOPE_WINDOWS_STATIC, binary_replay=${SCOPE_BINARY_REPLAY:-}, static_scripts=${SCOPE_STATIC_SCRIPTS:-}, sentry_sidecar=${SCOPE_SENTRY_SIDECAR:-}, tier=${SCOPE_TIER:-}, event=${EVENT_NAME:-}, full_ci=${FULL_CI:-}, cache_pruning=${SCOPE_CACHE_PRUNING:-}, fault=${SCOPE_FAULT:-}, no_default=${SCOPE_NO_DEFAULT:-}, windows_fault=$SCOPE_WINDOWS_FAULT, windows_no_default=$SCOPE_WINDOWS_NO_DEFAULT, e5=${SCOPE_E5:-}, doctest=${SCOPE_DOCTEST:-}, lanes=${WINDOWS_SECONDARY_LANES:-})"
 
 for p in \
   "windows_build:${WINDOWS_BUILD_RESULT:-skipped}" \
@@ -66,7 +67,7 @@ elif [[ "${SCOPE_WINDOWS_RUST:-}" != "true" ]]; then
   exit 1
 fi
 
-chk_bool "fault:${SCOPE_FAULT:-}" "no_default:${SCOPE_NO_DEFAULT:-}" "windows_fault:$SCOPE_WINDOWS_FAULT" "windows_no_default:$SCOPE_WINDOWS_NO_DEFAULT" "windows_pr_core:$SCOPE_WINDOWS_PR_CORE" "e5:${SCOPE_E5:-}" "doctest:${SCOPE_DOCTEST:-}"
+chk_bool "fault:${SCOPE_FAULT:-}" "no_default:${SCOPE_NO_DEFAULT:-}" "windows_fault:$SCOPE_WINDOWS_FAULT" "windows_no_default:$SCOPE_WINDOWS_NO_DEFAULT" "windows_pr_core:$SCOPE_WINDOWS_PR_CORE" "windows_static:$SCOPE_WINDOWS_STATIC" "e5:${SCOPE_E5:-}" "doctest:${SCOPE_DOCTEST:-}"
 failed=0
 req_e5=false; [[ "${SCOPE_E5:-}" == "true" || "${SCOPE_BINARY_REPLAY:-}" == "true" ]] && req_e5=true
 chk_job "$req_e5" windows_e5 "${WINDOWS_E5_RESULT:-skipped}"
@@ -78,7 +79,8 @@ chk_job "$req_nd" windows_secondary_no_default_build "${WINDOWS_SECONDARY_NO_DEF
 chk_job "$req_nd" windows_secondary_no_default_shard "${WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT:-skipped}"
 req_full=true; [[ "$std_pr" == "true" ]] && req_full=false
 chk_job "$req_full" windows_build "${WINDOWS_BUILD_RESULT:-skipped}"
-chk_job true windows_static "${WINDOWS_STATIC_RESULT:-skipped}"
+req_static=true; [[ "$std_pr" == "true" && "$SCOPE_WINDOWS_STATIC" != "true" ]] && req_static=false
+chk_job "$req_static" windows_static "${WINDOWS_STATIC_RESULT:-skipped}"
 req_pr_core=false; [[ "$std_pr" == "true" && "$SCOPE_WINDOWS_PR_CORE" == "true" ]] && req_pr_core=true
 chk_job "$req_pr_core" windows_pr_core_build "${WINDOWS_PR_CORE_BUILD_RESULT:-skipped}"
 chk_job "$req_pr_core" windows_pr_core_shard "${WINDOWS_PR_CORE_SHARD_RESULT:-skipped}"
