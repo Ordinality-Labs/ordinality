@@ -17,10 +17,13 @@ mod diagnostics_tests;
 mod http_keepalive;
 mod http_safety;
 mod iam;
+mod iam_cache;
 mod iam_helpers;
 mod iam_license;
 #[cfg(test)]
 mod iam_license_tests;
+#[cfg(test)]
+mod iam_offlock_tests;
 mod iam_types;
 mod jwks_cache;
 mod license_install;
