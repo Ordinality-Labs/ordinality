@@ -13,7 +13,7 @@ Dependency-light Neovim 0.10+ Lua plugin for [Ordinality](https://github.com/Ord
 
 - Neovim `0.10+` (`vim.system`, `vim.json`)
 - `ord` CLI on your `PATH` (or configured via `executable`)
-- Optional: [`telescope.nvim`](https://github.com/nvim-telescope/telescope.nvim) or [`fzf-lua`](https://github.com/ibhagwan/fzf-lua) for fuzzy revision pickers (falls back to built-in `vim.ui.select` when neither is installed)
+- Optional: [`telescope.nvim`](https://github.com/nvim-telescope/telescope.nvim), [`fzf-lua`](https://github.com/ibhagwan/fzf-lua), or [`snacks.nvim`](https://github.com/folke/snacks.nvim) (`Snacks.picker`) for fuzzy revision/branch pickers with live async previews and quick actions (falls back to built-in `vim.ui.select` when none are installed)
 
 ## Installation
 
@@ -28,7 +28,15 @@ Dependency-light Neovim 0.10+ Lua plugin for [Ordinality](https://github.com/Ord
       executable = "ord",
       lock_timeout = "5s",
       log_limit = 50,
-      picker = "auto", -- "auto" | "telescope" | "fzf-lua" | "select"
+      picker = "auto", -- "auto" | "telescope" | "fzf-lua" | "snacks" | "select"
+      pickers = {
+        preview = true,
+        actions = {
+          details = "<C-o>",
+          evolog = "<C-e>",
+          yank = "<C-y>",
+        },
+      },
       blame = {
         mode = "all", -- "all" | "current_line"
         relative_time = true,
@@ -65,7 +73,7 @@ ln -s /path/to/ordinality/editors/neovim ~/.local/share/nvim/site/pack/ordinalit
 | `:OrdDescribe [message]` | Update the active revision description via `ord describe -m <msg> --json` |
 | `:OrdSwitch [target]` | Switch to a branch or revision; opens the branch picker when called without arguments |
 | `:OrdUndo [op_id]` | Preview via `--dry-run` and confirm undo when called without an operation ID, or undo a specific operation ID |
-| `:OrdPick` | Fuzzy-pick a revision via Telescope, fzf-lua, or `vim.ui.select` |
+| `:OrdPick` | Fuzzy-pick a revision via Telescope, fzf-lua, `Snacks.picker`, or `vim.ui.select` with live previews and quick actions (`<C-o>` details, `<C-e>` evolog, `<C-y>` yank ID) |
 | `:checkhealth ordinality` | Verify Neovim 0.10+, `ord` binary version, enclosing `.ord` repository, and optional picker availability |
 
 ## Statusline Integration

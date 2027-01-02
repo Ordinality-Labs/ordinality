@@ -5,7 +5,15 @@ M.defaults = {
   lock_timeout = "5s",
   log_limit = 50,
   status_debounce_ms = 100,
-  picker = "auto", -- "auto" | "telescope" | "fzf-lua" | "select"
+  picker = "auto", -- "auto" | "telescope" | "fzf-lua" | "snacks" | "select"
+  pickers = {
+    preview = true,
+    actions = {
+      details = "<C-o>",
+      evolog = "<C-e>",
+      yank = "<C-y>",
+    },
+  },
   blame = {
     highlight = "Comment",
     prefix = "  ",

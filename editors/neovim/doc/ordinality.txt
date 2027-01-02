@@ -31,6 +31,7 @@ extmarks). All repository reads and mutations execute asynchronously via
 Optional integrations (auto-detected when `picker = "auto"`):
 - `telescope.nvim`
 - `fzf-lua`
+- `snacks.nvim` (`Snacks.picker`)
 
 ==============================================================================
 3. SETUP & CONFIGURATION                                    *ordinality-setup*
@@ -42,7 +43,15 @@ Call `require("ordinality").setup(opts)` in your Neovim configuration: >lua
     lock_timeout = "5s",
     log_limit = 50,
     status_debounce_ms = 100,
-    picker = "auto", -- "auto" | "telescope" | "fzf-lua" | "select"
+    picker = "auto", -- "auto" | "telescope" | "fzf-lua" | "snacks" | "select"
+    pickers = {
+      preview = true,
+      actions = {
+        details = "<C-o>",
+        evolog = "<C-e>",
+        yank = "<C-y>",
+      },
+    },
     blame = {
       highlight = "Comment",
       prefix = "  ",
@@ -90,8 +99,9 @@ Inspection & Navigation ~
                                                                      *:OrdOps*
 :OrdOps [limit]         Open the operation log browser (`ord op log`).
                                                                     *:OrdPick*
-:OrdPick                Pick a revision via Telescope, fzf-lua, or
-                        `vim.ui.select` and switch to it.
+:OrdPick                Pick a revision via Telescope, fzf-lua, Snacks.picker,
+                        or `vim.ui.select` (with live async previews and
+                        `<C-o>` details / `<C-e>` evolog / `<C-y>` yank).
 
 Gutter Signs & Hunks ~
                                                                    *:OrdSigns*
@@ -241,7 +251,7 @@ override them cleanly:
 Run `:checkhealth ordinality` to verify:
 - Neovim version >= 0.10
 - Configured `ord` executable availability and version
-- Optional picker availability (`telescope.nvim`, `fzf-lua`)
+- Optional picker availability (`telescope.nvim`, `fzf-lua`, `snacks.picker`)
 - Whether the current directory is inside an `.ord` repository
 
 vim:tw=78:ts=8:ft=help:norl:

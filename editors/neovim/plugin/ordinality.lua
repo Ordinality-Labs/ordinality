@@ -69,7 +69,7 @@ vim.api.nvim_create_user_command("OrdPick", function()
       ord().switch_async(rev.revision, { detach = true })
     end
   end, { prompt = "Switch to Ordinality Revision" })
-end, { desc = "Pick a revision (Telescope / fzf-lua / vim.ui.select)" })
+end, { desc = "Pick a revision (Telescope / fzf-lua / Snacks.picker / vim.ui.select)" })
 
 local function current_rel_path()
   local o = ord()
