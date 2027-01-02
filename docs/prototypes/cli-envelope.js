@@ -12,118 +12,56 @@
   var MIB_BYTES = 1024 * 1024;
 
   var UNSUPPORTED_JSON_COMMANDS = {
-    'split -p': true,
-    'split --patch': true,
+    'split -p': true, 'split --patch': true,
     completions: true,
-    'git lfs': true,
-    'git submodule': true
+    'git lfs': true, 'git submodule': true
   };
-
   var HOSTED_INNER_SCHEMAS = {
-    'hosted preview': 'ordinality.hosted-enrollment-preview.v1',
-    'hosted policy-import': 'ordinality.hosted-policy-import.v1',
-    'hosted login': 'ordinality.hosted-login.v1',
-    'hosted policy-pull': 'ordinality.hosted-policy-pull.v1',
-    'hosted proof-push': 'ordinality.hosted-proof-push.v1',
-    'hosted sync-status': 'ordinality.hosted-sync-status.v1'
+    'hosted preview': 'ordinality.hosted-enrollment-preview.v1', 'hosted policy-import': 'ordinality.hosted-policy-import.v1',
+    'hosted login': 'ordinality.hosted-login.v1', 'hosted policy-pull': 'ordinality.hosted-policy-pull.v1',
+    'hosted proof-push': 'ordinality.hosted-proof-push.v1', 'hosted sync-status': 'ordinality.hosted-sync-status.v1'
   };
-
-  function normalizeCommand(command) {
-    return String(command || '')
-      .trim()
-      .replace(/^\$\s*/, '')
-      .replace(/^ord\s+/, '')
-      .replace(/\s+/g, ' ');
-  }
-
-  function supportsJson(command) {
-    var cmd = normalizeCommand(command);
-    if (!cmd) return false;
-    if (UNSUPPORTED_JSON_COMMANDS[cmd]) return false;
-    return true;
-  }
-
-  function serialize(obj, options) {
-    var pretty = options && (options === true || options.pretty);
-    return pretty ? JSON.stringify(obj, null, 2) : JSON.stringify(obj);
-  }
-
+  function normalizeCommand(command) { return String(command || '').trim().replace(/^\$\s*/, '').replace(/^ord\s+/, '').replace(/\s+/g, ' '); }
+  function supportsJson(command) { var cmd = normalizeCommand(command); return Boolean(cmd && !UNSUPPORTED_JSON_COMMANDS[cmd]); }
+  function serialize(obj, options) { var pretty = options && (options === true || options.pretty); return pretty ? JSON.stringify(obj, null, 2) : JSON.stringify(obj); }
   function cliErrorEnvelope(command, kind, message, hint, options) {
-    var cmd = normalizeCommand(command) || String(command || '');
-    var errObj = { kind: String(kind || 'cli_error'), message: String(message || 'command failed') };
+    var cmd = normalizeCommand(command) || String(command || ''), errObj = { kind: String(kind || 'cli_error'), message: String(message || 'command failed') };
     if (typeof hint === 'string' && hint.length > 0) errObj.hint = hint;
     return serialize({ schema: SCHEMA, command: cmd, ok: false, error: errObj }, options);
   }
-
   function cliEnvelope(command, data, options) {
     var cmd = normalizeCommand(command);
     if (!supportsJson(cmd)) {
       var label = cmd || String(command || '');
-      return cliErrorEnvelope(
-        label,
-        'json_unsupported',
-        "'ord " + label + "' does not support --json output",
-        "Run 'ord " + label + "' without --json for human-readable output.",
-        options
-      );
+      return cliErrorEnvelope(label, 'json_unsupported', "'ord " + label + "' does not support --json output", "Run 'ord " + label + "' without --json for human-readable output.", options);
     }
     return serialize({ schema: SCHEMA, command: cmd, ok: true, data: data === undefined ? null : data }, options);
   }
-
   function prettyEnvelope(raw) {
     if (!raw) return '';
-    try {
-      return JSON.stringify(JSON.parse(raw), null, 2);
-    } catch (_err) {
-      return String(raw);
-    }
+    try { return JSON.stringify(JSON.parse(raw), null, 2); } catch (_err) { return String(raw); }
   }
-
-  function shortPrefix(value, len) {
-    if (value === null || value === undefined) return null;
-    var s = String(value);
-    return s.length <= len ? s : s.slice(0, len);
-  }
+  function shortPrefix(value, len) { if (value === null || value === undefined) return null; var s = String(value); return s.length <= len ? s : s.slice(0, len); }
   function arrVal(v) { return Array.isArray(v) ? v : []; }
   function strArr(v) { return Array.isArray(v) ? v.map(String) : []; }
   function optVal(v) { return v !== undefined ? v : null; }
-  function buildCheckout(c) {
-    var o = c || {};
-    return { written: Number(o.written) || 0, removed: Number(o.removed) || 0, rescued: Number(o.rescued) || 0, unmaterialized: Number(o.unmaterialized) || 0, pending: Number(o.pending) || 0 };
-  }
+  function buildCheckout(c) { var o = c || {}; return { written: Number(o.written) || 0, removed: Number(o.removed) || 0, rescued: Number(o.rescued) || 0, unmaterialized: Number(o.unmaterialized) || 0, pending: Number(o.pending) || 0 }; }
 
   /* ── Typed Builders matching Rust CLI serializers ───────────────────────── */
 
   function buildStatusData(input) {
-    var src = input || {};
-    var wc = String(src.working_copy || 'ord-change-4091');
-    var parent = optVal(src.parent);
-    var changes = arrVal(src.changes).map(function (c) {
-      var item = { path: String(c.path || ''), kind: String(c.kind || 'modified') };
-      if (item.kind === 'modified') item.line_endings = c.line_endings || 'none';
-      return item;
-    });
-    var conflicts = arrVal(src.conflicts).map(function (c) {
-      return { path: String(c.path || ''), kind: String(c.kind || 'content'), origin: optVal(c.origin), current: String(c.current || 'file'), base: String(c.base || 'file'), other: String(c.other || 'file') };
-    });
-    var git = src.git === null
-      ? null
-      : src.git || {
-          status: 'active',
-          head: { state: 'attached', branch: String(src.branch || 'main'), oid: src.head_oid || '8f2a9c41e0b74d3a1c92f8015a3b6e2d9041c7f2', oid_prefix: shortPrefix(src.head_oid || '8f2a9c41e0b74d3a1c92f8015a3b6e2d9041c7f2', 12) },
-          parked_branches: arrVal(src.parked_branches), pending_index: Boolean(src.pending_index),
-          operation: optVal(src.operation), sparse_paths: arrVal(src.sparse_paths)
-        };
+    var src = input || {}, wc = String(src.working_copy || 'ord-change-4091'), parent = optVal(src.parent);
+    var changes = arrVal(src.changes).map(function (c) { var item = { path: String(c.path || ''), kind: String(c.kind || 'modified') }; if (item.kind === 'modified') item.line_endings = c.line_endings || 'none'; return item; });
+    var conflicts = arrVal(src.conflicts).map(function (c) { return { path: String(c.path || ''), kind: String(c.kind || 'content'), origin: optVal(c.origin), current: String(c.current || 'file'), base: String(c.base || 'file'), other: String(c.other || 'file') }; });
+    var git = src.git === null ? null : src.git || { status: 'active', head: { state: 'attached', branch: String(src.branch || 'main'), oid: src.head_oid || '8f2a9c41e0b74d3a1c92f8015a3b6e2d9041c7f2', oid_prefix: shortPrefix(src.head_oid || '8f2a9c41e0b74d3a1c92f8015a3b6e2d9041c7f2', 12) }, parked_branches: arrVal(src.parked_branches), pending_index: Boolean(src.pending_index), operation: optVal(src.operation), sparse_paths: arrVal(src.sparse_paths) };
     return {
-      working_copy: wc, working_copy_prefix: src.working_copy_prefix || shortPrefix(wc, 12),
-      parent: parent, parent_prefix: src.parent_prefix !== undefined ? src.parent_prefix : shortPrefix(parent, 12),
-      changes: changes, conflicts: conflicts, unmaterialized_paths: arrVal(src.unmaterialized_paths),
-      pending_paths: arrVal(src.pending_paths), too_large: arrVal(src.too_large), rescues: arrVal(src.rescues),
-      portability_warnings: arrVal(src.portability_warnings), git: git, bisect: optVal(src.bisect),
-      rebase: optVal(src.rebase), warnings: arrVal(src.warnings)
+      working_copy: wc, working_copy_prefix: src.working_copy_prefix || shortPrefix(wc, 12), parent: parent,
+      parent_prefix: src.parent_prefix !== undefined ? src.parent_prefix : shortPrefix(parent, 12),
+      changes: changes, conflicts: conflicts, unmaterialized_paths: arrVal(src.unmaterialized_paths), pending_paths: arrVal(src.pending_paths),
+      too_large: arrVal(src.too_large), rescues: arrVal(src.rescues), portability_warnings: arrVal(src.portability_warnings),
+      git: git, bisect: optVal(src.bisect), rebase: optVal(src.rebase), warnings: arrVal(src.warnings)
     };
   }
-
   function buildStatus(input, options) { return cliEnvelope('status', buildStatusData(input), options); }
 
   /* @cli-envelope-builders-start */
@@ -134,58 +72,27 @@
     EVIDENCE_CATEGORIES.forEach(function (c) { evStatuses[c] = 'present_unverified'; });
     return {
       diagnostic_only: true, schema: 'pqvcs/change-proof/v1',
-      ids: {
-        bundle_id: idsSrc.bundle_id || src.bundle_id || null,
-        proof_digest: idsSrc.proof_digest || src.proof_digest || 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
-        repository_id: idsSrc.repository_id || src.repository_id || '9a40f1c8e2b74d3a1c92f8015a3b6e2d',
-        change_id: idsSrc.change_id || src.change_id || null,
-        proposal_digest: idsSrc.proposal_digest || src.proposal_digest || null,
-        warrant_id: idsSrc.warrant_id !== undefined ? idsSrc.warrant_id : (src.warrant_id || null)
-      },
-      evidence_statuses: evStatuses,
-      producer_status_claim: src.producer_status_claim || 'local-ordinal-status',
+      ids: { bundle_id: idsSrc.bundle_id || src.bundle_id || null, proof_digest: idsSrc.proof_digest || src.proof_digest || 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90', repository_id: idsSrc.repository_id || src.repository_id || '9a40f1c8e2b74d3a1c92f8015a3b6e2d', change_id: idsSrc.change_id || src.change_id || null, proposal_digest: idsSrc.proposal_digest || src.proposal_digest || null, warrant_id: idsSrc.warrant_id !== undefined ? idsSrc.warrant_id : (src.warrant_id || null) },
+      evidence_statuses: evStatuses, producer_status_claim: src.producer_status_claim || 'local-ordinal-status',
       warrant_scope: { present: src.warrant_present !== undefined ? Boolean(src.warrant_present) : true, paths: paths },
-      publication: {
-        kind: pubSrc.kind || 'git-colocation', target_ref: pubSrc.target_ref || 'refs/heads/main',
-        before_git_head: pubSrc.before_git_head || null, after_git_commit: pubSrc.after_git_commit || null,
-        git_tree: pubSrc.git_tree || null, ordinal_head: pubSrc.ordinal_head || null,
-        mapping_record: pubSrc.mapping_record || null, receipt: pubSrc.receipt || null,
-        reread: pubSrc.reread !== undefined ? Boolean(pubSrc.reread) : true,
-        producer_status: pubSrc.producer_status || 'published'
-      },
+      publication: { kind: pubSrc.kind || 'git-colocation', target_ref: pubSrc.target_ref || 'refs/heads/main', before_git_head: pubSrc.before_git_head || null, after_git_commit: pubSrc.after_git_commit || null, git_tree: pubSrc.git_tree || null, ordinal_head: pubSrc.ordinal_head || null, mapping_record: pubSrc.mapping_record || null, receipt: pubSrc.receipt || null, reread: pubSrc.reread !== undefined ? Boolean(pubSrc.reread) : true, producer_status: pubSrc.producer_status || 'published' },
       first_refusal: src.first_refusal || null
     };
   }
-
   function buildProofShow(input, options) { return cliEnvelope('proof show', buildProofShowData(input), options); }
 
   var PROOF_VERIFY_CONTRACT = 'pqvcs/read-only-verifier-contract/v1';
   var EVIDENCE_CATEGORIES = ['repository', 'proposal', 'policy', 'warrant', 'authorization', 'integration', 'durability', 'publication'];
-  var PROOF_BUDGET_DEFAULTS = {
-    max_bytes: 268435456, max_framed_items: 65536, max_paths: 4096,
-    max_objects: 4096, max_path_bytes: 4096, max_path_segment_bytes: 255,
-    max_nesting: 32, max_proof_path_nodes: 64, max_proof_work: 65536
-  };
-
+  var PROOF_BUDGET_DEFAULTS = { max_bytes: 268435456, max_framed_items: 65536, max_paths: 4096, max_objects: 4096, max_path_bytes: 4096, max_path_segment_bytes: 255, max_nesting: 32, max_proof_path_nodes: 64, max_proof_work: 65536 };
   function buildProofResourceBudget(override) {
-    var b = override && typeof override === 'object' ? override : {};
-    var out = {};
-    Object.keys(PROOF_BUDGET_DEFAULTS).forEach(function (k) {
-      out[k] = typeof b[k] === 'number' ? b[k] : PROOF_BUDGET_DEFAULTS[k];
-    });
+    var b = override && typeof override === 'object' ? override : {}, out = {};
+    Object.keys(PROOF_BUDGET_DEFAULTS).forEach(function (k) { out[k] = typeof b[k] === 'number' ? b[k] : PROOF_BUDGET_DEFAULTS[k]; });
     return out;
   }
-
   function buildProofInput(src) {
-    var inp = src.input && typeof src.input === 'object' ? src.input : {};
-    var isV2 = src.version === 'v2' || inp.format === 'pqvcs/change-proof/v2';
-    return {
-      format: typeof inp.format === 'string' ? inp.format : (isV2 ? 'pqvcs/change-proof/v2' : 'pqvcs/change-proof/v1'),
-      canonical: inp.canonical !== undefined ? Boolean(inp.canonical) : true,
-      digest_basis: typeof inp.digest_basis === 'string' ? inp.digest_basis : (isV2 ? 'pqvcs/change-proof/envelope-digest/v2' : 'pqvcs/change-proof/envelope-transport-digest/v1')
-    };
+    var inp = src.input && typeof src.input === 'object' ? src.input : {}, isV2 = src.version === 'v2' || inp.format === 'pqvcs/change-proof/v2';
+    return { format: typeof inp.format === 'string' ? inp.format : (isV2 ? 'pqvcs/change-proof/v2' : 'pqvcs/change-proof/v1'), canonical: inp.canonical !== undefined ? Boolean(inp.canonical) : true, digest_basis: typeof inp.digest_basis === 'string' ? inp.digest_basis : (isV2 ? 'pqvcs/change-proof/envelope-digest/v2' : 'pqvcs/change-proof/envelope-transport-digest/v1') };
   }
-
   function refusalEvidenceStatuses(field) {
     var f = String(field || '');
     if (f.indexOf('header.') === 0 || f.indexOf('envelope.') === 0) return EVIDENCE_CATEGORIES.map(function () { return 'not_checked'; });
@@ -193,15 +100,9 @@
     var idx = EVIDENCE_CATEGORIES.findIndex(function (cat) { return f.indexOf(cat + '.') === 0; });
     return EVIDENCE_CATEGORIES.map(function (_cat, i) { return idx === -1 ? 'not_checked' : (i < idx ? 'verified' : (i === idx ? 'refused' : 'not_checked')); });
   }
-
   function buildProofEvidence(override, defaultStatuses) {
-    var evSrc = override && typeof override === 'object' ? override : {};
-    var out = {};
-    EVIDENCE_CATEGORIES.forEach(function (cat, i) {
-      var val = evSrc[cat];
-      var status = (val && typeof val === 'object' && typeof val.status === 'string') ? val.status : (typeof val === 'string' ? val : defaultStatuses[i]);
-      out[cat] = { status: status };
-    });
+    var evSrc = override && typeof override === 'object' ? override : {}, out = {};
+    EVIDENCE_CATEGORIES.forEach(function (cat, i) { var val = evSrc[cat]; out[cat] = { status: (val && typeof val === 'object' && typeof val.status === 'string') ? val.status : (typeof val === 'string' ? val : defaultStatuses[i]) }; });
     return out;
   }
 
@@ -266,50 +167,27 @@
   function buildProofCreate(input, options) { return cliEnvelope('proof create', buildProofCreateData(input), options); }
 
   function computeRehearseTotals(candidates, pairs) {
-    var cleanDisjoint = 0;
-    var cleanOverlap = 0;
-    var conflict = 0;
-    var error = 0;
+    var cleanDisjoint = 0, cleanOverlap = 0, conflict = 0, error = 0;
     (pairs || []).forEach(function (pair) {
       if (pair.class === 'clean-disjoint' || pair.class === 'clean_disjoint') cleanDisjoint += 1;
       else if (pair.class === 'clean-overlap' || pair.class === 'clean_overlap') cleanOverlap += 1;
       else if (pair.class === 'conflict') conflict += 1;
       else if (pair.class === 'error') error += 1;
     });
-    return {
-      candidates: (candidates || []).length,
-      pairs: (pairs || []).length,
-      clean_disjoint: cleanDisjoint,
-      clean_overlap: cleanOverlap,
-      conflict: conflict,
-      error: error
-    };
+    return { candidates: (candidates || []).length, pairs: (pairs || []).length, clean_disjoint: cleanDisjoint, clean_overlap: cleanOverlap, conflict: conflict, error: error };
   }
 
   function buildRehearsePairsData(input) {
-    var src = input || {};
-    var baseSrc = src.base || {};
-    var candidates = Array.isArray(src.candidates) ? src.candidates : [];
-    var pairs = Array.isArray(src.pairs) ? src.pairs : [];
-    var capBytes = typeof src.overlay_cap_bytes === 'number'
-      ? src.overlay_cap_bytes
-      : Math.round((Number(src.overlay_cap_mib) || 64) * MIB_BYTES);
+    var src = input || {}, baseSrc = src.base || {}, candidates = arrVal(src.candidates), pairs = arrVal(src.pairs);
+    var capBytes = typeof src.overlay_cap_bytes === 'number' ? src.overlay_cap_bytes : Math.round((Number(src.overlay_cap_mib) || 64) * MIB_BYTES);
     return {
-      schema: 'pqvcs/rehearsal/v1',
-      stage: 'pairs',
-      base: {
-        head: String(baseSrc.head || 'sha384:0123456789abcdef'),
-        tree: String(baseSrc.tree || 'sha384:fedcba9876543210')
-      },
+      schema: 'pqvcs/rehearsal/v1', stage: 'pairs',
+      base: { head: String(baseSrc.head || 'sha384:0123456789abcdef'), tree: String(baseSrc.tree || 'sha384:fedcba9876543210') },
       complete: src.complete !== undefined ? Boolean(src.complete) : true,
       incomplete_reason: src.incomplete_reason !== undefined ? src.incomplete_reason : null,
-      overlay_cap_bytes: capBytes,
-      candidates: candidates,
-      pairs: pairs,
-      totals: src.totals || computeRehearseTotals(candidates, pairs)
+      overlay_cap_bytes: capBytes, candidates: candidates, pairs: pairs, totals: src.totals || computeRehearseTotals(candidates, pairs)
     };
   }
-
   function buildRehearsePairs(input, options) { return cliEnvelope('rehearse pairs', buildRehearsePairsData(input), options); }
 
   function buildRehearsePlanData(input) {
@@ -319,10 +197,92 @@
     else if (Array.isArray(src.steps)) pairsData.waves = src.steps;
     return pairsData;
   }
-
   function buildRehearsePlan(input, options) { return cliEnvelope('rehearse plan', buildRehearsePlanData(input), options); }
-  function buildRehearsePr(data, options) { return cliEnvelope('rehearse pr', data || {}, options); }
-  function buildPr(subcommand, data, options) { return cliEnvelope('pr ' + String(subcommand || 'list').trim(), data || {}, options); }
+
+  var REHEARSE_PR_DEPRECATION_WARNING = '`' + ['ord', 'rehearse', 'pr'].join(' ') + '` is deprecated; use `ord pr view` instead.';
+  function buildPrPlannedCommand(forge, sub, opts) {
+    var isGl = forge === 'gitlab', cmd = isGl ? ['glab', 'mr', sub, String(opts.number || 0)] : ['gh', 'pr', sub, String(opts.number || 0)];
+    if (opts.repo) cmd.push('--repo', String(opts.repo));
+    if (sub === 'merge') {
+      if (isGl) { if (opts.method === 'squash') cmd.push('--squash'); else if (opts.method === 'rebase') cmd.push('--rebase'); if (opts.delete_branch) cmd.push('--remove-source-branch'); if (opts.auto) cmd.push('--auto-merge'); }
+      else { cmd.push('--' + String(opts.method || 'merge')); if (opts.delete_branch) cmd.push('--delete-branch'); if (opts.auto) cmd.push('--auto'); }
+    }
+    return cmd;
+  }
+  function buildPrListData(input) {
+    var s = input || {};
+    return {
+      forge: String(s.forge || 'github'), repo: String(s.repo || ''), state: String(s.state || 'open'),
+      requests: arrVal(s.requests).map(function (it) {
+        var r = it || {};
+        return { number: Number(r.number) || 0, title: String(r.title || ''), state: String(r.state || 'open'), author: String(r.author || ''), base_ref: String(r.base_ref || r.base || ''), head_ref: String(r.head_ref || r.branch || ''), head_oid: String(r.head_oid || ''), url: String(r.url || '') };
+      })
+    };
+  }
+  function buildPrViewData(input) {
+    var s = input || {}, out = {
+      forge: String(s.forge || 'github'), repo: String(s.repo || ''), number: Number(s.number) || 0,
+      title: String(s.title || ''), state: String(s.state || 'open'), author: String(s.author || ''),
+      base_ref: String(s.base_ref || s.base || ''), head_ref: String(s.head_ref || s.head || s.branch || ''),
+      head_oid: String(s.head_oid || ''), url: String(s.url || ''), body: String(s.body || ''),
+      draft: Boolean(s.draft), diff: s.diff !== undefined && s.diff !== null ? String(s.diff) : null
+    };
+    var warnings = strArr(s.warnings);
+    if (warnings.length > 0) out.warnings = warnings;
+    return out;
+  }
+  function buildRehearsePrData(input) {
+    var data = buildPrViewData(input), warnings = arrVal(data.warnings).slice();
+    if (warnings.indexOf(REHEARSE_PR_DEPRECATION_WARNING) === -1) warnings.unshift(REHEARSE_PR_DEPRECATION_WARNING);
+    data.warnings = warnings;
+    return data;
+  }
+  function buildRehearsePr(input, options) { return cliEnvelope('rehearse pr', buildRehearsePrData(input), options); }
+  function normalizeCheckBucket(raw) {
+    var b = String(raw || '').trim().toLowerCase();
+    if (b === 'pass' || b === 'passed' || b === 'success') return 'pass';
+    if (b === 'fail' || b === 'failed' || b === 'failure' || b === 'error' || b === 'timed_out' || b === 'action_required') return 'fail';
+    if (b === 'skipping' || b === 'skipped' || b === 'neutral') return 'skipping';
+    if (b === 'cancel' || b === 'canceled' || b === 'cancelled') return 'cancel';
+    return 'pending';
+  }
+  function buildPrChecksData(input) {
+    var s = input || {}, counts = { pass: 0, fail: 0, pending: 0, skipping: 0, cancel: 0 };
+    var checks = arrVal(s.checks).map(function (c) {
+      var it = c || {}, bucket = normalizeCheckBucket(it.bucket || it.state || it.status);
+      counts[bucket] += 1;
+      var row = { name: String(it.name || ''), state: String(it.state || it.status || bucket), bucket: bucket, url: String(it.url || ''), job_id: optVal(it.job_id), run_id: optVal(it.run_id) };
+      if (it.failed_log && typeof it.failed_log === 'object') { var fl = it.failed_log; row.failed_log = { content: String(fl.content || ''), truncated: Boolean(fl.truncated), original_bytes: Number(fl.original_bytes) || 0, returned_bytes: Number(fl.returned_bytes) || 0, error: optVal(fl.error) }; }
+      return row;
+    });
+    var total = checks.length, overall = total === 0 ? 'none' : (counts.fail > 0 || counts.cancel > 0 ? 'fail' : (counts.pending > 0 ? 'pending' : 'pass'));
+    var out = { forge: String(s.forge || 'github'), repo: String(s.repo || ''), number: Number(s.number) || 0, summary: { summary: overall, total: total, pass: counts.pass, fail: counts.fail, pending: counts.pending, skipping: counts.skipping, cancel: counts.cancel }, checks: checks };
+    if (s.watched) { out.watched = true; out.timed_out = Boolean(s.timed_out); out.polls = Number(s.polls) || 1; }
+    return out;
+  }
+  function buildPrMergeData(input) {
+    var s = input || {}, dryRun = Boolean(s.dry_run);
+    var out = { forge: String(s.forge || 'github'), repo: String(s.repo || ''), number: Number(s.number) || 0, method: String(s.method || 'merge'), delete_branch: Boolean(s.delete_branch), auto: Boolean(s.auto), queue: Boolean(s.queue), dry_run: dryRun };
+    if (typeof s.outcome === 'string' && s.outcome.length > 0) out.outcome = s.outcome;
+    if (dryRun) out.command = Array.isArray(s.command) ? s.command.map(String) : buildPrPlannedCommand(out.forge, 'merge', out);
+    return out;
+  }
+  function buildPrCheckoutData(input) {
+    var s = input || {}, dryRun = Boolean(s.dry_run);
+    var out = { forge: String(s.forge || 'github'), repo: String(s.repo || ''), number: Number(s.number) || 0, dry_run: dryRun, isolated: Boolean(s.isolated), workspace: s.workspace !== undefined && s.workspace !== null ? String(s.workspace) : null, workspace_path: s.workspace_path !== undefined && s.workspace_path !== null ? String(s.workspace_path) : null, colocated_synced: Boolean(s.colocated_synced), warnings: strArr(s.warnings) };
+    if (dryRun) out.command = Array.isArray(s.command) ? s.command.map(String) : buildPrPlannedCommand(out.forge, 'checkout', out);
+    return out;
+  }
+  function buildPrData(subcommand, input) {
+    var sub = String(subcommand || 'list').trim();
+    if (sub === 'list') return buildPrListData(input);
+    if (sub === 'view') return buildPrViewData(input);
+    if (sub === 'checks') return buildPrChecksData(input);
+    if (sub === 'merge') return buildPrMergeData(input);
+    if (sub === 'checkout') return buildPrCheckoutData(input);
+    return input && typeof input === 'object' ? Object.assign({}, input) : {};
+  }
+  function buildPr(subcommand, input, options) { var sub = String(subcommand || 'list').trim(); return cliEnvelope('pr ' + sub, buildPrData(sub, input), options); }
 
   function buildDoctorCounts(counts) {
     var c = counts && typeof counts === 'object' ? counts : {};
@@ -761,7 +721,9 @@
     buildProofCreateData: buildProofCreateData, buildProofCreate: buildProofCreate,
     buildRehearsePairsData: buildRehearsePairsData, buildRehearsePairs: buildRehearsePairs,
     buildRehearsePlanData: buildRehearsePlanData, buildRehearsePlan: buildRehearsePlan,
-    buildRehearsePr: buildRehearsePr, buildPr: buildPr,
+    buildRehearsePrData: buildRehearsePrData, buildRehearsePr: buildRehearsePr,
+    buildPrListData: buildPrListData, buildPrViewData: buildPrViewData, buildPrChecksData: buildPrChecksData,
+    buildPrMergeData: buildPrMergeData, buildPrCheckoutData: buildPrCheckoutData, buildPrData: buildPrData, buildPr: buildPr,
     buildDoctorData: buildDoctorData, buildDoctor: buildDoctor,
     buildVerifyData: buildVerifyData, buildVerify: buildVerify,
     buildWhoData: buildWhoData, buildWho: buildWho,

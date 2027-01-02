@@ -294,3 +294,200 @@ if (pcDef) {
   assert(pcDef.data.git_mapping.branch === fx.git_mapping.branch, `buildProofCreate({}) git_mapping.branch must default to ${fx.git_mapping.branch}, got ${pcDef.data.git_mapping.branch}`);
 }
 """
+
+
+NODE_PR_CONTRACT_SCRIPT = r"""
+const rehearsePr = parseEnv(
+  env.buildRehearsePr({
+    forge: 'github',
+    repo: 'my-team/app-repo',
+    number: 1786,
+    title: 'Multi-forge PR workflow',
+    state: 'open',
+    author: 'reviewer',
+    base_ref: 'main',
+    head_ref: 'feat/pr-workflow',
+    head_oid: '8f2a9c41e0b74d3a1c92f8015a3b6e2d9041c7f2',
+    url: 'https://github.com/my-team/app-repo/pull/1786',
+    body: 'PR body',
+    draft: false,
+    diff: '--- a/f\n+++ b/f',
+    read_only: true,
+    clean_merge: true,
+    conflicts: 0,
+    objects_written: 0,
+    summary: 'invented'
+  }),
+  'rehearse pr'
+);
+if (rehearsePr) {
+  const d = rehearsePr.data;
+  for (const k of ['forge', 'repo', 'number', 'title', 'state', 'author', 'base_ref', 'head_ref', 'head_oid', 'url', 'body', 'draft', 'diff']) {
+    assert(k in d, `rehearse pr missing canonical view field ${k}`);
+  }
+  assert(
+    Array.isArray(d.warnings) && d.warnings.some((w) => w.includes('is deprecated; use `ord pr view` instead.')),
+    'rehearse pr must include deprecation warning recommending ord pr view'
+  );
+  for (const bad of ['read_only', 'clean_merge', 'conflicts', 'objects_written', 'summary', 'head', 'base', 'stack', 'proof_bundle', 'rehearsal']) {
+    assert(!(bad in d), `rehearse pr must not emit fabricated key ${bad}`);
+  }
+}
+
+const prList = parseEnv(
+  env.buildPr('list', {
+    forge: 'github',
+    repo: 'my-team/app-repo',
+    state: 'open',
+    prs: [],
+    cli: 'gh',
+    count: 1,
+    requests: [
+      {
+        number: 1786,
+        title: 'Multi-forge PR workflow',
+        state: 'open',
+        author: 'reviewer',
+        base_ref: 'main',
+        head_ref: 'feat/pr-workflow',
+        head_oid: '8f2a9c41',
+        url: 'https://github.com/my-team/app-repo/pull/1786',
+        branch: 'feat/pr-workflow',
+        stack: 'Stack 1/1',
+        proof_verified: true
+      }
+    ]
+  }),
+  'pr list'
+);
+if (prList) {
+  const d = prList.data;
+  assert(d.forge === 'github' && d.repo === 'my-team/app-repo' && d.state === 'open', 'pr list missing forge/repo/state');
+  assert(Array.isArray(d.requests) && d.requests.length === 1, 'pr list must emit requests array');
+  for (const bad of ['prs', 'cli', 'count']) {
+    assert(!(bad in d), `pr list must not emit fabricated key ${bad}`);
+  }
+  const r0 = d.requests[0];
+  for (const k of ['number', 'title', 'state', 'author', 'base_ref', 'head_ref', 'head_oid', 'url']) {
+    assert(k in r0, `pr list request missing canonical field ${k}`);
+  }
+  for (const bad of ['branch', 'base', 'stack', 'proof_verified']) {
+    assert(!(bad in r0), `pr list request must not emit fabricated key ${bad}`);
+  }
+}
+
+const prView = parseEnv(
+  env.buildPr('view', {
+    forge: 'github',
+    repo: 'my-team/app-repo',
+    number: 1786,
+    title: 'Multi-forge PR workflow',
+    state: 'open',
+    author: 'reviewer',
+    base_ref: 'main',
+    head_ref: 'feat/pr-workflow',
+    head_oid: '8f2a9c41',
+    url: 'https://github.com/my-team/app-repo/pull/1786',
+    body: 'Body text',
+    draft: false,
+    diff: null,
+    head: 'feat/pr-workflow',
+    base: 'main',
+    stack: 'Stack 2/2',
+    proof_bundle: '.ord/proofs/p.ocp',
+    rehearsal: { clean: true }
+  }),
+  'pr view'
+);
+if (prView) {
+  const d = prView.data;
+  for (const k of ['forge', 'repo', 'number', 'title', 'state', 'author', 'base_ref', 'head_ref', 'head_oid', 'url', 'body', 'draft', 'diff']) {
+    assert(k in d, `pr view missing canonical field ${k}`);
+  }
+  for (const bad of ['head', 'base', 'stack', 'proof_bundle', 'rehearsal']) {
+    assert(!(bad in d), `pr view must not emit fabricated key ${bad}`);
+  }
+}
+
+const prChecks = parseEnv(
+  env.buildPr('checks', {
+    forge: 'github',
+    repo: 'my-team/app-repo',
+    number: 1786,
+    checks: [
+      { name: 'cargo test', status: 'pass', duration: '18s', url: 'https://github.com/my-team/app-repo/pull/1786/checks' },
+      { name: 'ocp-verify', state: 'fail', bucket: 'fail', url: 'https://github.com/my-team/app-repo/pull/1786/checks', job_id: 'j1', run_id: 'r1' }
+    ]
+  }),
+  'pr checks'
+);
+if (prChecks) {
+  const d = prChecks.data;
+  assert(d.summary && d.summary.summary === 'fail' && d.summary.total === 2 && d.summary.pass === 1 && d.summary.fail === 1 && d.summary.pending === 0 && d.summary.skipping === 0 && d.summary.cancel === 0, 'pr checks summary mismatch');
+  assert(Array.isArray(d.checks) && d.checks.length === 2, 'pr checks missing checks array');
+  const c0 = d.checks[0];
+  for (const k of ['name', 'state', 'bucket', 'url', 'job_id', 'run_id']) {
+    assert(k in c0, `pr checks item missing canonical field ${k}`);
+  }
+  assert(!('status' in c0) && !('duration' in c0), 'pr checks item must not emit fabricated status/duration keys');
+}
+
+const prMergeDry = parseEnv(
+  env.buildPr('merge', {
+    forge: 'github',
+    repo: 'my-team/app-repo',
+    number: 1786,
+    method: 'squash',
+    delete_branch: true,
+    auto: false,
+    queue: false,
+    dry_run: true,
+    action: 'merge_dry_run',
+    target_base: 'main',
+    rehearsal_clean: true,
+    objects_written: 0
+  }),
+  'pr merge'
+);
+if (prMergeDry) {
+  const d = prMergeDry.data;
+  assert(d.forge === 'github' && d.repo === 'my-team/app-repo' && d.number === 1786 && d.method === 'squash' && d.delete_branch === true && d.auto === false && d.queue === false && d.dry_run === true, 'pr merge dry-run missing canonical fields');
+  assert(Array.isArray(d.command) && d.command.length > 0 && !('outcome' in d), 'pr merge dry-run must emit command and omit outcome');
+  for (const bad of ['action', 'target_base', 'rehearsal_clean', 'objects_written']) {
+    assert(!(bad in d), `pr merge must not emit fabricated key ${bad}`);
+  }
+}
+
+const prMergeLive = parseEnv(
+  env.buildPr('merge', {
+    forge: 'github',
+    repo: 'my-team/app-repo',
+    number: 1786,
+    method: 'merge',
+    dry_run: false,
+    outcome: 'merged'
+  }),
+  'pr merge'
+);
+if (prMergeLive) {
+  assert(prMergeLive.data.dry_run === false && prMergeLive.data.outcome === 'merged' && !('command' in prMergeLive.data), 'pr merge live mismatch');
+}
+
+const prCheckout = parseEnv(
+  env.buildPr('checkout', {
+    forge: 'github',
+    repo: 'my-team/app-repo',
+    number: 1786,
+    dry_run: true,
+    branch: 'feat/pr-workflow',
+    colocated_sync: 'planned'
+  }),
+  'pr checkout'
+);
+if (prCheckout) {
+  const d = prCheckout.data;
+  assert(d.forge === 'github' && d.repo === 'my-team/app-repo' && d.number === 1786 && d.dry_run === true && d.isolated === false && d.workspace === null && d.workspace_path === null && d.colocated_synced === false && Array.isArray(d.warnings), 'pr checkout missing canonical fields');
+  assert(Array.isArray(d.command) && d.command.length > 0, 'pr checkout dry-run must emit command');
+  assert(!('branch' in d) && !('colocated_sync' in d), 'pr checkout must not emit fabricated branch/colocated_sync keys');
+}
+"""

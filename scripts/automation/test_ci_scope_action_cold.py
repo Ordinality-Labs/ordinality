@@ -20,6 +20,10 @@ try:
         SCRIPT,
         git,
     )
+    from scripts.automation.harness_helpers import (
+        extract_check_suite_job_body,
+        read_gate_script_text,
+    )
 except ModuleNotFoundError:
     from ci_scope_conformance_test import BASE_LINUX_GATE_ENV
     from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV
@@ -31,21 +35,13 @@ except ModuleNotFoundError:
         SCRIPT,
         git,
     )
+    from harness_helpers import extract_check_suite_job_body, read_gate_script_text
 
 NIGHTLY_WORKFLOW = ROOT / ".github" / "workflows" / "nightly.yml"
 
 
 def _extract_linux_gate_script(workflow_text: str) -> str:
-    gate_run_match = re.search(
-        r"      - name: Require Linux checks to pass\n.*?        run: \|\n(.*?)(?=\n      - name:|\n  [A-Za-z0-9_-]+:|\Z)",
-        workflow_text,
-        flags=re.DOTALL,
-    )
-    assert gate_run_match is not None, "missing Require Linux checks to pass run script"
-    return "\n".join(
-        line[10:] if line.startswith(" " * 10) else line
-        for line in gate_run_match.group(1).splitlines()
-    )
+    return read_gate_script_text(ROOT, "linux")
 
 
 def _extract_map_failed_job_function(script_text: str) -> str:
@@ -249,10 +245,10 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
             ("linux_verify_proof_action_cold", "verify_proof_action"),
             ("linux_verify_provenance_action_cold", "verify_provenance_action"),
         ):
-            body = self._extract_check_workflow_job_body(workflow_text, job_name)
+            body = extract_check_suite_job_body(ROOT, job_name)
             expected_if = (
-                f"if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.{scope_key} == 'true' && "
-                "(needs.scope.outputs.action_cold == 'true' || github.event_name == 'workflow_dispatch' || "
+                f"if: inputs.skip != 'true' && inputs.{scope_key} == 'true' && "
+                "(inputs.action_cold == 'true' || github.event_name == 'workflow_dispatch' || "
                 "contains(github.event.pull_request.labels.*.name, 'full-ci'))"
             )
             self.assertIn(expected_if, body)
@@ -386,9 +382,10 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
 
     def test_check_workflow_warm_verify_proof_release_profile_and_cache(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action")
+        caller_body = self._extract_check_workflow_job_body(workflow_text, "linux_action_tests")
+        self.assertIn("needs: [scope, linux_build]", caller_body)
+        body = extract_check_suite_job_body(ROOT, "linux_verify_proof_action")
 
-        self.assertIn("needs: [scope, linux_build]", body)
         self.assertIn("VERIFY_PROOF_BUILD_PROFILE: release", body)
         self.assertNotIn("linux-nextest-archive", body)
         self.assertIn("- name: Download Linux ord binary", body)
@@ -402,7 +399,7 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         self.assertIn("path: target/debug/ord", body)
         self.assertIn("key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}", body)
         self.assertIn("- name: Verify downloaded ord binary", body)
-        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' || steps.ord_cache.outputs.cache-hit == 'true'", body)
+        self.assertIn("if: inputs.linux_rust == 'true' || steps.ord_cache.outputs.cache-hit == 'true'", body)
         self.assertIn('ord_bin="${GITHUB_WORKSPACE}/target/debug/ord"', body)
         self.assertIn('chmod +x "$ord_bin"', body)
         self.assertIn('if [[ ! -x "$ord_bin" ]]; then', body)
@@ -417,7 +414,7 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         self.assertIn("- name: Restore verify-proof target cache", body)
         self.assertIn("path: ${{ runner.temp }}/ord-verify-proof-target", body)
         self.assertIn(
-            "key: ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ needs.scope.outputs.cache_bucket }}",
+            "key: ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ inputs.cache_bucket }}",
             body,
         )
         self.assertNotIn("${{ github.sha }}", body)
@@ -439,14 +436,14 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
             body,
         )
         main_awslc_save_if = (
-            "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'"
+            "if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'"
             " && runner.environment == 'github-hosted'"
             " && github.event_name == 'push' && github.ref == 'refs/heads/main'"
             " && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'"
         )
         self.assertIn("- name: Restore source mtimes from verify-proof target cache", body)
         self.assertIn(
-            "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.verify_proof_target_cache.outputs.cache-matched-key != ''",
+            "if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.verify_proof_target_cache.outputs.cache-matched-key != ''",
             body,
         )
         self.assertIn(
@@ -471,8 +468,7 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         self.assertNotIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"', body)
 
     def test_check_workflow_cold_verify_proof_release_profile(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action_cold")
+        body = extract_check_suite_job_body(ROOT, "linux_verify_proof_action_cold")
 
         self.assertIn("VERIFY_PROOF_BUILD_PROFILE: release", body)
         self.assertEqual(body.count("build-profile: ${{ env.VERIFY_PROOF_BUILD_PROFILE }}"), 2)
@@ -657,13 +653,18 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
 
     def test_check_workflow_linux_verify_proof_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        caller_body = self._extract_check_workflow_job_body(workflow_text, "linux_action_tests")
+        self.assertIn("needs: [scope, linux_build]", caller_body)
+        self.assertIn(
+            "((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || needs.scope.outputs.linux_rust != 'true')",
+            caller_body,
+        )
 
-        verify_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action")
+        verify_body = extract_check_suite_job_body(ROOT, "linux_verify_proof_action")
         verify_lines = {line.strip() for line in verify_body.splitlines()}
         self.assertIn("runs-on: ubuntu-latest", verify_lines)
-        self.assertIn("needs: [scope, linux_build]", verify_lines)
         self.assertIn(
-            'if: "!cancelled() && needs.scope.result == \'success\' && needs.scope.outputs.skip != \'true\' && needs.scope.outputs.verify_proof_action == \'true\' && ((needs.scope.outputs.linux_rust == \'true\' && needs.linux_build.result == \'success\') || needs.scope.outputs.linux_rust != \'true\')"',
+            'if: "!cancelled() && inputs.skip != \'true\' && inputs.verify_proof_action == \'true\'"',
             verify_lines,
         )
         self.assertNotIn("contents: write", verify_body)
@@ -671,7 +672,7 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         self.assertIn("name: linux-ord-binary", verify_lines)
         self.assertIn("path: ${{ runner.temp }}/ord-bin", verify_lines)
         self.assertIn("key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}", verify_lines)
-        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' || steps.ord_cache.outputs.cache-hit == 'true'", verify_lines)
+        self.assertIn("if: inputs.linux_rust == 'true' || steps.ord_cache.outputs.cache-hit == 'true'", verify_lines)
         self.assertIn('chmod +x "$ord_bin"', verify_body)
         self.assertIn('if [[ ! -x "$ord_bin" ]]; then', verify_body)
         self.assertIn("ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}", verify_lines)
@@ -684,9 +685,7 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         self.assertIn("pqvcs/proof-refusal/v1", verify_body)
         self.assertNotIn("verify-proof-action-cold-fixtures", verify_body)
 
-        cold_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action_cold")
-        cold_lines = {line.strip() for line in cold_body.splitlines()}
-        self.assertIn("needs: [scope]", cold_lines)
+        cold_body = extract_check_suite_job_body(ROOT, "linux_verify_proof_action_cold")
         self.assertNotIn("verify-proof-action-cold-fixtures", cold_body)
         self.assertNotIn("actions/download-artifact", cold_body)
         self.assertIn('rm -rf "$RUNNER_TEMP/ord-verify-proof-target"', cold_body)
@@ -697,20 +696,19 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         scope_body = self._extract_check_workflow_job_body(workflow_text, "scope")
         self.assertIn("verify_provenance_action: ${{ steps.scope.outputs.verify_provenance_action }}", scope_body)
         prune_body = self._extract_check_workflow_job_body(workflow_text, "prune_target_caches")
-        self.assertIn("linux_verify_provenance_action", prune_body)
+        self.assertIn("linux_action_tests", prune_body)
 
-        warm_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_provenance_action")
+        warm_body = extract_check_suite_job_body(ROOT, "linux_verify_provenance_action")
         warm_lines = {line.strip() for line in warm_body.splitlines()}
         self.assertIn("runs-on: ubuntu-latest", warm_lines)
-        self.assertIn("needs: [scope, linux_build]", warm_lines)
         self.assertIn("VERIFY_PROVENANCE_BUILD_PROFILE: release", warm_lines)
         self.assertIn("uses: ./actions/verify-provenance", warm_lines)
         self.assertIn("name: linux-ord-binary", warm_lines)
         self.assertIn("id: ord_cache_key", warm_lines)
         self.assertIn("id: ord_cache", warm_lines)
         self.assertIn("key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}", warm_lines)
-        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' || steps.ord_cache.outputs.cache-hit == 'true'", warm_lines)
-        self.assertIn("if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'", warm_lines)
+        self.assertIn("if: inputs.linux_rust == 'true' || steps.ord_cache.outputs.cache-hit == 'true'", warm_lines)
+        self.assertIn("if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'", warm_lines)
         self.assertIn('ord_bin="${GITHUB_WORKSPACE}/target/debug/ord"', warm_body)
         self.assertIn("ord-verify-provenance-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}-", warm_body)
         self.assertIn("revoked_signer", warm_body)
@@ -718,9 +716,8 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         self.assertIn('"$FAIL_STATUS" != "revoked"', warm_body)
         self.assertNotIn("contents: write", warm_body)
 
-        cold_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_provenance_action_cold")
+        cold_body = extract_check_suite_job_body(ROOT, "linux_verify_provenance_action_cold")
         cold_lines = {line.strip() for line in cold_body.splitlines()}
-        self.assertIn("needs: [scope]", cold_lines)
         self.assertIn("VERIFY_PROVENANCE_BUILD_PROFILE: release", cold_lines)
         self.assertIn("uses: ./actions/verify-provenance", cold_lines)
         self.assertEqual(cold_body.count('build-from-source: "true"'), 2)

@@ -556,6 +556,136 @@ console.log(JSON.stringify({
             self.assertTrue(any("buildProofShow({}) publication.kind" in m for m in messages), messages)
             self.assertTrue(any("buildProofCreate({}) git_mapping.branch" in m for m in messages), messages)
 
+    def test_pr_workbench_cli_handlers_emit_canonical_pr_and_rehearse_pr_envelopes(self) -> None:
+        if not shutil.which("node"):
+            self.skipTest("node is required to execute prototype JS handlers")
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const env = require(process.argv[1]);
+const fixturesSrc = fs.readFileSync(process.argv[2], 'utf8');
+const cliSrc = fs.readFileSync(process.argv[3], 'utf8');
+
+const sandbox = { window: { OrdCliEnvelope: env }, Object, Array, String, Number, Boolean, JSON };
+sandbox.globalThis = sandbox.window;
+vm.runInNewContext(fixturesSrc, sandbox);
+vm.runInNewContext(cliSrc, sandbox);
+
+const repoData = sandbox.window.ORD_PR_FIXTURES_BY_REPO['my-team/app-repo@main'];
+const forge = repoData.forges.github;
+let lastOutput = '';
+let lastAnnouncement = '';
+const ctrl = sandbox.window.OrdPrWorkbenchCli.create({
+  getRepoData: () => repoData,
+  getForge: () => forge,
+  getSelectedPr: () => forge.items[0],
+  getDefaultProof: () => ({ path: '.ord/proofs/pcc_8f2a9c41.ocp' }),
+  relDiffPath: (s) => String(s || '').replace(/^[A-Z]\s+/, ''),
+  setOutput: (_cmd, body) => { lastOutput = body; },
+  announce: (msg) => { lastAnnouncement = msg; },
+  renderAllPr: () => {}
+});
+
+function run(cmd) {
+  lastOutput = '';
+  lastAnnouncement = '';
+  ctrl.executeCommand(cmd);
+  return { env: JSON.parse(lastOutput), announcement: lastAnnouncement };
+}
+
+console.log(JSON.stringify({
+  rehearsePr: run('ord rehearse pr 1786'),
+  prList: run('ord pr list'),
+  prView: run('ord pr view 1786'),
+  prChecks: run('ord pr checks 1786'),
+  prMerge: run('ord pr merge 1786 --squash --dry-run'),
+  prCheckout: run('ord pr checkout 1786 --dry-run')
+}));
+"""
+        proc = subprocess.run(
+            [
+                "node",
+                "-e",
+                script,
+                str(PROTOTYPE_DIR / "cli-envelope.js"),
+                str(PROTOTYPE_DIR / "pr-fixtures.js"),
+                str(PROTOTYPE_DIR / "pr-workbench-cli.js"),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        out = json.loads(proc.stdout)
+
+        rpr = out["rehearsePr"]["env"]
+        self.assertEqual(rpr["command"], "rehearse pr")
+        self.assertIs(rpr["ok"], True)
+        self.assertIn("`ord rehearse pr` is deprecated; use `ord pr view` instead.", rpr["data"]["warnings"])
+        self.assertIn("ord pr view", out["rehearsePr"]["announcement"])
+        for key in ("state", "author", "base_ref", "head_ref", "head_oid", "url", "body", "draft", "diff"):
+            self.assertIn(key, rpr["data"])
+        for bad in ("read_only", "clean_merge", "conflicts", "objects_written", "summary"):
+            self.assertNotIn(bad, rpr["data"])
+
+        plist = out["prList"]["env"]
+        self.assertEqual(plist["command"], "pr list")
+        self.assertEqual(set(plist["data"].keys()), {"forge", "repo", "state", "requests"})
+        self.assertGreater(len(plist["data"]["requests"]), 0)
+        self.assertEqual(
+            set(plist["data"]["requests"][0].keys()),
+            {"number", "title", "state", "author", "base_ref", "head_ref", "head_oid", "url"},
+        )
+
+        pview = out["prView"]["env"]
+        self.assertEqual(pview["command"], "pr view")
+        self.assertEqual(
+            set(pview["data"].keys()),
+            {"forge", "repo", "number", "title", "state", "author", "base_ref", "head_ref", "head_oid", "url", "body", "draft", "diff"},
+        )
+
+        pchecks = out["prChecks"]["env"]
+        self.assertEqual(pchecks["command"], "pr checks")
+        self.assertEqual(set(pchecks["data"].keys()), {"forge", "repo", "number", "summary", "checks"})
+        self.assertEqual(pchecks["data"]["summary"]["summary"], "pass")
+        self.assertEqual(set(pchecks["data"]["checks"][0].keys()), {"name", "state", "bucket", "url", "job_id", "run_id"})
+
+        pmerge = out["prMerge"]["env"]
+        self.assertEqual(pmerge["command"], "pr merge")
+        self.assertEqual(
+            set(pmerge["data"].keys()),
+            {"forge", "repo", "number", "method", "delete_branch", "auto", "queue", "dry_run", "command"},
+        )
+        self.assertEqual(pmerge["data"]["method"], "squash")
+        self.assertIs(pmerge["data"]["dry_run"], True)
+
+        pco = out["prCheckout"]["env"]
+        self.assertEqual(pco["command"], "pr checkout")
+        self.assertEqual(
+            set(pco["data"].keys()),
+            {"forge", "repo", "number", "dry_run", "isolated", "workspace", "workspace_path", "colocated_synced", "warnings", "command"},
+        )
+
+    def test_flags_drifted_pr_builders_and_fabricated_pr_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            env_text = (PROTOTYPE_DIR / "cli-envelope.js").read_text(encoding="utf-8").replace(
+                "forge: String(s.forge || 'github'), repo: String(s.repo || ''), state: String(s.state || 'open'),",
+                "forge: String(s.forge || 'github'), repo: String(s.repo || ''), state: String(s.state || 'open'), prs: [],",
+            )
+            (tmp_dir / "cli-envelope.js").write_text(env_text, encoding="utf-8")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "bad_pr.js").write_text(
+                "var x = { action: 'merge_dry_run', target_base: 'main', clean_merge: true, colocated_sync: 'planned' };\n",
+                encoding="utf-8",
+            )
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            rules = {err.get("rule") for err in report["errors"]}
+            self.assertIn("fabricated_pr_payload_keys", rules)
+            messages = [str(err.get("error", "")) for err in report["errors"]]
+            self.assertTrue(any("pr list must not emit fabricated key prs" in m for m in messages), messages)
+
 
 if __name__ == "__main__":
     unittest.main()
