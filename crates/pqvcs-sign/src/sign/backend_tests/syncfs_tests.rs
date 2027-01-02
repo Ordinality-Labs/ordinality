@@ -145,9 +145,10 @@ mod tests {
         idx: u64,
         log_key_id: pqvcs_kernel::crypto::KeyId,
     ) -> TlogSubmissionOutcome {
-        Ok((
-            format!(r#"{{"index":{idx},"origin":"test"}}"#),
-            VerifiedTlogProof {
+        Ok(crate::tlog::SubmittedTlogProof {
+            proof_json: format!(r#"{{"index":{idx},"origin":"test"}}"#),
+            proof_value: None,
+            verified: VerifiedTlogProof {
                 origin: "test".to_owned(),
                 log_index: idx,
                 tree_size: idx + 1,
@@ -156,7 +157,7 @@ mod tests {
                 root_hash_hex: "00".repeat(48),
                 log_key_id,
             },
-        ))
+        })
     }
 
     fn verify_all_signatures(key: &KeyPair, files: &[PathBuf], out_dir: Option<&Path>) {
