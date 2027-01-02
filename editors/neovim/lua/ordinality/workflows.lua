@@ -229,10 +229,10 @@ function M.open_evolog_async(query, opts, callback)
       )
       table.insert(marks, { 0, "OrdinalityHeader" })
       table.insert(lines, string.rep("─", math.min(width - 2, 76)))
-      table.insert(marks, { 1, "OrdinalityMuted" })
+      table.insert(marks, { 1, "OrdinalityDim" })
       if #entries == 0 then
         table.insert(lines, "  No evolution entries.")
-        table.insert(marks, { 2, "OrdinalityMuted" })
+        table.insert(marks, { 2, "OrdinalityDim" })
       else
         for _, e in ipairs(entries) do
           local marker = e.is_working_copy and "@" or "o"
@@ -243,7 +243,7 @@ function M.open_evolog_async(query, opts, callback)
           local line = string.format("  %s %s  %s%s", marker, rev_short, op_part, first_line)
           table.insert(lines, line)
           line_to_entry[#lines] = e
-          table.insert(marks, { #lines - 1, e.is_working_copy and "OrdinalityCurrent" or "OrdinalityRevision" })
+          table.insert(marks, { #lines - 1, e.is_working_copy and "OrdinalityWorkingCopy" or "OrdinalityRevisionId" })
         end
       end
     end
@@ -572,10 +572,10 @@ function M.open_stash_async(opts, callback)
       )
       table.insert(marks, { 0, "OrdinalityHeader" })
       table.insert(lines, string.rep("─", math.min(width - 2, 76)))
-      table.insert(marks, { 1, "OrdinalityMuted" })
+      table.insert(marks, { 1, "OrdinalityDim" })
       if #stashes == 0 then
         table.insert(lines, "  No stashes.")
-        table.insert(marks, { 2, "OrdinalityMuted" })
+        table.insert(marks, { 2, "OrdinalityDim" })
       else
         for _, s in ipairs(stashes) do
           local label = s.label or (s.index ~= nil and ("stash@{" .. tostring(s.index) .. "}") or s.name or "")
@@ -583,7 +583,7 @@ function M.open_stash_async(opts, callback)
           local msg = (s.message and s.message ~= "") and s.message or "(no message)"
           table.insert(lines, string.format("  %s%s  %s", label, name_part, msg))
           line_to_stash[#lines] = s
-          table.insert(marks, { #lines - 1, "OrdinalityRevision" })
+          table.insert(marks, { #lines - 1, "OrdinalityRevisionId" })
         end
       end
     end
@@ -780,10 +780,10 @@ function M.open_agents_async(opts, callback)
       )
       table.insert(marks, { 0, "OrdinalityHeader" })
       table.insert(lines, string.rep("─", math.min(width - 2, 76)))
-      table.insert(marks, { 1, "OrdinalityMuted" })
+      table.insert(marks, { 1, "OrdinalityDim" })
       if #runs == 0 then
         table.insert(lines, "  No recorded agent runs.")
-        table.insert(marks, { 2, "OrdinalityMuted" })
+        table.insert(marks, { 2, "OrdinalityDim" })
       else
         for _, r in ipairs(runs) do
           local status = r.undone and "undone" or tostring(r.status or "unknown")
@@ -793,7 +793,7 @@ function M.open_agents_async(opts, callback)
           local line = string.format("  %-14s %-10s (%s)%s%s", tostring(r.run_id or ""), status, ops, workload, desc)
           table.insert(lines, line)
           line_to_run[#lines] = r
-          table.insert(marks, { #lines - 1, r.undone and "OrdinalityMuted" or "OrdinalityBranch" })
+          table.insert(marks, { #lines - 1, r.undone and "OrdinalityDim" or "OrdinalityRef" })
         end
       end
     end

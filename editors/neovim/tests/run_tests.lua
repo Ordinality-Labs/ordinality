@@ -1998,7 +1998,7 @@ run_daily_workflows_tests = function(ord, test_repo, test_env)
   assert_eq(calls[3].yes, true, "agent_rollback execution passed --yes")
 end
 
-run_vimdoc_and_commands_tests = function(_, plugin_root)
+run_vimdoc_and_commands_tests = function(ord, plugin_root)
   local cmds = vim.api.nvim_get_commands({})
   local required = {
     "OrdSigns",
@@ -2032,8 +2032,8 @@ run_vimdoc_and_commands_tests = function(_, plugin_root)
   local first_line = vim.api.nvim_buf_get_lines(help_buf, 0, 1, false)[1] or ""
   assert_ok(first_line:find("ordinality.txt", 1, true) ~= nil, ":help ordinality opened ordinality.txt")
   vim.cmd("helpclose")
-  -- Clean up generated tags file so the working tree stays clean.
-  vim.fn.delete(doc_dir .. "/tags")
+  vim.fn.delete(doc_dir .. "/tags") -- clean up generated tags file so the working tree stays clean
+  dofile(tests_dir .. "/doc_drift_tests.lua")(ord, plugin_root, ord_bin, cmds, { assert_eq = assert_eq, assert_ok = assert_ok })
 end
 
 run_evolog_provenance_and_hover_tests = function(ord)

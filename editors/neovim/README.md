@@ -28,6 +28,7 @@ Dependency-light Neovim 0.10+ Lua plugin for [Ordinality](https://github.com/Ord
       executable = "ord",
       lock_timeout = "5s",
       log_limit = 50,
+      status_debounce_ms = 100,
       picker = "auto", -- "auto" | "telescope" | "fzf-lua" | "snacks" | "select"
       pickers = {
         preview = true,
@@ -38,9 +39,34 @@ Dependency-light Neovim 0.10+ Lua plugin for [Ordinality](https://github.com/Ord
         },
       },
       blame = {
+        highlight = "Comment",
+        prefix = "  ",
         mode = "all", -- "all" | "current_line"
         relative_time = true,
         show_provenance = true,
+      },
+      signs = {
+        enabled = false,
+        debounce_ms = 120,
+        priority = 6,
+        add = "┃",
+        change = "┃",
+        delete = "▁",
+        topdelete = "‾",
+        changedelete = "~",
+      },
+      conflicts = {
+        enabled = true,
+        highlights = true,
+        virtual_text = true,
+        debounce_ms = 80,
+        priority = 200,
+        keymaps = {
+          enabled = true,
+          next = "]x",
+          prev = "[x",
+          pick = nil, -- defaults to <keymaps.prefix>x when keymaps.enabled is true
+        },
       },
       keymaps = {
         enabled = true,
@@ -73,10 +99,29 @@ ln -s /path/to/ordinality/editors/neovim ~/.local/share/nvim/site/pack/ordinalit
 | `:OrdDescribe [message]` | Update the active revision description via `ord describe -m <msg> --json` |
 | `:OrdSwitch [target]` | Switch to a branch or revision; opens the branch picker when called without arguments |
 | `:OrdUndo [op_id]` | Preview via `--dry-run` and confirm undo when called without an operation ID, or undo a specific operation ID |
+| `:OrdRedo` | Redo the last undone operation with dry-run preview (`ord redo`) |
 | `:OrdPick` | Fuzzy-pick a revision via Telescope, fzf-lua, `Snacks.picker`, or `vim.ui.select` with live previews and quick actions (`<C-o>` details, `<C-e>` evolog, `<C-y>` yank ID) |
-| `:OrdConflictNext` / `:OrdConflictPrev` | Jump to the next or previous inline conflict hunk in the active buffer |
+| `:OrdSigns [on\|off\|toggle]` | Toggle asynchronous gutter diff signs |
+| `:OrdNextHunk` | Jump to the next diff hunk in the active buffer |
+| `:OrdPrevHunk` | Jump to the previous diff hunk in the active buffer |
+| `:OrdPreviewHunk` | Open a floating preview of the diff hunk at cursor |
+| `:OrdResetHunk` | Reset the diff hunk at cursor via `ord restore` after a `--dry-run` confirmation preview |
+| `:OrdConflicts [rev]` | Open the floating conflicts browser (`ord resolve --list`) |
+| `:OrdResolveTake [side] [paths...]` | Take a conflict side (`ours`, `theirs`, `base`, `both`) via `ord resolve --take` (prompts if omitted) |
+| `:OrdResolveMark [paths...]` | Mark conflict path(s) resolved via `ord resolve --mark-resolved` |
+| `:OrdConflictNext` | Jump to the next inline conflict hunk in the active buffer |
+| `:OrdConflictPrev` | Jump to the previous inline conflict hunk in the active buffer |
 | `:OrdConflictTake [side]` | Resolve the conflict hunk at cursor via `ord resolve --take <side> --hunk <N>` (prompts if omitted) |
 | `:OrdConflictPick` | Interactively pick a valid side for the conflict hunk at cursor (`merge`, `rebase`, `undo-run`, or stacked multi-sided) |
+| `:OrdRestore [--from rev] [paths...]` | Restore file(s) from parent or revision with dry-run preview (`ord restore`) |
+| `:OrdRebase [dest] [source]` | Rebase revisions onto `dest` with dry-run preview (`ord rebase`) |
+| `:OrdSquash [message]` | Squash working copy into parent with dry-run preview (`ord squash`) |
+| `:OrdAbandon [revs...]` | Abandon revision(s) with dry-run preview (`ord abandon`) |
+| `:OrdStash [list\|push\|pop\|apply\|drop] [arg]` | Open the stash browser (`list`) or run `stash push`, `pop`, `apply`, or `drop` (with dry-run preview) |
+| `:OrdBranchCreate [name] [rev]` | Create a new branch (`ord branch create`) |
+| `:OrdBranchDelete [name]` | Delete a branch (`ord branch delete`) after confirmation |
+| `:OrdAgents` | Open the agent runs browser (`ord agent list`); press `<CR>` or `u` to preview and roll back a run |
+| `:OrdAgentRollback [run_id]` | Preview (`ord undo --run <id> --dry-run`) and roll back an agent run (`ord undo --run <id> --yes`) |
 | `:checkhealth ordinality` | Verify Neovim 0.10+, `ord` binary version, enclosing `.ord` repository, and optional picker availability |
 
 ## Statusline Integration
@@ -99,16 +144,26 @@ require("ordinality").current_change()  -- { branch, short_change_id, change_id,
 
 When `keymaps.enabled = true` (default prefix `<leader>o`):
 
-- `<leader>os` — Status
-- `<leader>ob` — Toggle inline blame
-- `<leader>oB` — Blame hover card
-- `<leader>oh` — Per-file history (`--follow`)
-- `<leader>ol` — Revision log
-- `<leader>oe` — Change ID evolution log
-- `<leader>oo` — Operation log browser
-- `<leader>ow` — Save working copy
-- `<leader>od` — Describe change
-- `<leader>ou` — Interactive undo (with dry-run preview)
+- `<leader>os` — Status (`:OrdStatus`)
+- `<leader>ob` — Toggle inline blame (`:OrdBlame`)
+- `<leader>oB` — Blame hover card (`:OrdBlameHover`)
+- `<leader>oh` — Per-file history (`:OrdHistory`)
+- `<leader>ol` — Revision log (`:OrdLog`)
+- `<leader>oe` — Change ID evolution log (`:OrdEvolog`)
+- `<leader>oo` — Operation log browser (`:OrdOps`)
+- `<leader>ow` — Save working copy (`:OrdSave`)
+- `<leader>od` — Describe change (`:OrdDescribe`)
+- `<leader>ou` — Interactive undo with dry-run preview (`:OrdUndo`)
+- `<leader>op` — Preview diff hunk at cursor (`:OrdPreviewHunk`)
+- `<leader>or` — Reset diff hunk at cursor (`:OrdResetHunk`)
+- `<leader>oc` — Conflicts browser (`:OrdConflicts`)
+- `<leader>ox` — Pick conflict hunk side at cursor (`:OrdConflictPick`)
+- `<leader>oz` — Stash browser (`:OrdStash`)
+- `<leader>oa` — Agent runs browser (`:OrdAgents`)
+- `]c` — Next diff hunk (`:OrdNextHunk`)
+- `[c` — Previous diff hunk (`:OrdPrevHunk`)
+- `]x` — Next conflict hunk (`:OrdConflictNext`)
+- `[x` — Previous conflict hunk (`:OrdConflictPrev`)
 
 ## Running Headless Automated Tests
 

@@ -241,10 +241,10 @@ function M.open_conflicts_async(query, opts, callback)
       table.insert(marks, { 0, "OrdinalityHeader" })
       if show_help then
         table.insert(lines, "  Keys: <CR>/o open file | t take side | m mark resolved | y yank path | r refresh | q close")
-        table.insert(marks, { #lines - 1, "OrdinalityMuted" })
+        table.insert(marks, { #lines - 1, "OrdinalityDim" })
       end
       table.insert(lines, string.rep("─", math.min(width - 2, 76)))
-      table.insert(marks, { #lines - 1, "OrdinalityMuted" })
+      table.insert(marks, { #lines - 1, "OrdinalityDim" })
 
       if #conflicts == 0 then
         table.insert(lines, "  No conflicts.")
