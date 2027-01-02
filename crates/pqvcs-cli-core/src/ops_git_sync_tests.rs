@@ -366,17 +366,19 @@ fn creator_fast_path_and_created_revisions_with_deferred_git_import() {
     );
 
     // 2. Querying `rev_imported` (listed at pos 4, after deferred GIT_IMPORT at pos 3)
-    //    must hydrate and return the exact first creator at pos 3.
+    //    selectively decodes the deferred GIT_IMPORT and returns the exact first creator at pos 3
+    //    without triggering full index hydration.
     assert_eq!(
         ro_fast.creator(&rev_imported).map(|op| op.position),
         Some(3)
     );
-    assert!(ro_fast.hydrated.get().is_some());
+    assert!(ro_fast.hydrated.get().is_none());
 
-    // 3. Querying `rev_after` (created at pos 4 > pos 3) must hydrate to verify ordering.
+    // 3. Querying `rev_after` (created at pos 4 > pos 3) selectively checks the deferred GIT_IMPORT
+    //    to verify ordering and returns pos 4 without triggering full index hydration.
     let (ro_after, _) = OpIndex::open_read_only_uncached(&repo).unwrap();
     assert_eq!(ro_after.creator(&rev_after).map(|op| op.position), Some(4));
-    assert!(ro_after.hydrated.get().is_some());
+    assert!(ro_after.hydrated.get().is_none());
 
     // 4. `created_revisions(3)` for the deferred GIT_IMPORT hydrates and returns `[rev_imported]`.
     let (ro_created, _) = OpIndex::open_read_only_uncached(&repo).unwrap();
