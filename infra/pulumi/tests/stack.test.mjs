@@ -77,15 +77,20 @@ test("fails with clear error when wifPoolName is missing", async () => {
     );
 });
 
-test("fails with clear error when wifPoolName is malformed", async () => {
-    await assert.rejects(
-        () =>
-            loadStackWithConfig({
-                "gcp:project": "ordinality-spannercg",
-                "ordinality-infra:wifPoolName": "github-actions",
-            }),
-        /Invalid Pulumi config `wifPoolName`/,
-    );
+test("fails with clear error when wifPoolName is malformed or uses placeholders", async () => {
+    for (const badPool of [
+        "github-actions",
+        "projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL_ID>",
+    ]) {
+        await assert.rejects(
+            () =>
+                loadStackWithConfig({
+                    "gcp:project": "ordinality-spannercg",
+                    "ordinality-infra:wifPoolName": badPool,
+                }),
+            /Invalid Pulumi config `wifPoolName`/,
+        );
+    }
 });
 
 test("fails with clear error when stitchApiUrl uses a placeholder or non-https host", async () => {
@@ -144,6 +149,68 @@ test("provisions WIF IAM binding and both GitHub Actions variables when configur
     assert.ok(stitchUrlVar, "expected STITCH_API_URL ActionsVariable");
     assert.equal(stitchUrlVar.inputs.repository, "ordinality");
     assert.equal(stitchUrlVar.inputs.value, "https://stitch.ordinality.dev/v1/snapshots");
+
+    // Verify billing resources are isolated and not registered when manageBillingService defaults to false.
+    assert.equal(exportsObj.outManageBillingService, false);
+    assert.equal(exportsObj.outBillingServiceName, undefined);
+    assert.equal(exportsObj.outBillingServiceUrl, undefined);
+    assert.equal(exportsObj.outBillingServiceAccountEmail, undefined);
+    assert.equal(exportsObj.outBillingStateBucket, undefined);
+    assert.equal(exportsObj.outBillingDomain, undefined);
+    assert.equal(exportsObj.outBillingDnsTarget, undefined);
+    assert.equal(exportsObj.outBillingArtifactRegistry, undefined);
+    const billingResourceTypes = new Set([
+        "gcp:cloudrunv2/service:Service",
+        "gcp:cloudrunv2/serviceIamMember:ServiceIamMember",
+        "gcp:cloudrun/domainMapping:DomainMapping",
+        "gcp:artifactregistry/repository:Repository",
+        "gcp:storage/bucket:Bucket",
+        "gcp:storage/bucketIAMMember:BucketIAMMember",
+        "gcp:secretmanager/secret:Secret",
+        "gcp:secretmanager/secretIamMember:SecretIamMember",
+        "gcp:dns/recordSet:RecordSet",
+    ]);
+    assert.deepEqual(
+        createdResources.filter(
+            (r) =>
+                billingResourceTypes.has(r.type) ||
+                r.name.includes("pqvcs-billing") ||
+                (r.type === "gcp:projects/service:Service" &&
+                    [
+                        "run.googleapis.com",
+                        "secretmanager.googleapis.com",
+                        "artifactregistry.googleapis.com",
+                        "storage.googleapis.com",
+                        "dns.googleapis.com",
+                    ].includes(r.inputs.service)),
+        ),
+        [],
+        "expected zero pqvcs-billing-service resources when manageBillingService defaults to false",
+    );
+});
+
+test("registers zero pqvcs-billing-service resources when manageBillingService is explicitly false even with billing config set", async () => {
+    const { exportsObj, createdResources } = await loadStackWithConfig({
+        "gcp:project": "ordinality-spannercg",
+        "ordinality-infra:wifPoolName": SAMPLE_WIF_POOL,
+        "ordinality-infra:manageBillingService": "false",
+        "ordinality-infra:billingDnsZoneName": "ordinality-dev-zone",
+        "ordinality-infra:stripeTeamPriceId": "price_team_live_123",
+    });
+
+    assert.equal(exportsObj.outManageBillingService, false);
+    assert.equal(
+        createdResources.filter((r) => r.name.includes("pqvcs-billing")).length,
+        0,
+    );
+    assert.equal(
+        createdResources.filter((r) => r.type === "gcp:dns/recordSet:RecordSet").length,
+        0,
+    );
+    const spannerInstance = createdResources.find(
+        (r) => r.type === "gcp:spanner/instance:Instance" && r.name === "spannercg-free",
+    );
+    assert.ok(spannerInstance, "expected protected spannercg-free Spanner instance");
 });
 
 test("manages GCP_WIF_INDEX_SERVICE_ACCOUNT even when optional stitchApiUrl is omitted", async () => {
@@ -160,14 +227,16 @@ test("manages GCP_WIF_INDEX_SERVICE_ACCOUNT even when optional stitchApiUrl is o
     assert.equal(githubVars[0].inputs.variableName, "GCP_WIF_INDEX_SERVICE_ACCOUNT");
 });
 
-test("provisions pqvcs-billing-service on Cloud Run with Secret Manager mounts, GCS state bucket, and domain mapping", async () => {
+test("provisions pqvcs-billing-service on Cloud Run with Secret Manager mounts, GCS state bucket, and domain mapping when manageBillingService is true", async () => {
     const { exportsObj, createdResources } = await loadStackWithConfig({
         "gcp:project": "ordinality-spannercg",
         "ordinality-infra:wifPoolName": SAMPLE_WIF_POOL,
+        "ordinality-infra:manageBillingService": "true",
         "ordinality-infra:billingDnsZoneName": "ordinality-dev-zone",
         "ordinality-infra:stripeTeamPriceId": "price_team_live_123",
     });
 
+    assert.equal(exportsObj.outManageBillingService, true);
     const billingSaEmail = await resolveOutput(exportsObj.outBillingServiceAccountEmail);
     assert.equal(billingSaEmail, "pqvcs-billing-service@ordinality-spannercg.iam.gserviceaccount.com");
     assert.equal(await resolveOutput(exportsObj.outBillingDomain), "billing.ordinality.dev");
