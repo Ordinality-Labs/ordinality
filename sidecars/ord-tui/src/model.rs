@@ -176,14 +176,14 @@ pub struct DiffFile {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct DiffSummary {
-    #[serde(default)]
     pub files: u64,
-    #[serde(default)]
     pub insertions: u64,
-    #[serde(default)]
     pub deletions: u64,
 }
+
+pub use crate::model_diff::ShowStatData;
 
 /// Payload of `ord file list --json`.
 #[derive(Debug, Clone, Default, Deserialize)]

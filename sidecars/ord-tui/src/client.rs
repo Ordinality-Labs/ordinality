@@ -15,16 +15,16 @@ use serde::de::DeserializeOwned;
 use crate::client_args::{
     build_abandon_args, build_branch_create_args, build_branch_delete_args, build_describe_args,
     build_diff_args, build_diff_range_args, build_log_args, build_op_diff_patch_args,
-    build_op_log_args, build_op_restore_args, build_op_show_args, build_op_show_patch_args,
-    build_rebase_args, build_redo_args, build_resolve_mark_resolved_args, build_resolve_show_args,
-    build_resolve_take_args, build_restore_args, build_save_args, build_squash_args,
-    build_switch_args, build_undo_args,
+    build_op_log_args, build_op_show_args, build_op_show_patch_args, build_rebase_args,
+    build_redo_args, build_resolve_mark_resolved_args, build_resolve_show_args,
+    build_resolve_take_args, build_restore_args, build_save_args, build_show_stat_args,
+    build_squash_args, build_switch_args, build_undo_args,
 };
 use crate::model::{
     AbandonData, AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData,
     BranchListData, CliEnvelope, DescribeData, DiffData, EnvelopeError, EvologData, FileListData,
-    LogData, OpLogData, OpRestoreData, OpShowData, ProofShowData, RebaseData, RedoOpData,
-    RehearsePlanData, ResolveApplyData, ResolveListData, ResolveShowData, RestoreData, SaveData,
+    LogData, OpLogData, OpShowData, ProofShowData, RebaseData, RedoOpData, RehearsePlanData,
+    ResolveApplyData, ResolveListData, ResolveShowData, RestoreData, SaveData, ShowStatData,
     SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData, WorkspaceListData,
     ENVELOPE_SCHEMA,
 };
@@ -628,17 +628,16 @@ impl OrdClient {
             .map(OpDiffData::into_diff_data)
     }
 
-    pub(crate) fn op_restore_cancellable(
+    pub(crate) fn show_stat_cancellable(
         &self,
-        op: &str,
-        dry_run: bool,
+        revision: &str,
         handle: &Arc<ProcessHandle>,
-    ) -> Result<OpRestoreData, ClientError> {
-        let args = build_op_restore_args(op, dry_run);
+    ) -> Result<ShowStatData, ClientError> {
+        let args = build_show_stat_args(revision);
         self.call_json_owned_cancellable(&args, handle)
     }
 
-    fn call_json_owned_cancellable<T: DeserializeOwned>(
+    pub(crate) fn call_json_owned_cancellable<T: DeserializeOwned>(
         &self,
         args: &[String],
         handle: &Arc<ProcessHandle>,
