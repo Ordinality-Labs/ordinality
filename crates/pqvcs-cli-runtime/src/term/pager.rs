@@ -1,10 +1,9 @@
 //! Stdout paging and `ui.pager` command resolution and validation.
 
+#[cfg(windows)]
 use std::ffi::OsStr;
 use std::io::{self, BufWriter, Write};
-#[cfg(any(windows, test))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
 
 use pqvcs_cli_core::repo::bad;
@@ -12,7 +11,7 @@ use pqvcs_cli_core::repo::bad;
 use crate::error::CliError;
 use crate::run_context::OutputBuffer;
 
-use super::{Presentation, Verbosity};
+use super::Presentation;
 
 /// Buffer size for streaming stdout / pager writes (64 KiB).
 const STREAM_BUF_CAPACITY: usize = 64 * 1024;
@@ -37,13 +36,12 @@ enum PagedTarget {
     },
     DirectStdout(BufWriter<io::Stdout>),
     PendingPager {
-        program: String,
-        args: Vec<String>,
+        configured_pager: Option<String>,
     },
     Pager {
         child: Child,
         stdin: Option<BufWriter<ChildStdin>>,
-        program: String,
+        program: PathBuf,
     },
     Closed,
 }
@@ -68,11 +66,11 @@ impl PagedWriter {
         if presentation.is_quiet() {
             return Self::quiet();
         }
-        if presentation.pager
-            && let Some((program, args)) = resolve_pager_command(configured_pager)
-        {
+        if presentation.pager {
             return Self {
-                target: PagedTarget::PendingPager { program, args },
+                target: PagedTarget::PendingPager {
+                    configured_pager: configured_pager.map(str::to_owned),
+                },
             };
         }
         Self {
@@ -95,13 +93,20 @@ impl PagedWriter {
         }
         if matches!(self.target, PagedTarget::PendingPager { .. }) {
             let prev = std::mem::replace(&mut self.target, PagedTarget::Closed);
-            if let PagedTarget::PendingPager { program, args } = prev {
-                let spawned = crate::executable::command_for_script(OsStr::new(&program), None)
-                    .and_then(|mut command| {
-                        command.args(&args).stdin(Stdio::piped());
-                        command.spawn()
-                    });
-                if let Ok(mut child) = spawned {
+            if let PagedTarget::PendingPager { configured_pager } = prev {
+                let spawned = resolve_pager_command(configured_pager.as_deref()).and_then(
+                    |(program, args)| {
+                        let child =
+                            crate::executable::command_for_script(program.as_os_str(), None)
+                                .and_then(|mut command| {
+                                    command.args(&args).stdin(Stdio::piped());
+                                    command.spawn()
+                                })
+                                .ok()?;
+                        Some((program, child))
+                    },
+                );
+                if let Some((program, mut child)) = spawned {
                     if let Some(stdin) = child.stdin.take() {
                         self.target = PagedTarget::Pager {
                             child,
@@ -180,7 +185,7 @@ impl PagedWriter {
                     Err(e) => {
                         let program = self.close_pager_child().unwrap_or_default();
                         Err(CliError::Io {
-                            path: PathBuf::from(program),
+                            path: program,
                             source: e,
                         })
                     }
@@ -261,7 +266,7 @@ impl PagedWriter {
                     Err(e) => {
                         let program = self.close_pager_child().unwrap_or_default();
                         Err(CliError::Io {
-                            path: PathBuf::from(program),
+                            path: program,
                             source: e,
                         })
                     }
@@ -315,7 +320,7 @@ impl PagedWriter {
                 let _ = child.wait();
                 match flush_res {
                     Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(CliError::Io {
-                        path: PathBuf::from(program),
+                        path: program,
                         source: e,
                     }),
                     _ => Ok(()),
@@ -324,7 +329,7 @@ impl PagedWriter {
         }
     }
 
-    fn close_pager_child(&mut self) -> Option<String> {
+    fn close_pager_child(&mut self) -> Option<PathBuf> {
         let target = std::mem::replace(&mut self.target, PagedTarget::Closed);
         if let PagedTarget::Pager {
             mut child,
@@ -409,27 +414,6 @@ pub(super) fn validate_pager_command_impl(value: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-pub(super) fn resolve_pager_enabled(
-    no_pager: bool,
-    verbosity: Verbosity,
-    configured_pager: Option<&str>,
-    stdout_is_tty: &mut impl FnMut() -> bool,
-) -> bool {
-    if no_pager || verbosity.is_quiet() || !stdout_is_tty() {
-        return false;
-    }
-    if configured_pager.map(str::trim) == Some("never") {
-        if let Ok(spec) = crate::env::var("ORD_PAGER") {
-            return split_pager_command(&spec).is_some();
-        }
-        if let Ok(spec) = crate::env::var("PAGER") {
-            return split_pager_command(&spec).is_some();
-        }
-        return false;
-    }
-    true
-}
-
 /// Resolves the pager command from `ORD_PAGER`, then `PAGER`, then `configured_pager`
 /// (`ui.pager`), defaulting to `less -FRX` (and on Windows also probing Git for
 /// Windows's bundled `usr\bin\less.exe` and `bin\less.exe` when `less` is not on
@@ -437,7 +421,7 @@ pub(super) fn resolve_pager_enabled(
 /// disables paging.
 pub(super) fn resolve_pager_command(
     configured_pager: Option<&str>,
-) -> Option<(String, Vec<String>)> {
+) -> Option<(PathBuf, Vec<String>)> {
     if let Ok(spec) = crate::env::var("ORD_PAGER") {
         return split_pager_command(&spec);
     }
@@ -456,18 +440,20 @@ fn default_pager_args() -> Vec<String> {
 }
 
 #[cfg(not(windows))]
-fn default_pager_command() -> Option<(String, Vec<String>)> {
-    Some((DEFAULT_PAGER_PROGRAM.to_owned(), default_pager_args()))
+fn default_pager_command() -> Option<(PathBuf, Vec<String>)> {
+    Some((PathBuf::from(DEFAULT_PAGER_PROGRAM), default_pager_args()))
 }
 
 #[cfg(windows)]
-fn default_pager_command() -> Option<(String, Vec<String>)> {
-    let path_less = crate::executable::find_on_path(OsStr::new(DEFAULT_PAGER_PROGRAM));
+fn default_pager_command() -> Option<(PathBuf, Vec<String>)> {
+    if let Some(path_less) = crate::executable::find_on_path(OsStr::new(DEFAULT_PAGER_PROGRAM)) {
+        return resolve_windows_default_pager(Some(path_less), None);
+    }
     let git_exe = crate::env::var_os("ORD_GIT")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| crate::executable::find_on_path(OsStr::new("git")));
-    resolve_windows_default_pager(path_less, git_exe.as_deref())
+    resolve_windows_default_pager(None, git_exe.as_deref())
 }
 
 /// Resolves the default Windows pager when `ORD_PAGER` and `PAGER` are unset:
@@ -477,12 +463,12 @@ fn default_pager_command() -> Option<(String, Vec<String>)> {
 pub(super) fn resolve_windows_default_pager(
     path_less: Option<PathBuf>,
     git_exe: Option<&Path>,
-) -> Option<(String, Vec<String>)> {
-    if path_less.is_some() {
-        return Some((DEFAULT_PAGER_PROGRAM.to_owned(), default_pager_args()));
+) -> Option<(PathBuf, Vec<String>)> {
+    if let Some(path_less) = path_less {
+        return Some((path_less, default_pager_args()));
     }
     let less_exe = git_exe.and_then(find_windows_less_relative_to_git)?;
-    Some((less_exe.to_str()?.to_owned(), default_pager_args()))
+    Some((less_exe, default_pager_args()))
 }
 
 /// Probes `usr\bin\less.exe` and `bin\less.exe` relative to ancestors of
@@ -507,21 +493,26 @@ fn find_windows_less_relative_to_git(git_exe: &Path) -> Option<PathBuf> {
 
 /// Splits a pager command string into program and arguments using the shared
 /// platform-aware non-shell command tokenizer.
-fn split_pager_command(spec: &str) -> Option<(String, Vec<String>)> {
+pub(super) fn split_pager_command(spec: &str) -> Option<(PathBuf, Vec<String>)> {
     let words = pqvcs_cli_core::command_tokens::tokenize_command(spec).ok()?;
     let mut iter = words.into_iter();
     let program = iter.next()?;
     if program.is_empty() {
         return None;
     }
-    Some((program, iter.collect()))
+    Some((PathBuf::from(program), iter.collect()))
 }
 
 /// Attempts to spawn `program` with `args` and pipe `text` into its stdin.
 /// Returns `Ok(true)` if the pager ran (including early `BrokenPipe` exit),
 /// `Ok(false)` if spawning failed so the caller can fall back to direct stdout.
-pub(super) fn try_run_pager(program: &str, args: &[String], text: &str) -> Result<bool, CliError> {
-    let Ok(mut command) = crate::executable::command_for_script(OsStr::new(program), None) else {
+pub(super) fn try_run_pager(
+    program: impl AsRef<Path>,
+    args: &[String],
+    text: &str,
+) -> Result<bool, CliError> {
+    let program = program.as_ref();
+    let Ok(mut command) = crate::executable::command_for_script(program.as_os_str(), None) else {
         return Ok(false);
     };
     command.args(args).stdin(Stdio::piped());
@@ -538,7 +529,7 @@ pub(super) fn try_run_pager(program: &str, args: &[String], text: &str) -> Resul
                 drop(stdin);
                 let _ = child.wait();
                 return Err(CliError::Io {
-                    path: PathBuf::from(program),
+                    path: program.to_path_buf(),
                     source: e,
                 });
             }

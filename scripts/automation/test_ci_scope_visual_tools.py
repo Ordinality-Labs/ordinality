@@ -20,6 +20,10 @@ try:
         git as _git,
         parse_kv,
     )
+    from scripts.automation.harness_helpers import (
+        read_check_workflow_suite_text,
+        read_gate_script_text,
+    )
 except ModuleNotFoundError:
     from ci_scope_test_support import (
         CHECK_WORKFLOW as CHECK_YML,
@@ -29,6 +33,7 @@ except ModuleNotFoundError:
         git as _git,
         parse_kv,
     )
+    from harness_helpers import read_check_workflow_suite_text, read_gate_script_text
 
 
 def classify_graph_cli(paths: list[str]) -> dict[str, str]:
@@ -358,30 +363,36 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
         self.assertEqual(fc["vscode_extension"], "true")
 
     def test_check_yml_wires_linux_ord_tui_and_linux_vscode_extension(self) -> None:
-        text = CHECK_YML.read_text(encoding="utf-8")
+        check_text = CHECK_YML.read_text(encoding="utf-8")
+        text = read_check_workflow_suite_text(ROOT)
         self.assertLess(
             CHECK_YML.stat().st_size,
-            512_000,
-            ".github/workflows/check.yml must stay under GitHub Actions' 512,000-byte workflow size limit",
+            150_000,
+            ".github/workflows/check.yml must stay modularized under 150,000 bytes",
         )
         neovim_wf = CHECK_YML.with_name("linux-neovim-plugin.yml")
         neovim_text = neovim_wf.read_text(encoding="utf-8")
-        self.assertIn("ord_tui: ${{ steps.scope.outputs.ord_tui }}", text)
-        self.assertIn("vscode_extension: ${{ steps.scope.outputs.vscode_extension }}", text)
-        self.assertIn("neovim_plugin: ${{ steps.scope.outputs.neovim_plugin }}", text)
+        self.assertIn("ord_tui: ${{ steps.scope.outputs.ord_tui }}", check_text)
+        self.assertIn("vscode_extension: ${{ steps.scope.outputs.vscode_extension }}", check_text)
+        self.assertIn("neovim_plugin: ${{ steps.scope.outputs.neovim_plugin }}", check_text)
         self.assertIn("linux_ord_tui:", text)
         self.assertIn("linux_vscode_extension:", text)
-        self.assertIn("linux_neovim_plugin:", text)
-        self.assertIn("uses: ./.github/workflows/linux-neovim-plugin.yml", text)
+        self.assertIn("linux_neovim_plugin:", check_text)
+        self.assertIn("uses: ./.github/workflows/linux-neovim-plugin.yml", check_text)
+        self.assertIn("uses: ./.github/workflows/linux-satellites.yml", check_text)
         self.assertIn("editors/neovim/tests/run.sh", neovim_text)
         self.assertIn("--manifest-path sidecars/ord-tui/Cargo.toml", text)
         self.assertIn("npm run package", text)
         self.assertIn("python3 -m zipfile -t", text)
-        self.assertIn("SCOPE_ORD_TUI: ${{ needs.scope.outputs.ord_tui }}", text)
-        self.assertIn("SCOPE_VSCODE_EXTENSION: ${{ needs.scope.outputs.vscode_extension }}", text)
-        self.assertIn("SCOPE_NEOVIM_PLUGIN: ${{ needs.scope.outputs.neovim_plugin }}", text)
+        self.assertIn("SCOPE_ORD_TUI: ${{ needs.scope.outputs.ord_tui }}", check_text)
+        self.assertIn("SCOPE_VSCODE_EXTENSION: ${{ needs.scope.outputs.vscode_extension }}", check_text)
+        self.assertIn("SCOPE_NEOVIM_PLUGIN: ${{ needs.scope.outputs.neovim_plugin }}", check_text)
 
-        linux_build = extract_job_body(text, "linux_build")
+        satellites_caller = extract_job_body(check_text, "linux_satellites")
+        self.assertIn("needs: [scope, linux_build]", satellites_caller)
+        self.assertIn("needs.linux_build.result == 'success'", satellites_caller)
+
+        linux_build = extract_job_body(check_text, "linux_build")
         self.assertIn("uses: ./actions/batch-upload-artifacts", linux_build)
         self.assertIn('"name": "linux-ord-binary"', linux_build)
         self.assertIn('"paths": ["target/debug/ord"]', linux_build)
@@ -399,11 +410,9 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
         ):
             with self.subTest(job=job_name):
                 body = extract_job_body(text, job_name)
-                self.assertIn("needs: [scope, linux_build]", body)
                 self.assertIn("!cancelled()", body)
-                self.assertIn(f"needs.scope.outputs.{scope_key} == 'true'", body)
-                self.assertIn("needs.linux_build.result == 'success'", body)
-                self.assertIn("needs.scope.outputs.linux_rust != 'true'", body)
+                self.assertIn(f"inputs.{scope_key} == 'true'", body)
+                self.assertIn("inputs.linux_rust != 'true'", body)
                 self.assertIn("name: linux-ord-binary", body)
                 self.assertIn("path: target/debug", body)
                 self.assertIn("id: ord_cache_key", body)
@@ -412,7 +421,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                 self.assertNotIn("uses: actions/cache@", body)
                 self.assertIn("key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}", body)
                 self.assertIn(
-                    "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
+                    "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
                     body,
                 )
                 self.assertIn("path: target/debug/ord", body)
@@ -429,11 +438,11 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                 self.assertIn("- name: Restore source mtimes from target cache", body)
                 self.assertNotIn("- name: Save target cache", body)
                 self.assertIn(
-                    "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
+                    "if: inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
                     body,
                 )
 
-        neovim_caller = extract_job_body(text, "linux_neovim_plugin")
+        neovim_caller = extract_job_body(check_text, "linux_neovim_plugin")
         self.assertIn("needs: [scope, linux_build]", neovim_caller)
         self.assertIn("!cancelled()", neovim_caller)
         self.assertIn("needs.scope.outputs.neovim_plugin == 'true'", neovim_caller)
@@ -484,28 +493,16 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
             self.assertIsNotNone(step_match, f"missing step {step_name} in linux_vscode_extension")
             assert step_match is not None
             self.assertIn(
-                "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
+                "inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
                 step_match.group(1),
             )
 
-        prune_body = extract_job_body(text, "prune_target_caches")
-        self.assertIn("linux_ord_tui", prune_body)
+        prune_body = extract_job_body(check_text, "prune_target_caches")
+        self.assertIn("linux_satellites", prune_body)
         self.assertIn("linux_neovim_plugin", prune_body)
 
     def test_linux_gate_enforces_visual_tool_results_across_scenarios(self) -> None:
-        text = CHECK_YML.read_text(encoding="utf-8")
-        linux_body = extract_job_body(text, "linux")
-        gate_match = re.search(
-            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            linux_body,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(gate_match)
-        assert gate_match is not None
-        gate_script = "\n".join(
-            line[10:] if line.startswith(" " * 10) else line
-            for line in gate_match.group(1).splitlines()
-        )
+        gate_script = read_gate_script_text(ROOT, "linux")
         base_env = {
             "EVENT_NAME": "pull_request",
             "SCOPE_RESULT": "success",
@@ -644,7 +641,8 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
         )
 
     def test_check_yml_wires_windows_and_macos_visual_tools(self) -> None:
-        text = CHECK_YML.read_text(encoding="utf-8")
+        check_text = CHECK_YML.read_text(encoding="utf-8")
+        text = read_check_workflow_suite_text(ROOT)
 
         macos_pr_core_script = (ROOT / "scripts" / "macos-pr-core-build.sh").read_text(encoding="utf-8")
         for build_job, artifact_name, bin_path, upload_mode in (
@@ -662,7 +660,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                     self.assertIn('"retentionDays": 1', builder_body)
                 else:
                     self.assertIn("manifest-file:", builder_body)
-                    self.assertIn("INCLUDE_ORD_BINARY: ${{ (needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true') && 'true' || 'false' }}", builder_body)
+                    self.assertIn("INCLUDE_ORD_BINARY: ${{ (inputs.ord_tui == 'true' || inputs.vscode_extension == 'true') && 'true' || 'false' }}", builder_body)
                     source_text = macos_pr_core_script if build_job == "macos_pr_core_build" else builder_body
                     self.assertIn(f"{artifact_name}={bin_path}", source_text)
 
@@ -678,8 +676,8 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
         ):
             with self.subTest(job=job_name):
                 body = extract_job_body(text, job_name)
-                self.assertIn(f"needs: [scope, {build_job}, {pr_core_job}]", body)
-                self.assertIn(f"needs.scope.outputs.{scope_key} == 'true'", body)
+                self.assertIn(f"needs: [{build_job}, {pr_core_job}]", body)
+                self.assertIn(f"inputs.{scope_key} == 'true'", body)
                 self.assertIn(f"(needs.{build_job}.result == 'success' || needs.{build_job}.result == 'skipped')", body)
                 self.assertIn(f"(needs.{pr_core_job}.result == 'success' || needs.{pr_core_job}.result == 'skipped')", body)
                 self.assertIn(f"if: needs.{build_job}.result == 'success' || needs.{pr_core_job}.result == 'success'", body)
@@ -713,21 +711,21 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                     )
                 self.assertNotIn("- name: Save target cache", body)
 
-        windows_gate = extract_job_body(text, "windows")
-        self.assertIn("windows_ord_tui", windows_gate)
-        self.assertIn("windows_vscode_extension", windows_gate)
-        self.assertIn("WINDOWS_ORD_TUI_RESULT", windows_gate)
-        self.assertIn("WINDOWS_VSCODE_EXTENSION_RESULT", windows_gate)
+        windows_gate = extract_job_body(check_text, "windows")
+        self.assertIn("windows_checks", windows_gate)
+        windows_verify = extract_job_body(text, "windows_verify")
+        self.assertIn("WINDOWS_ORD_TUI_RESULT", windows_verify)
+        self.assertIn("WINDOWS_VSCODE_EXTENSION_RESULT", windows_verify)
 
-        macos_gate = extract_job_body(text, "macos")
-        self.assertIn("macos_ord_tui", macos_gate)
-        self.assertIn("macos_vscode_extension", macos_gate)
-        self.assertIn("MACOS_ORD_TUI_RESULT", macos_gate)
-        self.assertIn("MACOS_VSCODE_EXTENSION_RESULT", macos_gate)
+        macos_gate = extract_job_body(check_text, "macos")
+        self.assertIn("macos_checks", macos_gate)
+        macos_verify = extract_job_body(text, "macos_verify")
+        self.assertIn("MACOS_ORD_TUI_RESULT", macos_verify)
+        self.assertIn("MACOS_VSCODE_EXTENSION_RESULT", macos_verify)
 
-        prune_body = extract_job_body(text, "prune_target_caches")
-        self.assertIn("windows_ord_tui", prune_body)
-        self.assertIn("macos_ord_tui", prune_body)
+        prune_body = extract_job_body(check_text, "prune_target_caches")
+        self.assertIn("windows_checks", prune_body)
+        self.assertIn("macos_checks", prune_body)
 
     def test_release_yml_packages_ord_tui_and_vscode_vsix(self) -> None:
         release_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(
