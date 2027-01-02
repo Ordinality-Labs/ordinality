@@ -15,6 +15,8 @@ import site
 import socket
 import sys
 import threading
+from collections import OrderedDict
+from collections.abc import Iterator, MutableMapping
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -37,6 +39,40 @@ except ModuleNotFoundError:
 _WorkspaceGraph = _graph_mod.WorkspaceGraph
 
 
+class WorkflowSpanCache(MutableMapping[str, tuple[_wf_diff_mod.JobSpan, ...]]):
+    """Bounded LRU cache mapping workflow blob OIDs or digests to parsed JobSpan tuples."""
+
+    def __init__(self, max_entries: int = 64) -> None:
+        if max_entries < 1:
+            raise ValueError("max_entries must be >= 1")
+        self._max_entries = max_entries
+        self._data: OrderedDict[str, tuple[_wf_diff_mod.JobSpan, ...]] = OrderedDict()
+
+    @property
+    def max_entries(self) -> int:
+        return self._max_entries
+
+    def __getitem__(self, key: str) -> tuple[_wf_diff_mod.JobSpan, ...]:
+        value = self._data[key]
+        self._data.move_to_end(key)
+        return value
+
+    def __setitem__(self, key: str, value: tuple[_wf_diff_mod.JobSpan, ...]) -> None:
+        self._data[key] = value
+        self._data.move_to_end(key)
+        while len(self._data) > self._max_entries:
+            self._data.popitem(last=False)
+
+    def __delitem__(self, key: str) -> None:
+        del self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+
 class HelperDispatcher:
     """Stateful, cache-safe dispatcher for ci-scope.sh helper requests."""
 
@@ -46,6 +82,8 @@ class HelperDispatcher:
         self._graph_cache: dict[tuple[str, str], _WorkspaceGraph] = {}
         # Maps resolved_repo_root -> (member_dirs, last_fingerprint) for fast re-validation.
         self._root_manifest_index: dict[str, tuple[tuple[str, ...], str]] = {}
+        # Bounded LRU cache mapping git blob OIDs / content digests to parsed JobSpan tuples.
+        self._workflow_span_cache = WorkflowSpanCache(max_entries=64)
 
     def _get_discovered_modules(self) -> list[str]:
         if self._discovered_automation_modules is None:
@@ -131,6 +169,7 @@ class HelperDispatcher:
                 Path(repo_root),
                 workflow_path=workflow_path,
                 git_index_file=git_index_file,
+                span_cache=self._workflow_span_cache,
             )
         else:
             base_sha = req.get("base_sha")
@@ -149,6 +188,7 @@ class HelperDispatcher:
                     None,
                     diff_mode=diff_mode,
                     workflow_path=workflow_path,
+                    span_cache=self._workflow_span_cache,
                 )
             elif isinstance(event_name, str):
                 result = _wf_diff_mod.classify_git_workflow_diff(
@@ -157,6 +197,7 @@ class HelperDispatcher:
                     head_sha,
                     event_name,
                     workflow_path=workflow_path,
+                    span_cache=self._workflow_span_cache,
                 )
             else:
                 return {"ok": False, "error": "invalid workflow_diff arguments"}
