@@ -582,3 +582,114 @@ fn secondary_workspace_on_colocated_primary_selects_write_up_front_unless_bisect
         .unwrap();
     assert_eq!(ws_bisect_repo.lock_mode(), LockMode::Read);
 }
+
+#[test]
+fn dirty_status_reuses_repo_and_opindex_unless_concurrent_writer_intervenes() {
+    let mut f = fixture();
+    init(&mut f);
+    let root = f.repo.root().to_path_buf();
+    let key_dir = TestDir::new();
+    let key_store_path = key_dir.0.join("keys");
+    let key_store = pqvcs_keystore::KeyStore::file(key_store_path.clone());
+    let verified = crate::keys::ensure_key_store_outside_repo(&root, &key_store).unwrap();
+
+    std::fs::write(root.join("tracked.txt"), b"v1\n").unwrap();
+    let _ = crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    let ops_before = f.idx.ops().len();
+    drop(f.idx);
+    drop(f.repo);
+
+    // 1. Uncontended dirty working copy: `.ord/config` is parsed once and
+    //    `OpIndex::open` is skipped completely by upgrading the read-mode index.
+    std::fs::write(root.join("tracked.txt"), b"v2\n").unwrap();
+    std::fs::write(root.join("added.txt"), b"new\n").unwrap();
+
+    let ctx = RunContext::resolve_from(&root, &[], None)
+        .unwrap()
+        .with_presentation(Presentation::plain())
+        .with_key_store_dir(&key_store_path);
+    let config_reads_before = Repo::thread_config_read_count();
+    let ro_opens_before = crate::ops::OpIndex::thread_read_only_open_count();
+    let rw_opens_before = crate::ops::OpIndex::thread_write_open_count();
+    reset_file_open_count();
+    let mut out = Vec::new();
+    status_to_writer(&StatusArgs::default(), &ctx, &mut out).unwrap();
+
+    assert_eq!(
+        Repo::thread_config_read_count() - config_reads_before,
+        1,
+        "dirty status must parse .ord/config only once across lock upgrade"
+    );
+    assert_eq!(
+        crate::ops::OpIndex::thread_read_only_open_count() - ro_opens_before,
+        1,
+        "dirty status must open OpIndex read-only once"
+    );
+    assert_eq!(
+        crate::ops::OpIndex::thread_write_open_count() - rw_opens_before,
+        0,
+        "uncontended dirty status must reuse the read-mode OpIndex instead of calling OpIndex::open"
+    );
+    assert_eq!(file_open_count(), 2);
+    let rendered = String::from_utf8(out).unwrap();
+    assert!(rendered.contains("tracked.txt"), "{rendered}");
+    assert!(rendered.contains("added.txt"), "{rendered}");
+
+    let reader = Repo::open(&root, LockMode::Read).unwrap();
+    let idx = crate::commands::open_index_read_only(&reader).unwrap();
+    assert_eq!(idx.ops().len(), ops_before + 1);
+    assert_eq!(idx.ops().last().unwrap().op_type, op_type::SNAPSHOT);
+    drop(idx);
+    drop(reader);
+
+    // 2. Contended dirty working copy: when a concurrent writer appends an
+    //    operation between locks (on another thread so thread-local counters
+    //    reflect only the `status` thread), `.ord/config` is still parsed once
+    //    while `OpIndex::open` runs as fallback to observe the new operation.
+    std::fs::write(root.join("tracked.txt"), b"v3\n").unwrap();
+    let ctx2 = RunContext::resolve_from(&root, &[], None)
+        .unwrap()
+        .with_presentation(Presentation::plain())
+        .with_key_store_dir(&key_store_path);
+    let config_reads_before = Repo::thread_config_read_count();
+    let ro_opens_before = crate::ops::OpIndex::thread_read_only_open_count();
+    let rw_opens_before = crate::ops::OpIndex::thread_write_open_count();
+    let mut out2 = Vec::new();
+    let hook_root = root.clone();
+    let hook_device = f.device;
+    let hook_key_store_path = key_store_path.clone();
+    status_to_writer_with_escalation_hook(&StatusArgs::default(), &ctx2, &mut out2, move || {
+        std::thread::spawn(move || {
+            let ks = pqvcs_keystore::KeyStore::file(hook_key_store_path);
+            let verified_ks = crate::keys::ensure_key_store_outside_repo(&hook_root, &ks).unwrap();
+            std::fs::write(hook_root.join("concurrent.txt"), b"from-writer\n").unwrap();
+            let writer = Repo::open(&hook_root, LockMode::Write).unwrap();
+            let (mut idx, _) = crate::ops::OpIndex::open(&writer).unwrap();
+            let _ =
+                crate::commands::prepare_for_status(&writer, &mut idx, &hook_device, &verified_ks)
+                    .unwrap();
+        })
+        .join()
+        .unwrap();
+    })
+    .unwrap();
+
+    assert_eq!(
+        Repo::thread_config_read_count() - config_reads_before,
+        1,
+        "contended dirty status must still parse .ord/config only once"
+    );
+    assert_eq!(
+        crate::ops::OpIndex::thread_read_only_open_count() - ro_opens_before,
+        1,
+        "contended dirty status must open OpIndex read-only once"
+    );
+    assert_eq!(
+        crate::ops::OpIndex::thread_write_open_count() - rw_opens_before,
+        1,
+        "contended dirty status must fall back to OpIndex::open when oplog changes between locks"
+    );
+    let rendered2 = String::from_utf8(out2).unwrap();
+    assert!(rendered2.contains("tracked.txt"), "{rendered2}");
+    assert!(rendered2.contains("concurrent.txt"), "{rendered2}");
+}

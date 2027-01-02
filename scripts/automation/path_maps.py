@@ -242,6 +242,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/github_api.py": (
         "test_github_api",
         "test_mergify_requeue_reconciler",
+        "test_production_site_env",
         "test_required_checks",
         "test_storefront_audit",
         "test_storefront_drift_issue",
@@ -251,6 +252,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/github_token.py": (
         "test_github_token",
         "test_mergify_requeue_reconciler",
+        "test_production_site_env",
         "test_required_checks",
         "test_storefront_audit",
         "test_storefront_drift_issue",
@@ -652,6 +654,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "site/docs.html": ("test_agent_navigation_hygiene", "test_site_try_smoke", "test_site_audit"),
     "site/try.html": ("test_agent_navigation_hygiene", "test_site_try_smoke", "test_site_audit"),
     "site/try-fixtures.generated.json": ("test_site_try_smoke", "test_site_audit"),
+    "scripts/automation/production_site_env.py": ("test_production_site_env", "test_storefront_audit"),
     "scripts/automation/site_audit.py": ("test_site_audit", "test_storefront_audit"),
     "scripts/automation/storefront_audit.py": (
         "test_storefront_audit",
@@ -664,7 +667,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/automation/storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
     "scripts/automation/test_storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
-    "scripts/automation/mergify_requeue_reconciler.py": ("test_mergify_requeue_reconciler",),
+    "scripts/automation/mergify_requeue_reconciler.py": ("test_mergify_requeue_reconciler", "test_mergify_requeue_reconciler_security"),
     "scripts/automation/trunk_fix_labeler.py": ("test_trunk_fix_labeler",),
     "scripts/automation/agent_corpus_budget_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/agent_hook_hygiene_test.py": ("test_agent_navigation_hygiene",),

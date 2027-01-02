@@ -190,18 +190,23 @@ impl Repo {
         let Some(dir_subject) = probe_repo_dir(&dir) else {
             return Ok(None);
         };
-        if let Some(res) = crate::repo_workspace::try_open_secondary_workspace_nonblocking(
-            root,
-            &dir,
-            &dir_subject,
-            check_owner,
-        ) {
-            return res.map(Some);
-        }
+        // Probe `.ord/config` before `.ord/workspace` so primary repositories
+        // avoid a guaranteed failing `.ord/workspace` open.
+        // `init_secondary_workspace` never creates `.ord/config` inside a
+        // secondary `.ord` directory, so a malformed `.ord` containing both
+        // files is treated as a primary repository.
         let config_path = dir.join("config");
         let (config_file, config_meta) = match open_file_nofollow(&config_path, FileAccess::Read) {
             Ok(opened) => opened,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if let Some(res) = crate::repo_workspace::try_open_secondary_workspace_nonblocking(
+                    root,
+                    &dir,
+                    &dir_subject,
+                    check_owner,
+                ) {
+                    return res.map(Some);
+                }
                 if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
                     return Ok(None);
                 }

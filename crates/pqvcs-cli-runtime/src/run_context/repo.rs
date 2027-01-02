@@ -17,6 +17,18 @@ impl RunContext {
         self.open_repo_without_oplog_check(mode)
     }
 
+    /// Upgrades an already-opened repository handle from [`LockMode::Read`] to
+    /// [`LockMode::Write`] in place using this context's lock timeout override
+    /// and command label, invoking `between_locks` after releasing the shared
+    /// lock and before acquiring the exclusive write lock.
+    pub fn upgrade_repo_to_write_lock_with_hook(
+        &self,
+        repo: &mut Repo,
+        between_locks: impl FnOnce(),
+    ) -> Result<(), CliError> {
+        repo.upgrade_to_write_lock_with_hook(self.lock_timeout, self.command_label, between_locks)
+    }
+
     /// Opens the repository at [`Self::repo_dir`] in a single discovery pass,
     /// selecting the [`LockMode`] via `select_mode` once the shared primary
     /// `.ord` directory and workspace `.ord` directory are located (before

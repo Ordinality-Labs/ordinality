@@ -13,11 +13,16 @@ pub(crate) mod test_hooks {
 
     thread_local! {
         static PROBE_REPO_DIR_CALLS: Cell<usize> = const { Cell::new(0) };
+        static WORKSPACE_POINTER_PROBES: Cell<usize> = const { Cell::new(0) };
         static WORKSPACE_POINTER_READS: Cell<usize> = const { Cell::new(0) };
     }
 
     pub(crate) fn record_probe_repo_dir() {
         PROBE_REPO_DIR_CALLS.with(|c| c.set(c.get().saturating_add(1)));
+    }
+
+    pub(crate) fn record_workspace_pointer_probe() {
+        WORKSPACE_POINTER_PROBES.with(|c| c.set(c.get().saturating_add(1)));
     }
 
     pub(crate) fn record_workspace_pointer_read() {
@@ -26,11 +31,16 @@ pub(crate) mod test_hooks {
 
     pub(in crate::repo) fn reset() {
         PROBE_REPO_DIR_CALLS.with(|c| c.set(0));
+        WORKSPACE_POINTER_PROBES.with(|c| c.set(0));
         WORKSPACE_POINTER_READS.with(|c| c.set(0));
     }
 
     pub(in crate::repo) fn probe_repo_dir_calls() -> usize {
         PROBE_REPO_DIR_CALLS.with(Cell::get)
+    }
+
+    pub(in crate::repo) fn workspace_pointer_probes() -> usize {
+        WORKSPACE_POINTER_PROBES.with(Cell::get)
     }
 
     pub(in crate::repo) fn workspace_pointer_reads() -> usize {
@@ -151,6 +161,11 @@ fn open_discovered_secondary_workspace_reads_pointer_once_and_preserves_identity
     assert_eq!(discovered.workspace_dir, expected_ws_dir);
     assert_eq!(discovered.repo_dir, primary_dir);
     assert_eq!(
+        test_hooks::workspace_pointer_probes(),
+        1,
+        ".ord/workspace should be probed once during secondary discovery"
+    );
+    assert_eq!(
         test_hooks::workspace_pointer_reads(),
         1,
         ".ord/workspace should be read once during discovery"
@@ -178,6 +193,11 @@ fn open_discovered_secondary_workspace_reads_pointer_once_and_preserves_identity
         },
     )
     .unwrap();
+    assert_eq!(
+        test_hooks::workspace_pointer_probes(),
+        1,
+        ".ord/workspace must not be probed a second time on open"
+    );
     assert_eq!(
         test_hooks::workspace_pointer_reads(),
         1,
@@ -552,4 +572,77 @@ fn read_discovered_config_without_handoff_rejects_symlinked_config() {
     let err = Repo::read_discovered_config(&discovered, None)
         .expect_err("symlinked .ord/config must be rejected");
     assert!(matches!(err, CliError::Io { .. }), "{err:?}");
+}
+
+#[test]
+fn primary_repo_discovery_and_open_skip_workspace_pointer_probes() {
+    let dir = TestDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let root = repo.root().to_path_buf();
+    let expected_cfg = repo.config().clone();
+    drop(repo);
+
+    // 1. Primary discovery (`discover_repo_with_handoff`).
+    test_hooks::reset();
+    let (discovered, handoff) = Repo::discover_repo_with_handoff(&root)
+        .unwrap()
+        .expect("primary repo should be discovered");
+    assert_eq!(
+        test_hooks::workspace_pointer_probes(),
+        0,
+        "primary discovery must not probe .ord/workspace"
+    );
+    assert_eq!(
+        test_hooks::workspace_pointer_reads(),
+        0,
+        "primary discovery must not read .ord/workspace"
+    );
+    drop(handoff);
+
+    // 2. Unverified lock-free config read (`try_read_config_at_root`).
+    test_hooks::reset();
+    let cfg = Repo::read_discovered_config(&discovered, None).unwrap();
+    assert_eq!(cfg, expected_cfg);
+    assert_eq!(
+        test_hooks::workspace_pointer_probes(),
+        0,
+        "primary config read must not probe .ord/workspace"
+    );
+    assert_eq!(
+        test_hooks::workspace_pointer_reads(),
+        0,
+        "primary config read must not read .ord/workspace"
+    );
+
+    // 3. Direct primary open (`try_open_at_root`).
+    test_hooks::reset();
+    let opened = Repo::open(&root, LockMode::Read).unwrap();
+    assert_eq!(opened.workspace_name(), DEFAULT_WORKSPACE_NAME);
+    drop(opened);
+    assert_eq!(
+        test_hooks::workspace_pointer_probes(),
+        0,
+        "primary open must not probe .ord/workspace"
+    );
+    assert_eq!(
+        test_hooks::workspace_pointer_reads(),
+        0,
+        "primary open must not read .ord/workspace"
+    );
+
+    // 4. Nonblocking read-only open (`try_open_at_root_read_only_nonblocking`).
+    test_hooks::reset();
+    let (nb_repo, _) = Repo::open_read_only_nonblocking(&root).unwrap();
+    assert_eq!(nb_repo.workspace_name(), DEFAULT_WORKSPACE_NAME);
+    drop(nb_repo);
+    assert_eq!(
+        test_hooks::workspace_pointer_probes(),
+        0,
+        "primary nonblocking open must not probe .ord/workspace"
+    );
+    assert_eq!(
+        test_hooks::workspace_pointer_reads(),
+        0,
+        "primary nonblocking open must not read .ord/workspace"
+    );
 }

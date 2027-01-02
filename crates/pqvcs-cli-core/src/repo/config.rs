@@ -396,6 +396,41 @@ fn resolve_hook_timeout(hook_timeout_seconds: u64, env_var: Option<&str>) -> Opt
     Some(Duration::from_secs(hook_timeout_seconds))
 }
 
+#[cfg(any(test, debug_assertions))]
+thread_local! {
+    static THREAD_CONFIG_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+impl super::Repo {
+    /// Returns the number of times `.ord/config` has been read and parsed on
+    /// the current thread. Used by tests to verify that lock escalation reuses
+    /// the existing [`Repo`](super::Repo) handle without re-reading `.ord/config`.
+    #[cfg(any(test, debug_assertions))]
+    #[doc(hidden)]
+    pub fn thread_config_read_count() -> u64 {
+        THREAD_CONFIG_READS.with(std::cell::Cell::get)
+    }
+}
+
+/// Reads and parses an already-opened config file, refusing one over
+/// [`super::MAX_CONFIG_LEN`].
+pub(crate) fn read_config_from_file(
+    path: &std::path::Path,
+    file: std::fs::File,
+) -> Result<Config, CliError> {
+    use std::io::Read as _;
+    #[cfg(any(test, debug_assertions))]
+    THREAD_CONFIG_READS.with(|c| c.set(c.get().saturating_add(1)));
+    let mut bytes = Vec::with_capacity(super::CONFIG_READ_CAP);
+    file.take(super::MAX_CONFIG_LEN.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| CliError::io(path, e))?;
+    if u64::try_from(bytes.len()).map_or(true, |n| n > super::MAX_CONFIG_LEN) {
+        return Err(bad("config", "too long"));
+    }
+    Config::parse(&bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{resolve_hook_timeout, Duration};
