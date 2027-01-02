@@ -50,7 +50,7 @@ Arguments and flags:
 - `--no-auto-repo`: disable automatic enclosing `.ord` repository discovery when `--repo` and `--trust-anchors` are omitted, requiring explicit `--trust-anchors` or `--repo` for strict isolated verification.
 - `--object-root <path>`: explicit read-only content-addressed object root (may be repeated).
 - `--witness-trust-anchors <path>`: pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
-- `--evaluation-time <ms>`: logical evaluation time in milliseconds for warrant predicates. Required for warranted agent proofs; omitting it fails closed with `ERR_ACW_NOT_YET_VALID` (`warrant.notBefore`).
+- `--evaluation-time <ms>`: optional logical evaluation time in Unix milliseconds for warrant predicates. For warranted agent proofs, defaults to the current system clock when omitted; pass an explicit timestamp for deterministic or historical verification.
 - `--json`: emit a minified `ordinality.cli.v1` JSON envelope:
   - when accepted (exit status `0`), written to standard output with `ok: true` and the verify result under `data`;
   - when refused or malformed (exit status `1`), written to standard error with `ok: false` and `error.kind = "proof_refused"`;
@@ -103,7 +103,7 @@ ord proof create -m "add feature" --output /tmp/change.ocp --json
 ord proof show /tmp/change.ocp --json
 
 # Verify the bundle offline against the repository's public signer trust anchors
-# (for warranted agent proofs, also pass --evaluation-time <ms>)
+# (for warranted agent proofs, --evaluation-time <ms> is optional and defaults to the current system clock)
 ord proof verify /tmp/change.ocp --trust-anchors .ord/signers --json
 ```
 
