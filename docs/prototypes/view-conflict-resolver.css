@@ -1,6 +1,7 @@
 /* Extracted from styles.css: View 1 Conflict Resolver */
 /* ── View 1: 3-Way Conflict Resolver (220px | fluid | 340px) ───────────── */
 
+@layer workbench-base {
 .resolver-workbench {
   flex: 1;
   display: flex;
@@ -761,4 +762,4 @@ textarea.hunk-card-editor:focus-visible {
     white-space: normal;
   }
 }
-
+}

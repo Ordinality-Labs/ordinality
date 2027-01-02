@@ -2,6 +2,7 @@
  * Loaded lazily with the cli-drawer stylesheet chunk on /workbench/.
  */
 
+@layer workbench-base {
 .cli-drawer {
   display: none;
   position: fixed;
@@ -263,4 +264,5 @@
     padding-left: var(--space-2-5);
     padding-right: var(--space-2-5);
   }
+}
 }

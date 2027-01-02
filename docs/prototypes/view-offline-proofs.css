@@ -1,6 +1,7 @@
 /* Extracted from styles.css: View 3 Offline Proofs & View 4 Action Log */
 /* ── View 3: Offline Proofs & View 4: Action Log ───────────────────────── */
 
+@layer workbench-base {
 .proofs-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -444,13 +445,6 @@
   border-color: var(--control-border-hover);
 }
 
-.fault-chip.is-active {
-  background: var(--del-bg);
-  border-color: var(--del-num);
-  color: var(--del-fg);
-  font-weight: 600;
-}
-
 .link-btn {
   display: inline-flex;
   align-items: center;
@@ -728,4 +722,13 @@
     padding-left: var(--space-4);
   }
 }
+}
 
+@layer workbench-overrides {
+.fault-chip.is-active {
+  background: var(--del-bg);
+  border-color: var(--del-num);
+  color: var(--del-fg);
+  font-weight: 600;
+}
+}

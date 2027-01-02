@@ -1,4 +1,5 @@
 /* Walkthrough Header & Mobile Menu Chrome */
+@layer workbench-base {
 .ord-header {
   position: sticky;
   top: 0;
@@ -211,4 +212,5 @@
 
 .ord-mobile-menu .ord-mobile-menu-actions a.ord-btn-primary {
   color: var(--panel);
+}
 }

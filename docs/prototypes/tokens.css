@@ -4,6 +4,7 @@
  * Keep --hairline (#E2E8F0) reserved for non-interactive layout dividers and static containers.
  */
 
+@layer control-primitives {
 :root {
   /* Surfaces & Borders */
   --canvas: #F8FAFC;
@@ -152,6 +153,7 @@ html {
 
 html.has-sticky-header {
   scroll-padding-top: var(--sticky-header-offset, var(--sticky-header-scroll-padding));
+}
 }
 
 @media (max-height: 400px) {

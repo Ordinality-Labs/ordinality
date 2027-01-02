@@ -4,6 +4,7 @@
 
 /* ── 1. #pr-workbench CLI Output Toolbar ─────────────────────────────────────── */
 
+@layer workbench-base {
 .pr-output-toolbar-bar {
   display: flex;
   align-items: center;
@@ -180,10 +181,6 @@
   flex-shrink: 0;
 }
 
-.pr-proof-refusal-bar .btn:hover {
-  background: var(--del-bg);
-}
-
 .pr-proof-refused-inline {
   color: var(--del-fg);
   font-weight: 600;
@@ -233,4 +230,13 @@
 
 .pr-comments-input:hover {
   border-color: var(--control-border-hover);
+}
+}
+
+@layer workbench-overrides {
+.pr-proof-refusal-bar .btn:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--del-bg);
+  border-color: var(--del-num);
+  color: var(--del-fg);
+}
 }

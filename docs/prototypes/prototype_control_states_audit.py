@@ -7,7 +7,11 @@ Verifies:
      are defined in `docs/prototypes/control-states.css` using zero-specificity `:where()`
      selectors, linked via `site/layout.html` (not `@import`ed in `site/site.css`), and
      imported by `docs/prototypes/styles.css` and `docs/prototypes/walkthrough-chrome.css`.
-  3. Every interactive control across `site/site.css` and `docs/prototypes/*.css` defines or
+  3. Explicit workbench CSS cascade layer ordering (`@layer control-primitives, workbench-base,
+     control-states, workbench-overrides;`) is declared in `site/build_workbench.mjs` and
+     `docs/prototypes/index.html`, and no unlayered workbench CSS rules can override
+     `@layer control-states`.
+  4. Every interactive control across `site/site.css` and `docs/prototypes/*.css` defines or
      inherits all four explicit visual states:
        - hover (`:hover`)
        - focus_visible (`:focus-visible`)
@@ -32,6 +36,11 @@ from typing import Any
 PROTOTYPE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PROTOTYPE_DIR.parent.parent
 SITE_DIR = REPO_ROOT / "site"
+
+WORKBENCH_LAYER_ORDER = (
+    "@layer control-primitives, workbench-base, control-states, workbench-overrides;"
+)
+_ALLOWED_WORKBENCH_LAYERS: frozenset[str] = frozenset({"workbench-base", "workbench-overrides"})
 
 REQUIRED_STATE_TOKENS: tuple[str, ...] = (
     "--control-hover-bg",
@@ -275,6 +284,149 @@ def _parse_css_rules(css_text: str) -> list[tuple[str, str]]:
     return rules
 
 
+def _find_unlayered_workbench_headers(css_text: str) -> tuple[set[str], list[str]]:
+    """Return (declared_layer_blocks, unlayered_rule_headers) from top-level workbench CSS."""
+    cleaned = _CSS_COMMENT_RE.sub("", css_text)
+    declared_layers: set[str] = set()
+    unlayered: list[str] = []
+    idx = 0
+    length = len(cleaned)
+    while idx < length:
+        while idx < length and cleaned[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        start = idx
+        in_quote: str | None = None
+        while idx < length:
+            ch = cleaned[idx]
+            if in_quote:
+                if ch == "\\" and idx + 1 < length:
+                    idx += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = None
+                idx += 1
+                continue
+            if ch in ('"', "'"):
+                in_quote = ch
+                idx += 1
+                continue
+            if ch in ("{", ";"):
+                break
+            idx += 1
+        header = re.sub(r"\s+", " ", cleaned[start:idx]).strip()
+        if idx >= length:
+            if header:
+                unlayered.append(header[:80])
+            break
+        delim = cleaned[idx]
+        idx += 1
+        if delim == ";":
+            if header and not (header.startswith("@layer ") or header.startswith("@import ")):
+                unlayered.append(header[:80])
+            continue
+        depth = 1
+        in_quote = None
+        while idx < length and depth > 0:
+            ch = cleaned[idx]
+            if in_quote:
+                if ch == "\\" and idx + 1 < length:
+                    idx += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = None
+                idx += 1
+                continue
+            if ch in ('"', "'"):
+                in_quote = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            idx += 1
+        layer_match = re.fullmatch(r"@layer\s+([a-zA-Z0-9_-]+)", header)
+        if layer_match and layer_match.group(1) in _ALLOWED_WORKBENCH_LAYERS:
+            declared_layers.add(layer_match.group(1))
+        else:
+            unlayered.append(header[:80])
+    return declared_layers, unlayered
+
+
+def audit_workbench_cascade_layers(
+    prototype_dir: Path = PROTOTYPE_DIR,
+    site_dir: Path = SITE_DIR,
+) -> list[str]:
+    """Fail when workbench CSS cascade layer order is missing or unlayered rules can override @layer control-states."""
+    errors: list[str] = []
+
+    build_workbench_path = site_dir / "build_workbench.mjs"
+    if not build_workbench_path.is_file():
+        errors.append("missing site/build_workbench.mjs")
+    else:
+        build_wb_text = build_workbench_path.read_text(encoding="utf-8")
+        if WORKBENCH_LAYER_ORDER not in build_wb_text:
+            errors.append(
+                f"site/build_workbench.mjs: must declare explicit cascade order `{WORKBENCH_LAYER_ORDER}`"
+            )
+
+    layers_css_path = prototype_dir / "workbench-layers.css"
+    if not layers_css_path.is_file():
+        errors.append("missing docs/prototypes/workbench-layers.css")
+    else:
+        layers_text = layers_css_path.read_text(encoding="utf-8")
+        if WORKBENCH_LAYER_ORDER not in layers_text:
+            errors.append(
+                f"docs/prototypes/workbench-layers.css: must declare explicit cascade order `{WORKBENCH_LAYER_ORDER}`"
+            )
+        _declared, layers_unlayered = _find_unlayered_workbench_headers(layers_text)
+        for header in layers_unlayered:
+            errors.append(
+                f"docs/prototypes/workbench-layers.css: unlayered top-level CSS rule overrides `@layer control-states`: {header}"
+            )
+
+    index_html_path = prototype_dir / "index.html"
+    if not index_html_path.is_file():
+        errors.append("missing docs/prototypes/index.html")
+    else:
+        index_text = index_html_path.read_text(encoding="utf-8")
+        layers_link_pos = index_text.find('href="./workbench-layers.css"')
+        first_link_pos = index_text.find('<link rel="stylesheet"')
+        if layers_link_pos == -1:
+            errors.append(
+                'docs/prototypes/index.html: must link ./workbench-layers.css before other stylesheets'
+            )
+        elif first_link_pos != -1 and layers_link_pos > index_text.find('href="./tokens.css"'):
+            errors.append(
+                "docs/prototypes/index.html: ./workbench-layers.css must load before ./tokens.css and other stylesheets"
+            )
+
+    layered_targets: list[tuple[str, Path]] = []
+    if prototype_dir.is_dir():
+        for css_path in sorted(prototype_dir.glob("*.css")):
+            if css_path.name in {"tokens.css", "control-states.css", "workbench-layers.css"}:
+                continue
+            layered_targets.append((f"docs/prototypes/{css_path.name}", css_path))
+    masthead_css_path = site_dir / "workbench-masthead.css"
+    if masthead_css_path.is_file():
+        layered_targets.append(("site/workbench-masthead.css", masthead_css_path))
+    else:
+        errors.append("missing site/workbench-masthead.css")
+
+    for label, css_path in layered_targets:
+        declared_layers, unlayered = _find_unlayered_workbench_headers(
+            css_path.read_text(encoding="utf-8")
+        )
+        if "workbench-base" not in declared_layers:
+            errors.append(f"{label}: must wrap base styles inside `@layer workbench-base`")
+        for header in unlayered:
+            errors.append(
+                f"{label}: unlayered top-level CSS rule overrides `@layer control-states`: {header}"
+            )
+
+    return errors
+
+
 def _parse_root_tokens(css_text: str) -> dict[str, str]:
     cleaned = _CSS_COMMENT_RE.sub("", css_text)
     tokens: dict[str, str] = {}
@@ -445,6 +597,8 @@ def audit_control_states(
         imports = _IMPORT_RE.findall(_CSS_COMMENT_RE.sub("", importer_path.read_text(encoding="utf-8")))
         if not any(imp.endswith("control-states.css") for imp in imports):
             errors.append(f"{importer_label}: must @import shared control-states.css")
+
+    errors.extend(audit_workbench_cascade_layers(prototype_dir, site_dir))
 
     css_files: list[Path] = []
     if site_css_path.is_file():

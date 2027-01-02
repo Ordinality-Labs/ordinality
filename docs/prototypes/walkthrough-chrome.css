@@ -5,6 +5,7 @@
 @import "./control-states.css";
 /* ── Shared Static-Preview Disclosure Banner & Cross-Page Navigation ──── */
 
+@layer workbench-base {
 .ord-walkthrough-bar {
   width: 100%;
   background: var(--panel);
@@ -27,9 +28,7 @@
   padding: var(--space-1-5) var(--space-4);
 }
 
-.ord-preview-banner:last-child {
-  border-bottom: none;
-}
+.ord-preview-banner:last-child { border-bottom: none; }
 
 .ord-preview-banner-inner {
   width: 100%;
@@ -989,4 +988,5 @@ main[tabindex="-1"]:focus-visible {
 
 .ord-footer-nav a:hover {
   color: var(--ink);
+}
 }
