@@ -586,7 +586,7 @@ fn ensure_clean_working_copy(
     current_change: &Change,
 ) -> Result<(), CliError> {
     // 1. Refuse if the working-copy tree has unresolved conflicts.
-    let mut tree_cache = TreeCache::new(repo.store());
+    let mut tree_cache = TreeCache::with_local_stats(repo.store(), repo);
     if let Some(conflict_path) =
         tree_merge::first_conflict_path_with_cache(&mut tree_cache, &current_change.tree)?
     {

@@ -91,7 +91,8 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
     ordered.truncate(limit);
 
     let want_diffs = args.stat || args.patch;
-    let mut tree_cache = (want_diffs || !ctx.is_json()).then(|| TreeCache::new(repo.store()));
+    let mut tree_cache =
+        (want_diffs || !ctx.is_json()).then(|| TreeCache::with_local_stats(repo.store(), &repo));
     let mut diffs_by_rev: HashMap<ObjectId, Vec<FileDiff>> = HashMap::new();
     if want_diffs && let Some(cache) = tree_cache.as_mut() {
         for id in &ordered {

@@ -738,7 +738,7 @@ pub(crate) fn complete_conflict_paths_in_dir(
         return Vec::new();
     };
 
-    let mut cache = TreeCache::new(repo.store());
+    let mut cache = TreeCache::with_local_stats(repo.store(), &repo);
     let mut budget = TreeBudget::default();
     let mut paths = Vec::new();
     if cache
