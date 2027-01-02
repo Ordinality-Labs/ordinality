@@ -8,9 +8,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::crypto::sign::verify_tasks_parallel;
 use crate::crypto::{
-    verify_batch, KeyId, KeyPair, ParsedVerifyKey, PublicKey, SigAlgorithm, VerifyTask,
-    VerifyWorkerPool,
+    KeyId, KeyPair, ParsedVerifyKey, PublicKey, SigAlgorithm, VerifyTask, VerifyWorkerPool,
 };
 use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use crate::error::{DecodeError, KernelError, SigError};
@@ -151,8 +151,9 @@ impl Tag {
     /// public keys into reusable [`ParsedVerifyKey`] handles and returning one
     /// outcome per input pair in exact input order.
     ///
-    /// Empty and single-tag batches execute inline via [`verify_batch`] without
-    /// spawning worker threads.
+    /// Batches up to 15 tags execute inline on the calling thread with
+    /// thread-local [`VerifyScratch`](crate::crypto::VerifyScratch) without
+    /// initializing [`VerifyWorkerPool::global`].
     pub fn verify_signatures_batch(items: &[(&Tag, &PublicKey)]) -> Vec<Result<(), KernelError>> {
         if items.is_empty() {
             return Vec::new();
@@ -221,7 +222,7 @@ impl Tag {
                 signature: item.signature,
             })
             .collect();
-        let sig_results = verify_batch(&tasks);
+        let sig_results = verify_tasks_parallel(&tasks);
 
         for (item, sig_res) in pending.into_iter().zip(sig_results) {
             if let Some(slot) = results.get_mut(item.index) {
