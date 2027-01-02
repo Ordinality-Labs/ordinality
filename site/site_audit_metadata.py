@@ -586,6 +586,8 @@ def audit_cli_contract(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]
             report = audit_directory(site_dir, repo_root=repo_root, rel_prefix="site/")
         except ImportError:
             report = None
+        except FileNotFoundError as exc:
+            return [f"cli_contract_audit failed: {exc}"]
 
     if report is None:
         if not verifier.is_file():
