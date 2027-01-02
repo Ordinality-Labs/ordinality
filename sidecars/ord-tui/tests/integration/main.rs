@@ -23,6 +23,7 @@ mod mouse_support;
 mod mutations;
 mod palette_picker_theme_footer;
 mod pane_search;
+mod range_selectors;
 #[cfg(unix)]
 mod remote_and_pr;
 mod remote_write_lock_and_pr_sync;

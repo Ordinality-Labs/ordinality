@@ -262,6 +262,23 @@ impl App {
         )));
     }
 
+    pub(crate) fn open_compare_prompt(&mut self) {
+        let Some(rev) = self.selected_log_revision() else {
+            self.set_info("no revision selected to compare");
+            return;
+        };
+        let short = short_id(&rev.revision, 12);
+        let from = rev.revision.clone();
+        self.modal = Some(ActiveModal::TextPrompt(TextPromptModal::new(
+            " Compare Revisions ",
+            format!("Target revset (`--to`) to compare {short} against:"),
+            String::new(),
+            "Enter: Open diff | Esc: Cancel",
+            PromptAction::CompareDest { from },
+            false,
+        )));
+    }
+
     pub(crate) fn preview_restore_selected_status(&mut self) {
         let Some(change) = self.selected_status_change() else {
             self.set_info("no modified file selected to restore");
@@ -488,6 +505,13 @@ impl App {
                     return;
                 }
                 self.preview_rebase(revision, trimmed);
+            }
+            PromptAction::CompareDest { from } => {
+                if trimmed.is_empty() {
+                    self.set_info("compare canceled: target revset cannot be empty");
+                    return;
+                }
+                self.open_diff_for_log_range(from, trimmed);
             }
             PromptAction::PrCreateTitle { stack, draft } => {
                 self.handle_pr_create_title_submit(trimmed, stack, draft);

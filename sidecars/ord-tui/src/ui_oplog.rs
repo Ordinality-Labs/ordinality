@@ -35,7 +35,8 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         filtered
             .iter()
-            .map(|&idx| {
+            .enumerate()
+            .map(|(vis_idx, &idx)| {
                 let op = &app.oplog.operations[idx];
                 let undone = if op.undone { " [undone]" } else { "" };
                 let workload = op
@@ -43,7 +44,25 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     .as_deref()
                     .map(|w| format!(" ({})", sanitize_display(w)))
                     .unwrap_or_default();
-                ListItem::new(Line::from(vec![
+                let mut spans = Vec::new();
+                if let Some(sel) = &app.oplog_target_select {
+                    if op.op_id == sel.source_op_id {
+                        spans.push(Span::styled(
+                            "[SRC] ",
+                            Style::default()
+                                .fg(theme.warning)
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                    } else if vis_idx == sel.target_index {
+                        spans.push(Span::styled(
+                            "[DST->] ",
+                            Style::default()
+                                .fg(theme.success)
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                    }
+                }
+                spans.extend([
                     Span::styled(
                         format!("{} ", sanitize_display(short_id(&op.op_id, 10))),
                         Style::default()
@@ -62,24 +81,38 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
                         "{}{workload}{undone}",
                         sanitize_display(&op.signer)
                     )),
-                ]))
+                ]);
+                ListItem::new(Line::from(spans))
             })
             .collect()
     };
 
+    let base_title = if let Some(sel) = &app.oplog_target_select {
+        format!(
+            "Select Compare Target for op {} (j/k: Move, Enter: Diff, Esc: Cancel)",
+            sanitize_display(short_id(&sel.source_op_id, 10))
+        )
+    } else {
+        "Operation Log (Enter/R: Restore, d: Show, D: Diff @, m: Compare)".to_owned()
+    };
     let list_title = format_list_title(
-        "Operation Log (Enter/R: Dry-Run Restore)",
+        &base_title,
         filter,
         filtered.len(),
         app.oplog.operations.len(),
     );
+    let selected_idx = app
+        .oplog_target_select
+        .as_ref()
+        .map(|sel| sel.target_index)
+        .unwrap_or(app.oplog_selected);
     render_tab_list(
         frame,
         app,
         Tab::Oplog,
         panes[0],
         items,
-        (!filtered.is_empty()).then_some(app.oplog_selected),
+        (!filtered.is_empty()).then_some(selected_idx),
         pane_block(list_title, app.focused_pane == PaneFocus::Left, theme),
     );
 

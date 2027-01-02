@@ -51,6 +51,8 @@ mod model_oplog;
 pub mod model_remote;
 mod model_workspaces;
 pub mod pane_search;
+#[cfg(test)]
+mod range_selector_tests;
 pub mod sanitize;
 #[cfg(test)]
 mod sanitize_tests;

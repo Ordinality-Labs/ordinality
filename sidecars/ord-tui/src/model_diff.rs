@@ -65,7 +65,7 @@ impl DiffTarget {
             Self::WorkingCopy { path: Some(path) } => format!("working copy: {path}"),
             Self::Revision { rev, .. } => format!("revision {}", short_id(rev, 12)),
             Self::RevisionRange { from, to } => {
-                format!("evolog {}..{}", short_id(from, 12), short_id(to, 12))
+                format!("range {}..{}", short_id(from, 12), short_id(to, 12))
             }
             Self::OpShow { op_id } => format!("op {}", short_id(op_id, 12)),
             Self::OpDiff { from, to: Some(to) } => {

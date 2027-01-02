@@ -50,6 +50,7 @@ pub enum Action {
     PageUp,
     Activate,
     LogRevset,
+    LogCompare,
     Filter,
     PaneSearch,
     SearchNext,
@@ -79,6 +80,8 @@ pub enum Action {
     Rebase,
     Abandon,
     OpRestore,
+    OpDiff,
+    OpCompare,
     Merge,
     Revert,
     Clean,
@@ -155,6 +158,7 @@ impl Action {
             "page_up" => Some(Self::PageUp),
             "activate" => Some(Self::Activate),
             "log_revset" => Some(Self::LogRevset),
+            "log_compare" | "compare_revisions" => Some(Self::LogCompare),
             "filter" => Some(Self::Filter),
             "pane_search" | "search" => Some(Self::PaneSearch),
             "search_next" => Some(Self::SearchNext),
@@ -186,6 +190,8 @@ impl Action {
             "rebase" => Some(Self::Rebase),
             "abandon" => Some(Self::Abandon),
             "op_restore" => Some(Self::OpRestore),
+            "op_diff" | "op_delta" | "op_diff_current" => Some(Self::OpDiff),
+            "op_compare" | "compare_ops" => Some(Self::OpCompare),
             "merge" => Some(Self::Merge),
             "revert" => Some(Self::Revert),
             "clean" => Some(Self::Clean),
@@ -229,7 +235,7 @@ impl Action {
     pub fn tab_priority(self, tab: Tab) -> Option<u8> {
         match self {
             // Tab-specific highest-priority actions (priority 3)
-            Self::LogRevset if tab == Tab::Log => Some(3),
+            Self::LogRevset | Self::LogCompare if tab == Tab::Log => Some(3),
             Self::ToggleHunk | Self::ClearHunks | Self::ToggleDiffLayout if tab == Tab::Diff => {
                 Some(3)
             }
@@ -267,7 +273,7 @@ impl Action {
             }
             Self::AgentDiff if tab == Tab::Agents => Some(2),
             Self::OpenEditor if matches!(tab, Tab::Status | Tab::Diff | Tab::Conflicts) => Some(3),
-            Self::OpRestore if tab == Tab::Oplog => Some(3),
+            Self::OpRestore | Self::OpDiff | Self::OpCompare if tab == Tab::Oplog => Some(3),
             Self::PrSync | Self::PrCheck | Self::PrCheckout | Self::PrCreate | Self::PrReady
                 if tab == Tab::PullRequests =>
             {
@@ -602,6 +608,7 @@ impl Default for Keymap {
                 &[KeyBinding::new(KeyCode::Enter, KeyModifiers::NONE)],
             ),
             (Action::LogRevset, &[KeyBinding::char('/')]),
+            (Action::LogCompare, &[KeyBinding::char('m')]),
             (
                 Action::Filter,
                 &[KeyBinding::char('/'), KeyBinding::char('f')],
@@ -649,6 +656,8 @@ impl Default for Keymap {
             (Action::Rebase, &[KeyBinding::char('R')]),
             (Action::Abandon, &[KeyBinding::char('A')]),
             (Action::OpRestore, &[KeyBinding::char('R')]),
+            (Action::OpDiff, &[KeyBinding::char('D')]),
+            (Action::OpCompare, &[KeyBinding::char('m')]),
             (Action::Merge, &[KeyBinding::char('M')]),
             (Action::Revert, &[KeyBinding::char('v')]),
             (Action::Clean, &[KeyBinding::char('X')]),

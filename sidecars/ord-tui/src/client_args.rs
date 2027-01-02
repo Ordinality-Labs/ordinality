@@ -304,10 +304,11 @@ pub(crate) fn build_op_diff_patch_args(from: &str, to: Option<&str>) -> Vec<Stri
         "op".to_owned(),
         "diff".to_owned(),
         "--patch".to_owned(),
-        "--".to_owned(),
+        "--from".to_owned(),
         from.to_owned(),
     ];
     if let Some(end) = to {
+        args.push("--to".to_owned());
         args.push(end.to_owned());
     }
     args
