@@ -528,7 +528,13 @@ def run_route_reconciliation_regression(screenshots_dir: Path | None = None) -> 
             page = new_tracked_page()
             page.goto(f"{base_url}/workbench/#working-copy", wait_until="load")
             page.wait_for_selector("#view-working-copy.is-active")
+            assert page.title() == "Working Copy — Ordinality Workbench", (
+                f"Expected Ordinality Workbench title on load, got: {page.title()!r}"
+            )
             _navigate_to_view(page, "action-log")
+            assert page.title() == "Action Log — Ordinality Workbench", (
+                f"Expected Ordinality Workbench title after view switch, got: {page.title()!r}"
+            )
             page.locator("#repo-selector").select_option("my-team/core-sdk@main")
             page.wait_for_function(
                 """() => window.OrdAppBridge.getRepoId() === 'my-team/core-sdk@main'
@@ -584,6 +590,56 @@ def run_route_reconciliation_regression(screenshots_dir: Path | None = None) -> 
             assert reload_state["wc"]["repoId"] == "my-team/app-repo@main", f"WC repo wrong after reload: {reload_state}"
             assert reload_state["wc"]["revId"] == "4091", f"WC rev wrong after reload: {reload_state}"
             page.close()
+
+            # 5. Mobile 375x812: mobile context pill syncs on fixture reset and document.title uses Ordinality Workbench
+            mobile = browser.new_page(viewport={"width": 375, "height": 812})
+            mobile.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            mobile.on("pageerror", lambda err: page_errors.append(str(err)))
+            mobile.goto(f"{base_url}/workbench/#working-copy", wait_until="load")
+            mobile.wait_for_selector("#view-working-copy.is-active")
+            assert mobile.title() == "Working Copy — Ordinality Workbench", (
+                f"Expected mobile title 'Working Copy — Ordinality Workbench', got: {mobile.title()!r}"
+            )
+            assert (mobile.locator("#workbench-context-view").text_content() or "").strip() == "Working Copy"
+            assert (mobile.locator("#workbench-context-repo").text_content() or "").strip() == "app-repo@main"
+            assert mobile.locator("#workbench-context-repo").get_attribute("title") == "my-team/app-repo@main"
+
+            def ensure_mobile_nav_open(open_state: bool) -> None:
+                toggle = mobile.locator("#toggle-mobile-nav-btn")
+                is_open = toggle.get_attribute("aria-expanded") == "true"
+                if is_open != open_state:
+                    toggle.click()
+
+            ensure_mobile_nav_open(True)
+            _navigate_to_view(mobile, "action-log")
+            assert mobile.title() == "Action Log — Ordinality Workbench", (
+                f"Expected mobile title 'Action Log — Ordinality Workbench', got: {mobile.title()!r}"
+            )
+            assert (mobile.locator("#workbench-context-view").text_content() or "").strip() == "Action Log"
+
+            ensure_mobile_nav_open(True)
+            mobile.locator("#repo-selector").select_option("my-team/core-sdk@main")
+            mobile.wait_for_function("() => window.OrdAppBridge.getRepoId() === 'my-team/core-sdk@main'")
+            ensure_mobile_nav_open(False)
+            assert (mobile.locator("#workbench-context-repo").text_content() or "").strip() == "core-sdk@main"
+            assert mobile.locator("#workbench-context-repo").get_attribute("title") == "my-team/core-sdk@main"
+            if screenshots_dir is not None:
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                mobile.screenshot(path=str(screenshots_dir / "mobile-pill-before-reset.png"), full_page=False)
+
+            mobile.locator("#toggle-settings-btn").click()
+            mobile.locator("#reset-fixtures-btn").click()
+            mobile.wait_for_function("() => window.OrdAppBridge.getRepoId() === 'my-team/app-repo@main'")
+            assert (mobile.locator("#workbench-context-repo").text_content() or "").strip() == "app-repo@main"
+            assert mobile.locator("#workbench-context-repo").get_attribute("title") == "my-team/app-repo@main"
+            assert (mobile.locator("#workbench-context-view").text_content() or "").strip() == "Action Log"
+            assert mobile.title() == "Action Log — Ordinality Workbench"
+            if screenshots_dir is not None:
+                mobile.screenshot(path=str(screenshots_dir / "mobile-pill-after-reset.png"), full_page=False)
+            mobile.close()
             browser.close()
 
     assert not console_errors, f"Console errors encountered: {console_errors}"
