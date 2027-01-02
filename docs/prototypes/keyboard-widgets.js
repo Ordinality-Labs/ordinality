@@ -712,6 +712,18 @@
     return authorHaystack.indexOf(filter) !== -1;
   }
 
+  function mountLazyTemplates(loader, viewName, onMounted) {
+    if (!loader) return false;
+    var mounted = false;
+    if (typeof loader.mountRegisteredTemplates === 'function') {
+      mounted = Boolean(loader.mountRegisteredTemplates());
+    } else if (typeof loader.mountTemplate === 'function') {
+      mounted = Boolean(loader.mountTemplate(viewName));
+    }
+    if (mounted && typeof onMounted === 'function') onMounted();
+    return mounted;
+  }
+
   global.OrdWorkbenchCoreHelpers = {
     writeClipboardText: writeClipboardText,
     resolveCopyTriggerButton: resolveCopyTriggerButton,
@@ -730,6 +742,7 @@
     dispatchOrLoadCommand: dispatchOrLoadCommand,
     warmFocusManagerOnKeydown: warmFocusManagerOnKeydown,
     hydrateSsrFileTree: hydrateSsrFileTree,
-    hydrateSsrPatchShelf: hydrateSsrPatchShelf
+    hydrateSsrPatchShelf: hydrateSsrPatchShelf,
+    mountLazyTemplates: mountLazyTemplates
   };
 })(window);
