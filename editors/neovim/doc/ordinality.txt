@@ -57,6 +57,7 @@ Call `require("ordinality").setup(opts)` in your Neovim configuration: >lua
       prefix = "  ",
       mode = "all", -- "all" | "current_line"
       relative_time = true,
+      show_provenance = true,
     },
     signs = {
       enabled = false,
