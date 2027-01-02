@@ -31,7 +31,7 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts import doc_honesty_appliance as _appliance, doc_honesty_appliance_flags as _appliance_flags, doc_honesty_billing as _billing, doc_honesty_homebrew as _homebrew
+    from scripts import doc_honesty_appliance as _appliance, doc_honesty_appliance_flags as _appliance_flags, doc_honesty_billing as _billing, doc_honesty_homebrew as _homebrew, doc_honesty_onboarding as _onboarding
     from scripts.doc_honesty_scanner import (
         APPLE_SILICON_MACOS_RE, BUG_REPORT_TEMPLATE_REL_PATH, CNSA_NEGATION_RE, CNSA_RE,
         FIPS_NEGATION_RE, PREVIEW_RELEASE_WORKFLOW_REL_PATH, PUBLIC_HTML_FILES,
@@ -42,7 +42,7 @@ try:
         scan_spec_paths,
     )
 except ModuleNotFoundError:
-    import doc_honesty_appliance as _appliance, doc_honesty_appliance_flags as _appliance_flags, doc_honesty_billing as _billing, doc_honesty_homebrew as _homebrew  # type: ignore[import-not-found,no-redef]
+    import doc_honesty_appliance as _appliance, doc_honesty_appliance_flags as _appliance_flags, doc_honesty_billing as _billing, doc_honesty_homebrew as _homebrew, doc_honesty_onboarding as _onboarding  # type: ignore[import-not-found,no-redef]
     from doc_honesty_scanner import (  # type: ignore[import-not-found,no-redef]
         APPLE_SILICON_MACOS_RE, BUG_REPORT_TEMPLATE_REL_PATH, CNSA_NEGATION_RE, CNSA_RE,
         FIPS_NEGATION_RE, PREVIEW_RELEASE_WORKFLOW_REL_PATH, PUBLIC_HTML_FILES,
@@ -60,7 +60,7 @@ class DocHonestyRepositoryTests(unittest.TestCase):
         for rel in (
             "README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "CLAUDE.md", "SUPPORT.md",
             "LICENSE-COMMERCIAL",
-            "docs/index.md", "docs/README.md", "docs/SUMMARY.md",
+            "docs/index.md", "docs/README.md", "docs/SUMMARY.md", "docs/agent-context/architecture.md", "docs/agent-context/conventions.md", "docs/agent-context/m5-map.md",
             "docs/format-spec/03-keys-and-signatures.md",
             "docs/onramp/README.md", "docs/guides/agent-workflows.md", "docs/guides/five-minute-demo.md",
             "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
@@ -80,7 +80,7 @@ class DocHonestyRepositoryTests(unittest.TestCase):
         rust_files = iter_rust_cli_files(REPO)
         for rel in (
             "crates/pqvcs-sign/src/cli/mod.rs", "crates/pqvcs-sign-cli-schema/src/lib.rs", "crates/pqvcs-sign/src/keys.rs", "crates/pqvcs-sign/src/oidc.rs",
-            "crates/pqvcs-cli/src/cli.rs", "crates/pqvcs-cli-hosted/src/hosted.rs", "sidecars/ord-tui/src/main.rs", "sidecars/ord-mcp/src/main.rs",
+            "crates/pqvcs-cli/src/cli.rs", "crates/pqvcs-cli-hosted/src/hosted.rs", "crates/pqvcs-hosted-service/src/bin/pqvcs_billing_service.rs", "crates/pqvcs-hosted-service/src/bin/pqvcs_appliance.rs", "sidecars/ord-tui/src/main.rs", "sidecars/ord-mcp/src/main.rs", "sidecars/sentry-telemetry/src/cli.rs",
         ):
             self.assertIn(Path(rel), rust_files)
         violations = scan_repository(REPO)
@@ -943,7 +943,7 @@ ApplianceAndHostedHonestyTests = _appliance.make_appliance_honesty_test_case(sca
 HomebrewHonestyTests = _homebrew.make_homebrew_honesty_test_case(scan_markdown_text, scan_repository, scan_paths)
 DiscoveryAndApplianceFlagsTests = _appliance_flags.make_discovery_and_appliance_flags_test_case(REPO, RUST_CLI_DOC_DIRS, iter_rust_cli_files, iter_public_html_files, scan_repository, scan_paths, _appliance._iter_shell_commands)
 site_deploy_billing_mode, repo_site_billing_mode, check_commercial_billing_text, check_commercial_billing_doc_parity = _billing.site_deploy_billing_mode, _billing.repo_site_billing_mode, _billing.check_commercial_billing_text, _billing.check_commercial_billing_doc_parity
-CommercialBillingParityTests = _billing.make_commercial_billing_honesty_test_case(REPO)
+CommercialBillingParityTests, IncrementalParityAndSurfaceTests = _billing.make_commercial_billing_honesty_test_case(REPO), _onboarding.make_incremental_parity_test_case(scan_repository, scan_paths, scan_rust_cli_doc_comments)
 class GuideDriftParityTests(unittest.TestCase):
     def test_guide_parity_checks_pass_on_repo_and_detect_omissions(self) -> None:
         try:
