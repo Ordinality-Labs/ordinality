@@ -117,6 +117,186 @@
         first_refusal: null
       }
     }
+  ],
+  historyBundles: [
+    {
+      bundleId: 'release-v2.4.ordb',
+      filePath: 'release-v2.4.ordb',
+      version: 'ordinality-bundle/v2',
+      hash: 'sha384',
+      profile: 'mldsa87-strict',
+      sourceRepository: '9a40f1c8e2b74d3a1c92f8015a3b6e2d',
+      revset: 'main~2..feat/auth-v2',
+      digest: 'sha384:9b7e21c0f8a3d4e177c20b9f4e1a8d3c',
+      exporterKeyId: '8a1f4c09e2d3b7714c90a1e2f3045b6c',
+      exporterLabel: 'dev-laptop-01',
+      signingTime: 1797868400,
+      revisions: 4,
+      objects: 19,
+      operations: 4,
+      bases: ['ord-chg-7b02e1'],
+      tips: ['ord-chg-9f41a2', 'ord-chg-8e10c7'],
+      branches: [
+        { name: 'feat/auth-v2', target: 'ord-chg-9f41a2' },
+        { name: 'main', target: 'ord-chg-8e10c7' }
+      ],
+      tags: [
+        {
+          name: 'v2.4.0-rc1',
+          target: 'ord-chg-9f41a2',
+          kind: 'signed',
+          tagObject: 'ord-tag-31d8c0',
+          signerKeyId: '3c4d5e6f708192a3b4c5d6e7f8091a2b',
+          signerLabel: 'release-signer-01'
+        }
+      ],
+      signers: [
+        {
+          keyId: '8a1f4c09e2d3b7714c90a1e2f3045b6c',
+          role: 'exporter',
+          agentRun: null,
+          delegator: null,
+          label: 'dev-laptop-01',
+          trusted: true,
+          revoked: false,
+          revocationReason: null
+        },
+        {
+          keyId: '8a1f4c09e2d3b7714c90a1e2f3045b6c',
+          role: 'device',
+          agentRun: null,
+          delegator: null,
+          label: 'dev-laptop-01',
+          trusted: true,
+          revoked: false,
+          revocationReason: null
+        },
+        {
+          keyId: '3c4d5e6f708192a3b4c5d6e7f8091a2b',
+          role: 'tag',
+          agentRun: null,
+          delegator: null,
+          label: 'release-signer-01',
+          trusted: true,
+          revoked: false,
+          revocationReason: null
+        }
+      ],
+      defaultPrefix: 'incoming/',
+      defaultBranch: ''
+    },
+    {
+      bundleId: 'agent-auth-handoff.ordb',
+      filePath: 'agent-auth-handoff.ordb',
+      version: 'ordinality-bundle/v2',
+      hash: 'sha384',
+      profile: 'mldsa87-strict',
+      sourceRepository: '9a40f1c8e2b74d3a1c92f8015a3b6e2d',
+      revset: 'main..feat/agent-handoff',
+      digest: 'sha384:4d2c88a1e7b0931f6a52c4d90e1f7b22',
+      exporterKeyId: 'c4e91a02f7b388d15e2a4b6c7d8e9f01',
+      exporterLabel: 'contractor-ws-02',
+      signingTime: 1797868910,
+      revisions: 2,
+      objects: 11,
+      operations: 3,
+      bases: ['ord-chg-8e10c7'],
+      tips: ['ord-chg-5a2d11'],
+      branches: [
+        { name: 'feat/agent-handoff', target: 'ord-chg-5a2d11' }
+      ],
+      tags: [],
+      signers: [
+        {
+          keyId: 'c4e91a02f7b388d15e2a4b6c7d8e9f01',
+          role: 'exporter',
+          agentRun: null,
+          delegator: null,
+          label: 'contractor-ws-02',
+          trusted: false,
+          revoked: false,
+          revocationReason: null
+        },
+        {
+          keyId: 'e71a904b2c3d4e5f60718293a4b5c6d7',
+          role: 'agent',
+          agentRun: '8f2a9c4100112233445566778899aabb',
+          delegator: 'c4e91a02f7b388d15e2a4b6c7d8e9f01',
+          delegatorLabel: 'contractor-ws-02',
+          label: 'agent-runner-09',
+          trusted: false,
+          revoked: false,
+          revocationReason: null
+        }
+      ],
+      defaultPrefix: 'incoming/',
+      defaultBranch: ''
+    },
+    {
+      bundleId: 'untrusted-vendor.ordb',
+      filePath: 'untrusted-vendor.ordb',
+      version: 'ordinality-bundle/v2',
+      hash: 'sha384',
+      profile: 'mldsa87-strict',
+      sourceRepository: '4b120f88a9c3e1047d22b6f918a0c5e1',
+      revset: 'vendor/base..vendor/hotfix-9',
+      digest: 'sha384:e10f7c4a9b22d8310a5e9f44c7b1209e',
+      exporterKeyId: 'f09a2b3c4d5e6f708192a3b4c5d6e7f8',
+      exporterLabel: 'vendor-ci-07',
+      signingTime: 1797869120,
+      revisions: 2,
+      objects: 9,
+      operations: 2,
+      bases: ['ord-chg-a11c02'],
+      tips: ['ord-chg-c04e77'],
+      branches: [
+        { name: 'vendor/hotfix-9', target: 'ord-chg-c04e77' }
+      ],
+      tags: [
+        {
+          name: 'vendor-drop-9',
+          target: 'ord-chg-c04e77',
+          kind: 'signed',
+          tagObject: 'ord-tag-90f1e2',
+          signerKeyId: 'f09a2b3c4d5e6f708192a3b4c5d6e7f8',
+          signerLabel: 'vendor-ci-07'
+        }
+      ],
+      signers: [
+        {
+          keyId: 'f09a2b3c4d5e6f708192a3b4c5d6e7f8',
+          role: 'exporter',
+          agentRun: null,
+          delegator: null,
+          label: 'vendor-ci-07',
+          trusted: false,
+          revoked: true,
+          revocationReason: 'compromised CI signing key'
+        },
+        {
+          keyId: 'f09a2b3c4d5e6f708192a3b4c5d6e7f8',
+          role: 'device',
+          agentRun: null,
+          delegator: null,
+          label: 'vendor-ci-07',
+          trusted: false,
+          revoked: true,
+          revocationReason: 'compromised CI signing key'
+        },
+        {
+          keyId: 'f09a2b3c4d5e6f708192a3b4c5d6e7f8',
+          role: 'tag',
+          agentRun: null,
+          delegator: null,
+          label: 'vendor-ci-07',
+          trusted: false,
+          revoked: true,
+          revocationReason: 'compromised CI signing key'
+        }
+      ],
+      defaultPrefix: 'vendor/',
+      defaultBranch: ''
+    }
   ]
   };
   if (typeof global.ORD_REGISTER_BASE_FIXTURE === 'function') {
