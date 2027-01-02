@@ -38,10 +38,10 @@ PROTOTYPE_HTML_FILES = tuple(Path(p) for p in ("docs/prototypes/TryIt.html", "do
 SITE_HTML_DIR = Path("site")
 PUBLIC_HTML_FILES = (*PROTOTYPE_HTML_FILES, *sorted(p.relative_to(REPO) for p in (REPO / SITE_HTML_DIR).glob("*.html") if p.is_file()))
 APPLIANCE_README_REL_PATH = Path("deploy/appliance/README.md")
-PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
+PUBLIC_ENTRY_POINT_FILES = _onboarding.APPLIANCE_ENTRY_POINT_FILES
 PUBLIC_DOC_DIRS = tuple(
     Path(p) for p in (
-        "docs/format-spec", "docs/onramp", "docs/guides", "docs/reference", "docs/prototypes",
+        "docs/agent-context", "docs/format-spec", "docs/onramp", "docs/guides", "docs/reference", "docs/prototypes",
         "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7",
         "docs/m8", "docs/m9", "actions", "deploy", "editors", "examples", "infra", "sidecars", "site",
     )
@@ -50,7 +50,8 @@ RUST_CLI_DOC_DIRS = (
     Path("crates/pqvcs-sign/src"), Path("crates/pqvcs-sign-cli-schema/src"),
     Path("crates/pqvcs-cli/src"),
     *sorted(p.relative_to(REPO) for p in (REPO / "crates").glob("pqvcs-cli-*/src") if p.is_dir()),
-    Path("sidecars/ord-tui/src"), Path("sidecars/ord-mcp/src"),
+    Path("crates/pqvcs-hosted-service/src"),
+    Path("sidecars/ord-tui/src"), Path("sidecars/ord-mcp/src"), Path("sidecars/sentry-telemetry/src"),
 )
 ISSUE_TEMPLATE_DIR = Path(".github/ISSUE_TEMPLATE")
 BUG_REPORT_TEMPLATE_REL_PATH = ISSUE_TEMPLATE_DIR / "bug_report.yml"
@@ -652,13 +653,17 @@ def scan_rust_cli_doc_comments(
     homebrew_stable_only: bool = False,
     release_targets: set[str] | frozenset[str] = frozenset(),
 ) -> list[str]:
-    """Scan `///` CLI doc comments in a Rust file with the full honesty rule set."""
+    """Scan `///` CLI doc comments (plus hosted binary `//!` and `--help` blocks) with the full honesty rule set."""
     blocks = iter_rust_doc_comment_blocks(text)
-    if not blocks:
+    hosted_help_lines = _onboarding.extract_hosted_binary_help_lines(text) if _onboarding.is_hosted_service_binary(rel_path) else []
+    if not blocks and not hosted_help_lines:
         return []
     aligned = [""] * len(text.splitlines())
     for block in blocks:
         for lineno, body in block:
+            aligned[lineno - 1] = body
+    for lineno, body in hosted_help_lines:
+        if 1 <= lineno <= len(aligned) and not aligned[lineno - 1]:
             aligned[lineno - 1] = body
     return scan_markdown_text(
         rel_path, "\n".join(aligned),
@@ -860,20 +865,14 @@ def scan_repository(repo_root: Path) -> list[str]:
             scanned.add(rel)
             extracted = extract_html_text_lines(abs_path.read_text(encoding="utf-8"))
             violations.extend(scan_markdown_text(rel.as_posix(), extracted, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, homebrew_stable_only=homebrew_stable_only, release_targets=release_targets))
-    appliance_readme_present = (repo_root / APPLIANCE_README_REL_PATH).is_file()
     for rel in PUBLIC_ENTRY_POINT_FILES:
         abs_path = repo_root / rel
-        if abs_path.is_file():
-            content = abs_path.read_text(encoding="utf-8")
-            if rel not in scanned:
-                violations.extend(scan_hygiene_lines(rel.as_posix(), content))
-            if appliance_readme_present and "deploy/appliance/README.md" not in content:
-                violations.append(
-                    f"{rel.as_posix()}:1: omits link to `deploy/appliance/README.md` while the self-hosted governance appliance is present"
-                )
+        if abs_path.is_file() and rel not in scanned:
+            violations.extend(scan_hygiene_lines(rel.as_posix(), abs_path.read_text(encoding="utf-8")))
+    violations.extend(_onboarding.check_entry_point_links(repo_root))
     for rel in iter_rust_cli_files(repo_root):
         violations.extend(scan_rust_cli_doc_comments(rel.as_posix(), (repo_root / rel).read_text(encoding="utf-8"), macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, homebrew_stable_only=homebrew_stable_only, release_targets=release_targets))
-    violations.extend(_appliance.scan_appliance_and_hosted(repo_root) + _billing.check_commercial_billing_doc_parity(repo_root))
+    violations.extend(_appliance.scan_appliance_and_hosted(repo_root, include_entry_points=False) + _billing.check_commercial_billing_doc_parity(repo_root))
     return violations
 def _normalize_repo_rel_path(repo_root: Path, raw: str | Path) -> Path | None:
     text = str(raw).strip().replace("\\", "/")
@@ -944,6 +943,7 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
             violations.extend(scan_rust_cli_doc_comments(rel_posix, content, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, homebrew_stable_only=homebrew_stable_only, release_targets=release_targets))
         if is_spec_md:
             violations.extend(scan_spec_paths_in_text(repo_root, rel, content))
+    violations.extend(_onboarding.check_entry_point_links(repo_root, seen))
     if check_dockerfile_pin: violations.extend(_appliance.check_appliance_dockerfile_rust_pin(repo_root))
     if check_cli_help:
         violations.extend(_appliance.scan_cli_help_and_prototype_sources(repo_root))
