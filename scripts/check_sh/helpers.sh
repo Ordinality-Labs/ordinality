@@ -541,12 +541,48 @@ if [[ "$ci_packages" != "workspace" && "$ci_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[
     for _pkg in "${_raw_archive_pkgs[@]}"; do [[ "$_pkg" == "pqvcs-e5-test-adapter" || "$_pkg" == "pqvcs-feature-qualification-adapter" ]] || _scoped_archive_pkg_args+=(-p "$_pkg"); done
     (( ${#_scoped_archive_pkg_args[@]} > 0 )) && ci_archive_pkg_args=("${_scoped_archive_pkg_args[@]}")
 fi
+ci_e5_packages=(
+    pqvcs-server-admission
+    pqvcs-server-concealment
+    pqvcs-server-foundation
+    pqvcs-server-governance
+    pqvcs-server-hosted-lifecycle
+    pqvcs-server-hosted-ops
+    pqvcs-server-hosted-runtime
+    pqvcs-server-identity
+    pqvcs-server-ops-core
+    pqvcs-server-ops-workflows
+    pqvcs-server-proofs-aux
+    pqvcs-server-proofs-change
+    pqvcs-server-proofs-core
+    pqvcs-server-proofs-custody
+    pqvcs-server-proofs-witness
+    pqvcs-server-qualification
+)
 ci_archive_build_pkg_args=("${ci_archive_pkg_args[@]}")
-if [[ -n "$ci_build" && "${ci_archive_pkg_args[0]}" != "--workspace" && -f scripts/check-archive-bin-allowlist.py && -d crates ]]; then
-    _provider_pkgs="$("$python" scripts/check-archive-bin-allowlist.py --print-provider-packages "${ci_archive_pkg_args[@]}")"
-    while IFS= read -r _provider_pkg; do
-        [[ -n "$_provider_pkg" ]] && ci_archive_build_pkg_args+=(-p "$_provider_pkg")
-    done <<< "$_provider_pkgs"
+if [[ -n "$ci_build" && "${ci_archive_pkg_args[0]}" != "--workspace" ]]; then
+    _seen_build_pkgs=","
+    for _arg in "${ci_archive_build_pkg_args[@]}"; do
+        [[ "$_arg" == "-p" ]] && continue
+        _seen_build_pkgs+="${_arg},"
+    done
+    if [[ "$ci_build_scope_e5" != "false" ]]; then
+        for _e5_pkg in "${ci_e5_packages[@]}"; do
+            if [[ "$_seen_build_pkgs" != *",${_e5_pkg},"* ]]; then
+                ci_archive_build_pkg_args+=(-p "$_e5_pkg")
+                _seen_build_pkgs+="${_e5_pkg},"
+            fi
+        done
+    fi
+    if [[ -f scripts/check-archive-bin-allowlist.py && -d crates ]]; then
+        _provider_pkgs="$("$python" scripts/check-archive-bin-allowlist.py --print-provider-packages "${ci_archive_build_pkg_args[@]}")"
+        while IFS= read -r _provider_pkg; do
+            if [[ -n "$_provider_pkg" && "$_seen_build_pkgs" != *",${_provider_pkg},"* ]]; then
+                ci_archive_build_pkg_args+=(-p "$_provider_pkg")
+                _seen_build_pkgs+="${_provider_pkg},"
+            fi
+        done <<< "$_provider_pkgs"
+    fi
 fi
 
 generate_precomputed_test_list() {

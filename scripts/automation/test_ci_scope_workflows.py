@@ -478,7 +478,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("uses: ./actions/batch-upload-artifacts", upload_ord_step)
         self.assertIn('"name": "linux-ord-binary"', upload_ord_step)
         self.assertIn('"paths": ["target/debug/ord"]', upload_ord_step)
-        self.assertIn('"enabled": ${{ needs.scope.outputs.linux_test_packages == \'workspace\' || contains(format(\',{0},\', needs.scope.outputs.linux_test_packages), \',pqvcs-cli,\') }}', upload_ord_step)
+        self.assertIn('"enabled": ${{ needs.scope.outputs.linux_test_packages == \'workspace\' || contains(format(\',{0},\', needs.scope.outputs.linux_test_packages), \',pqvcs-cli,\') || needs.scope.outputs.e5 == \'true\' || needs.scope.outputs.binary_replay == \'true\' || needs.scope.outputs.verify_proof_action == \'true\' || needs.scope.outputs.verify_provenance_action == \'true\' || needs.scope.outputs.ord_tui == \'true\' || needs.scope.outputs.ord_mcp == \'true\' || needs.scope.outputs.vscode_extension == \'true\' || needs.scope.outputs.neovim_plugin == \'true\' }}', upload_ord_step)
 
         cli_smoke_body = self._extract_check_workflow_job_body(workflow_text, "linux_cli_smoke")
         cli_smoke_lines = {line.strip() for line in cli_smoke_body.splitlines()}
