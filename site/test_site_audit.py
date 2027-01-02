@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -714,6 +715,17 @@ class SiteAuditTests(unittest.TestCase):
             self.assertEqual(site_audit.main(["--skip-build", "--json"]), 0)
         report = json.loads(buf.getvalue())
         self.assertTrue(report["passed"] and "docs_links" in report["checks"])
+
+    def test_bare_cli_invocation_without_pythonpath_passes_script_audits(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        cmd = [sys.executable, str(site_audit.SITE_DIR / "site_audit.py"), "--skip-build", "--json"]
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(cmd, cwd=tmp, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        report = json.loads(proc.stdout)
+        self.assertTrue(report["passed"], report["errors"])
+        self.assertEqual(report["checks"].get("appliance_cli_parity"), [])
+        self.assertEqual(report["checks"].get("commercial_billing_parity"), [])
 
     def test_reuse_build_passes_on_fresh_build_without_rebuilding(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

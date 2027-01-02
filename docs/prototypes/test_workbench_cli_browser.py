@@ -109,9 +109,9 @@ class TestWorkbenchCliBrowser(unittest.TestCase):
                 page.locator("#toggle-cli-btn").click()
                 chips_text = page.locator("#cli-quick-chips").text_content() or ""
                 self.assertIn("ord resolve --show", chips_text)
-                self.assertIn("ord resolve --take ours --hunk 1", chips_text)
+                self.assertIn("ord resolve --take ours --hunk 1 src/auth/token.rs", chips_text)
                 resolve_chip = page.locator(
-                    '#cli-quick-chips button[data-quick-cmd="ord resolve --take ours --hunk 1"]'
+                    '#cli-quick-chips button[data-quick-cmd="ord resolve --take ours --hunk 1 src/auth/token.rs"]'
                 )
                 self.assertEqual(resolve_chip.count(), 1)
 

@@ -223,5 +223,119 @@ fn non_unix_resolver_enforces_windows_guards_and_exact_entries_when_ignore_case_
         "rejected invalid or aliased paths must never open a regular file handle"
     );
 
+    // `stat_regular_file` on Windows must produce `StatFields` matching
+    // `StatFields::from_metadata` without issuing a second `symlink_metadata`.
+    let item_meta = fs::symlink_metadata(root.join("Sub/Item.txt")).unwrap();
+    let expected_stat = crate::git::index::dirc::StatFields::from_metadata(&item_meta).unwrap();
+    match resolver.stat_regular_file(b"Sub/Item.txt") {
+        SafeStat::Regular { stat, len } => {
+            assert_eq!(stat, expected_stat);
+            assert_eq!(len, item_meta.len());
+        }
+        other => panic!("expected SafeStat::Regular, got {other:?}"),
+    }
+
+    // Symlink leaf and directory junction ancestor must be rejected.
+    #[cfg(windows)]
+    {
+        use std::process::Command;
+
+        let outside = root.join("outside-target");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), b"secret\n").unwrap();
+
+        let junction = root.join("JunctionDir");
+        let output = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        if output.status.success() {
+            assert!(matches!(
+                resolver.stat_regular_file(b"JunctionDir/secret.txt"),
+                SafeStat::Blocked
+            ));
+            assert!(matches!(
+                resolver.open_regular_file(b"JunctionDir/secret.txt"),
+                SafeOpen::Blocked
+            ));
+        }
+
+        let file_link = root.join("Sub/Link.txt");
+        if std::os::windows::fs::symlink_file(outside.join("secret.txt"), &file_link).is_ok() {
+            assert!(matches!(
+                resolver.stat_regular_file(b"Sub/Link.txt"),
+                SafeStat::NotRegular
+            ));
+            assert!(matches!(
+                resolver.open_regular_file(b"Sub/Link.txt"),
+                SafeOpen::NotRegular
+            ));
+        }
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_shared_resolver_upgrades_relaxed_cached_ancestor_for_exact_case_refresh() {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::{SafeOpen, SafeRead, SafeStat, WorktreeResolver};
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = pqvcs_cli_core::test_tmp::temp_root().join(format!(
+        "ord-worktree-resolver-unix-{}-{stamp}",
+        std::process::id()
+    ));
+    fs::create_dir_all(root.join("Sub/Nested")).unwrap();
+    fs::write(root.join("Sub/Nested/.gitattributes"), b"*.txt text\n").unwrap();
+    fs::write(root.join("Sub/Nested/Item.txt"), b"hello\n").unwrap();
+
+    // Shared resolver with ignore_case = true:
+    // 1. Case-relaxed `.gitattributes` probe caches `Sub` and `Sub/Nested`
+    //    with `exact_verified = false`.
+    // 2. Subsequent exact-case stat/open upgrades the cached fds without
+    //    reopening and succeeds for exact-cased paths.
+    let mut resolver = WorktreeResolver::new(&root, true);
+    assert!(matches!(
+        resolver.read_regular_file_relaxed(b"Sub/Nested/.gitattributes", 4096),
+        SafeRead::Bytes(ref bytes) if bytes == b"*.txt text\n"
+    ));
+    assert!(matches!(
+        resolver.stat_regular_file(b"Sub/Nested/Item.txt"),
+        SafeStat::Regular { .. }
+    ));
+    assert!(matches!(
+        resolver.open_regular_file(b"Sub/Nested/Item.txt"),
+        SafeOpen::File(_)
+    ));
+
+    // If the filesystem is case-insensitive (e.g. macOS APFS), a case-relaxed
+    // probe on `sub/nested/.gitattributes` succeeds, while a subsequent
+    // exact-case stat on `sub/nested/Item.txt` must STILL reject the
+    // case-mismatched cached ancestor as `NotFound`.
+    if fs::symlink_metadata(root.join("sub/nested/Item.txt")).is_ok() {
+        let mut ci_resolver = WorktreeResolver::new(&root, true);
+        assert!(matches!(
+            ci_resolver.read_regular_file_relaxed(b"sub/nested/.gitattributes", 4096),
+            SafeRead::Bytes(_)
+        ));
+        assert!(matches!(
+            ci_resolver.stat_regular_file(b"sub/nested/Item.txt"),
+            SafeStat::NotFound
+        ));
+        assert!(matches!(
+            ci_resolver.open_regular_file(b"sub/nested/Item.txt"),
+            SafeOpen::NotFound
+        ));
+    }
+
     let _ = fs::remove_dir_all(&root);
 }

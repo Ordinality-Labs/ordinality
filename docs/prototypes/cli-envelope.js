@@ -162,35 +162,52 @@
   }
   function buildProofCreate(input, options) { return cliEnvelope('proof create', buildProofCreateData(input), options); }
 
+  function normPairClass(cls) {
+    var v = String(cls || 'clean-disjoint').replace(/_/g, '-');
+    return (v === 'clean-disjoint' || v === 'clean-overlap' || v === 'conflict' || v === 'error') ? v : 'clean-disjoint';
+  }
+  function normConflict(c) { return { path: String(c && c.path || ''), kind: String(c && c.kind || 'content') }; }
+  function normPair(pair) {
+    var p = pair && typeof pair === 'object' ? pair : {};
+    return { a: Number(p.a) || 0, b: Number(p.b) || 0, class: normPairClass(p.class), shared_paths: arrVal(p.shared_paths).map(String), conflicts: arrVal(p.conflicts).map(normConflict), error: optVal(p.error) };
+  }
   function computeRehearseTotals(candidates, pairs) {
     var cd = 0, co = 0, cf = 0, er = 0;
     (pairs || []).forEach(function (pair) {
-      if (pair.class === 'clean-disjoint' || pair.class === 'clean_disjoint') cd += 1;
-      else if (pair.class === 'clean-overlap' || pair.class === 'clean_overlap') co += 1;
-      else if (pair.class === 'conflict') cf += 1;
-      else if (pair.class === 'error') er += 1;
+      var cls = normPairClass(pair && pair.class);
+      if (cls === 'clean-disjoint') cd += 1; else if (cls === 'clean-overlap') co += 1; else if (cls === 'conflict') cf += 1; else if (cls === 'error') er += 1;
     });
     return { candidates: (candidates || []).length, pairs: (pairs || []).length, clean_disjoint: cd, clean_overlap: co, conflict: cf, error: er };
   }
-
   function buildRehearsePairsData(input) {
-    var src = input || {}, baseSrc = src.base || {}, candidates = arrVal(src.candidates), pairs = arrVal(src.pairs);
+    var src = input || {}, baseSrc = src.base || {}, candidates = arrVal(src.candidates), pairs = arrVal(src.pairs).map(normPair);
     var capBytes = typeof src.overlay_cap_bytes === 'number' ? src.overlay_cap_bytes : Math.round((Number(src.overlay_cap_mib) || 64) * MIB_BYTES);
     return {
       schema: 'pqvcs/rehearsal/v1', stage: 'pairs',
       base: { head: String(baseSrc.head || 'sha384:0123456789abcdef'), tree: String(baseSrc.tree || 'sha384:fedcba9876543210') },
-      complete: src.complete !== undefined ? Boolean(src.complete) : true,
-      incomplete_reason: src.incomplete_reason !== undefined ? src.incomplete_reason : null,
+      complete: src.complete !== undefined ? Boolean(src.complete) : true, incomplete_reason: src.incomplete_reason !== undefined ? src.incomplete_reason : null,
       overlay_cap_bytes: capBytes, candidates: candidates, pairs: pairs, totals: src.totals || computeRehearseTotals(candidates, pairs)
     };
   }
   function buildRehearsePairs(input, options) { return cliEnvelope('rehearse pairs', buildRehearsePairsData(input), options); }
-
+  function normWavePlan(wp) {
+    var waveRows = (Array.isArray(wp) ? wp : arrVal(wp.waves)).map(function (w, idx) {
+      var r = w && typeof w === 'object' ? w : {};
+      return { wave: Number(r.wave) || (idx + 1), members: arrVal(r.members).map(function (m) { return { index: Number(m && m.index) || 0, explanation: String(m && m.explanation || '') }; }), verified: Boolean(r.verified), tree: optVal(r.tree) };
+    });
+    var splits = arrVal(wp.splits).map(function (s) { return { original_wave: Number(s && s.original_wave) || 0, moved_candidate: Number(s && s.moved_candidate) || 0, into_wave: Number(s && s.into_wave) || 0, reason: String(s && s.reason || ''), conflicts: arrVal(s && s.conflicts).map(normConflict) }; });
+    var excluded = arrVal(wp.excluded).map(function (ex) { return { index: Number(ex && ex.index) || 0, state: String(ex && ex.state || 'unavailable'), reason: optVal(ex && ex.reason) }; });
+    return {
+      rule: String((wp && wp.rule) || 'deterministic-greedy'), note: String((wp && wp.note) || 'The greedy wave rule is deterministic, not globally optimal.'),
+      real_conflict_waves: typeof (wp && wp.real_conflict_waves) === 'number' ? wp.real_conflict_waves : waveRows.length,
+      file_overlap_waves: typeof (wp && wp.file_overlap_waves) === 'number' ? wp.file_overlap_waves : waveRows.length,
+      waves: waveRows, splits: splits, excluded: excluded
+    };
+  }
   function buildRehearsePlanData(input) {
     var src = input || {}, pairsData = buildRehearsePairsData(src);
     pairsData.stage = 'plan';
-    if (Array.isArray(src.waves)) pairsData.waves = src.waves;
-    else if (Array.isArray(src.steps)) pairsData.waves = src.steps;
+    if (src.waves && typeof src.waves === 'object') pairsData.waves = normWavePlan(src.waves);
     return pairsData;
   }
   function buildRehearsePlan(input, options) { return cliEnvelope('rehearse plan', buildRehearsePlanData(input), options); }
@@ -669,14 +686,12 @@
     return { schema: 'pqvcs/merge/v1', dry_run: false, up_to_date: upToDate, op_id: String(src.op_id || 'op_merge_wave'), working_copy: wcRev, summary: String(src.summary || '').replace(/\s+$/, ''), created_revisions: Array.isArray(src.created_revisions) ? src.created_revisions.map(String) : [wcRev], conflicts: rawConflicts.map(function (c) { var it = c || {}; return { revision: String(it.revision || ''), is_working_copy: it.is_working_copy !== undefined ? Boolean(it.is_working_copy) : String(it.revision || '') === wcRev, paths: strArr(it.paths) }; }), auto_resolved: autoResolved };
   }
   function buildMerge(input, options) { return cliEnvelope('merge', buildMergeData(input), options); }
-
   function buildUndoData(input) {
     var s = input || {}, base = { schema: 'pqvcs/undo/v1', mode: String(s.mode || 'op'), dry_run: Boolean(s.dry_run), target_op_id: optVal(s.target_op_id), target_op_type: String(s.target_op_type || 'save') };
     if (base.dry_run) return Object.assign(base, buildWcDiffFields(s));
     return Object.assign(base, { op_id: String(s.op_id || 'op_undo_01'), working_copy: String(s.working_copy || 'ord-change-4091'), checkout: buildCheckout(s.checkout) });
   }
   function buildUndo(input, options) { return cliEnvelope('undo', buildUndoData(input), options); }
-
   function buildLogData(input) {
     var s = input || {};
     if (s.mode === 'revisions') return { schema: 'pqvcs/log/v1', mode: 'revisions', revisions: arrVal(s.revisions) };
@@ -689,7 +704,6 @@
     };
   }
   function buildLog(input, options) { return cliEnvelope('log', buildLogData(input), options); }
-
   function normalizeDiffFiles(raw) {
     return arrVal(raw).map(function (f) {
       var it = f && typeof f === 'object' ? f : {}, ch = String(it.change || it.status || 'modified');
@@ -708,7 +722,6 @@
     };
   }
   function buildDiff(input, options) { return cliEnvelope('diff', buildDiffData(input), options); }
-
   function buildRestoreData(input) {
     var s = input || {}, dryRun = Boolean(s.dry_run), from = String(s.from || '@'), paths = strArr(s.paths);
     if (dryRun) {
@@ -719,7 +732,6 @@
     return { schema: 'pqvcs/restore/v1', dry_run: false, op_id: String(s.op_id || 'op_restore_01'), from: from, working_copy: String(s.working_copy || 'ord-change-4091'), paths: paths, checkout: buildCheckout(s.checkout) };
   }
   function buildRestore(input, options) { return cliEnvelope('restore', buildRestoreData(input), options); }
-
   function buildReplayData(schema, defaultOpId, input) {
     var s = input || {}, dryRun = Boolean(s.dry_run), noCommit = Boolean(s.no_commit), adv = optVal(s.advanced_branch), summary = strArr(s.summary), autoRes = strArr(s.auto_resolved), rawConf = arrVal(s.conflicts);
     if (dryRun) {
@@ -732,7 +744,6 @@
   function buildCherryPick(input, options) { return cliEnvelope('cherry-pick', buildCherryPickData(input), options); }
   function buildRevertData(input) { return buildReplayData('pqvcs/revert/v1', 'op_revert_01', input); }
   function buildRevert(input, options) { return cliEnvelope('revert', buildRevertData(input), options); }
-
   function buildReshapeConflicts(raw, dryRun) {
     return arrVal(raw).map(function (c) { return { revision: dryRun ? null : optVal(c && c.revision), paths: strArr(c && c.paths) }; });
   }
@@ -776,10 +787,6 @@
     /* @cli-envelope-builders-exports-end */
   };
 
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports = api;
-  }
-  if (root) {
-    root.OrdCliEnvelope = api;
-  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (root) root.OrdCliEnvelope = api;
 })(typeof window !== 'undefined' ? window : globalThis);

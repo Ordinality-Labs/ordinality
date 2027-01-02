@@ -6,11 +6,14 @@ use std::fs;
 use std::path::Path;
 
 use pqvcs_cli::git::index::dirc::{self, DircEntry, StatFields};
+use pqvcs_cli::git::objects::pack::PackStore;
 use pqvcs_cli::git::objects::zlib::read_loose_zlib;
 use pqvcs_cli::git::objects::{parse_tree, LooseWriter};
 use pqvcs_cli_test_support::git::git_ok;
 use pqvcs_cli_test_support::OrdHarness;
-use pqvcs_kernel::git::{git_index_checksum, parse_commit_body, GitObjectType, ObjectFormat};
+use pqvcs_kernel::git::{
+    git_index_checksum, parse_commit_body, GitId, GitObjectType, ObjectFormat,
+};
 
 pub(super) type TreeEntries = BTreeMap<String, (u32, [u8; 20])>;
 
@@ -290,7 +293,11 @@ fn resolve_ref_in_process(git_dir: &Path, mut target: String) -> Option<String> 
     None
 }
 
-fn read_loose_object(git_dir: &Path, oid_hex: &str) -> Option<(GitObjectType, Vec<u8>)> {
+fn read_loose_or_packed_object(
+    git_dir: &Path,
+    packs: &mut Option<PackStore>,
+    oid_hex: &str,
+) -> Option<(GitObjectType, Vec<u8>)> {
     if oid_hex.len() != 40 {
         return None;
     }
@@ -298,16 +305,22 @@ fn read_loose_object(git_dir: &Path, oid_hex: &str) -> Option<(GitObjectType, Ve
         .join("objects")
         .join(&oid_hex[..2])
         .join(&oid_hex[2..]);
-    read_loose_zlib(&path).ok()
+    if let Ok(obj) = read_loose_zlib(&path) {
+        return Some(obj);
+    }
+    let raw = decode_sha1_hex(oid_hex)?;
+    let id = GitId::new(ObjectFormat::Sha1, &raw).ok()?;
+    packs.as_mut()?.read_object(&id)
 }
 
-fn read_loose_tree_recursive(
+fn read_tree_recursive(
     git_dir: &Path,
+    packs: &mut Option<PackStore>,
     tree_oid_hex: &str,
     prefix: &str,
     out: &mut TreeEntries,
 ) -> Option<()> {
-    let (ty, body) = read_loose_object(git_dir, tree_oid_hex)?;
+    let (ty, body) = read_loose_or_packed_object(git_dir, packs, tree_oid_hex)?;
     if ty != GitObjectType::Tree {
         return None;
     }
@@ -322,7 +335,7 @@ fn read_loose_tree_recursive(
         let mode = u32::try_from(entry.mode).ok()?;
         if mode == GIT_MODE_DIR {
             let sub_hex = hex::encode(entry.id.bytes());
-            read_loose_tree_recursive(git_dir, &sub_hex, &path, out)?;
+            read_tree_recursive(git_dir, packs, &sub_hex, &path, out)?;
         } else {
             let oid: [u8; 20] = entry.id.bytes().try_into().ok()?;
             if out.insert(path, (mode, oid)).is_some() {
@@ -339,14 +352,15 @@ pub(super) fn read_head_and_tree_in_process(
     let git_dir = ord.work().join(".git");
     let head_raw = fs::read_to_string(git_dir.join("HEAD")).ok()?;
     let head_oid = resolve_ref_in_process(&git_dir, head_raw.trim().to_owned())?;
-    let (ty, commit_body) = read_loose_object(&git_dir, &head_oid)?;
+    let mut packs = PackStore::open(&git_dir.join("objects"), ObjectFormat::Sha1);
+    let (ty, commit_body) = read_loose_or_packed_object(&git_dir, &mut packs, &head_oid)?;
     if ty != GitObjectType::Commit {
         return None;
     }
     let commit = parse_commit_body(ObjectFormat::Sha1, &commit_body).ok()?;
     let tree_oid = hex::encode(commit.tree.bytes());
     let mut entries = TreeEntries::new();
-    read_loose_tree_recursive(&git_dir, &tree_oid, "", &mut entries)?;
+    read_tree_recursive(&git_dir, &mut packs, &tree_oid, "", &mut entries)?;
     Some((head_oid, tree_oid, entries))
 }
 
