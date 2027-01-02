@@ -16,7 +16,7 @@ use pqvcs_kernel::record::op_type;
 
 use super::complete::{
     build_completion_command, classify_completion_scope, complete_checkpoints_in_dir,
-    complete_op_types, complete_ops_in_dir, complete_runs_in_dir,
+    complete_op_ranges_in_dir, complete_op_types, complete_ops_in_dir, complete_runs_in_dir,
 };
 use super::{build_cli_command, Cli};
 use crate::run_in_process;
@@ -117,6 +117,7 @@ fn all_expanded_completers_are_attached_in_full_and_scoped_trees() {
         (&["op", "diff"], "from"),
         (&["op", "diff"], "to"),
         (&["op", "restore"], "op"),
+        (&["op", "abandon"], "range"),
         (&["agent", "watch"], "runs"),
         (&["agent", "review"], "run"),
         (&["agent", "close"], "run"),
@@ -146,6 +147,7 @@ fn all_expanded_completers_are_attached_in_full_and_scoped_trees() {
         (&["fix"], "tool"),
         (&["tag", "show"], "name"),
         (&["tag", "verify"], "name"),
+        (&["branch", "rename"], "first"),
         (&["branch", "track"], "branch"),
         (&["branch", "untrack"], "branch"),
         (&["pr", "check"], "head"),
@@ -179,6 +181,13 @@ fn all_expanded_completers_are_attached_in_full_and_scoped_trees() {
         (&["workspace", "root"], "name"),
         (&["workspace", "rename"], "old_name"),
         (&["workspace", "remove"], "name"),
+        (&["rehearse", "inventory"], "candidates"),
+        (&["rehearse", "pairs"], "candidates"),
+        (&["rehearse", "pairs"], "base"),
+        (&["rehearse", "plan"], "candidates"),
+        (&["rehearse", "plan"], "base"),
+        (&["rehearse", "package"], "candidate"),
+        (&["rehearse", "package"], "base"),
     ];
 
     for &(path, arg_id) in expected {
@@ -316,6 +325,7 @@ fn in_process_completion_returns_live_ops_runs_checkpoints_revisions_and_workspa
         &["ord", "op", "diff", "--from", ""][..],
         &["ord", "op", "diff", "--from", "@", "--to", ""][..],
         &["ord", "op", "restore", ""][..],
+        &["ord", "op", "abandon", ""][..],
         &["ord", "undo", "--op", ""][..],
     ] {
         let cands = complete_fish_in_process(&repo_dir, words);
@@ -330,6 +340,38 @@ fn in_process_completion_returns_live_ops_runs_checkpoints_revisions_and_workspa
             "expected latest Op_ID prefix `{latest_op_prefix}` with op type help for {words:?}, got {cands:?}"
         );
     }
+
+    // 1b. `ord op abandon` preserves `..` and `..=` range prefixes.
+    for prefix in ["..", "..="] {
+        let cands = complete_fish_in_process(&repo_dir, &["ord", "op", "abandon", prefix]);
+        let expected_at = format!("{prefix}@");
+        let expected_op = format!("{prefix}{latest_op_prefix}");
+        assert!(
+            cands.iter().any(|(v, h)| v == &expected_at && h.is_some()),
+            "expected `{expected_at}` for `op abandon {prefix}`, got {cands:?}"
+        );
+        assert!(
+            cands.iter().any(|(v, h)| v == &expected_op && h.is_some()),
+            "expected `{expected_op}` for `op abandon {prefix}`, got {cands:?}"
+        );
+
+        let partial = format!("{prefix}{}", &latest_op_prefix[..4]);
+        let partial_cands =
+            complete_fish_in_process(&repo_dir, &["ord", "op", "abandon", &partial]);
+        assert!(
+            partial_cands.iter().any(|(v, _)| v == &expected_op),
+            "expected `{expected_op}` for `op abandon {partial}`, got {partial_cands:?}"
+        );
+    }
+
+    // 1c. `ord branch rename` completes local branch names for `first`.
+    let rename_cands = complete_fish_in_process(&repo_dir, &["ord", "branch", "rename", "fe"]);
+    assert!(
+        rename_cands
+            .iter()
+            .any(|(v, h)| v == "feature/complete" && h.is_some()),
+        "expected `feature/complete` for `branch rename fe`, got {rename_cands:?}"
+    );
 
     // 2. Agent run completer across all newly wired agent subcommands.
     for words in [
@@ -400,6 +442,13 @@ fn in_process_completion_returns_live_ops_runs_checkpoints_revisions_and_workspa
         &["ord", "save", "--squash", ""][..],
         &["ord", "provenance", ""][..],
         &["ord", "who", "-r", ""][..],
+        &["ord", "rehearse", "inventory", "--candidate", ""][..],
+        &["ord", "rehearse", "pairs", "--base", ""][..],
+        &["ord", "rehearse", "pairs", "--candidate", ""][..],
+        &["ord", "rehearse", "plan", "--base", ""][..],
+        &["ord", "rehearse", "plan", "--candidate", ""][..],
+        &["ord", "rehearse", "package", "--base", ""][..],
+        &["ord", "rehearse", "package", "--candidate", ""][..],
     ] {
         let cands = complete_fish_in_process(&repo_dir, words);
         assert!(
@@ -428,6 +477,8 @@ fn in_process_completion_returns_live_ops_runs_checkpoints_revisions_and_workspa
 fn ops_and_checkpoints_completers_respect_lock_contention_and_outside_repo() {
     let outside = TempDir::new("complete-ops-cp-outside");
     assert!(complete_ops_in_dir(outside.path(), OsStr::new("")).is_empty());
+    assert!(complete_op_ranges_in_dir(outside.path(), OsStr::new("..")).is_empty());
+    assert!(complete_op_ranges_in_dir(outside.path(), OsStr::new("..=")).is_empty());
     assert!(complete_checkpoints_in_dir(outside.path(), OsStr::new("")).is_empty());
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 
@@ -485,6 +536,8 @@ fn ops_and_checkpoints_completers_respect_lock_contention_and_outside_repo() {
         .unwrap();
     lock_file.lock().unwrap();
     assert!(complete_ops_in_dir(&repo_dir, OsStr::new("")).is_empty());
+    assert!(complete_op_ranges_in_dir(&repo_dir, OsStr::new("..")).is_empty());
+    assert!(complete_op_ranges_in_dir(&repo_dir, OsStr::new("..=")).is_empty());
     assert!(complete_checkpoints_in_dir(&repo_dir, OsStr::new("")).is_empty());
     assert!(complete_runs_in_dir(&repo_dir, OsStr::new("")).is_empty());
     drop(lock_file);
@@ -506,12 +559,6 @@ const UNWIRED_DOMAIN_ARG_ALLOWLIST: &[(&str, &str)] = &[
     ("git clone", "branch"),
     ("git pull", "branch"),
     ("pull", "branch"),
-    ("rehearse inventory", "candidates"),
-    ("rehearse package", "base"),
-    ("rehearse pairs", "base"),
-    ("rehearse pairs", "candidates"),
-    ("rehearse plan", "base"),
-    ("rehearse plan", "candidates"),
 ];
 
 fn is_audited_domain_arg(arg: &clap::Arg) -> Option<&'static str> {
