@@ -35,6 +35,13 @@ const sha256CspHash = content => `'sha256-${createHash('sha256').update(content)
 
 export const SITE_LAYER_ORDER = '@layer control-primitives, site-base, control-states, site-overrides;';
 
+const BASE_ROUTE_STYLE_SOURCES = [
+  'docs/prototypes/tokens.css',
+  'docs/prototypes/control-states.css',
+  'site/site.css',
+  'site/site-sandbox.css'
+];
+
 export function buildRouteStyles({
   tokensCss, controlStatesCss, siteCssRaw, siteSandboxCss,
   sitePagesCss, siteTryCss, siteChartCss, sitePortalCss, layout, wrapInlineStyle
@@ -53,18 +60,20 @@ export function buildRouteStyles({
   const defaultStyle = compileStyle(filterSandboxCss(siteSandboxCss, new Set()));
   const billingStyle = compileStyle(`${filterSandboxCss(siteSandboxCss, new Set(['css-pill']))}\n${sitePortalCss}`);
   const routeExtras = {
-    '/how-it-works/': siteChartCss,
-    '/try/': siteTryCss,
-    '/docs/': sitePagesCss,
-    '/status/': sitePagesCss
+    '/how-it-works/': { css: siteChartCss, sources: ['site/site-chart.css'] },
+    '/try/': { css: siteTryCss, sources: ['site/site-try.css'] },
+    '/docs/': { css: sitePagesCss, sources: ['site/site-pages.css'] },
+    '/status/': { css: sitePagesCss, sources: ['site/site-pages.css'] }
   };
 
   const routeInlineStyles = new Map();
   const routeStyleHashes = {};
-  for (const [route, extra] of Object.entries(routeExtras)) {
+  const routeStyleSources = new Map();
+  for (const [route, { css: extra, sources }] of Object.entries(routeExtras)) {
     const compiled = compileStyle(`${filterSandboxCss(siteSandboxCss, ROUTE_SANDBOX_CSS_TAGS[route])}\n${extra}`);
     routeInlineStyles.set(route, compiled.tag);
     routeStyleHashes[route] = compiled.hash;
+    routeStyleSources.set(route, [...BASE_ROUTE_STYLE_SOURCES, ...sources]);
   }
 
   const inlineScript = layout.match(/<script>([\s\S]*?)<\/script>/);
@@ -79,7 +88,10 @@ export function buildRouteStyles({
     fullSiteCss, siteCssInlined,
     defaultInlineStyles: defaultStyle.tag,
     billingInlineStyles: billingStyle.tag,
-    routeInlineStyles, cspHashes
+    routeInlineStyles, cspHashes,
+    defaultStyleSources: [...BASE_ROUTE_STYLE_SOURCES],
+    billingStyleSources: [...BASE_ROUTE_STYLE_SOURCES, 'site/site-portal.css'],
+    routeStyleSources
   };
 }
 
@@ -122,15 +134,22 @@ export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtur
     .replace(wfFixturesMarker, () => JSON.stringify(workflowProofFixtures))
     .replace(fixturesMarker, () => JSON.stringify(tryFixtures));
 
+  const assetSpecs = [
+    ['/assets/site.js', minifyJs(coreSiteJs, 'site.js'), ['site/site.js', 'site/site-widgets.js']],
+    ['/assets/site-workflow.js', minifyJs(workflowJs, 'site-workflow.js'), ['site/site-widgets.js', 'site/site.js', 'site/workflow-proof-fixtures.generated.json']],
+    ['/assets/site-try.js', minifyJs(tryJs, 'site-try.js'), ['site/site-try-engine.js', 'site/site-try.js']],
+    ['/assets/site-docs.js', `${docsFixturesJs}${minifyJs(stripTaggedSections(sitePagesRaw, 'status-only'), 'site-docs.js')}`, ['site/docs.html', 'site/try-fixtures.generated.json', 'site/site-pages.js']],
+    ['/assets/site-status.js', `${statusFixturesJs}${minifyJs(stripTaggedSections(sitePagesRaw, 'docs-only'), 'site-status.js')}`, ['site/status.html', 'site/try-fixtures.generated.json', 'site/site-pages.js']],
+    ['/assets/site-cli-fixtures.js', cliFixturesJs, ['site/try-fixtures.generated.json']],
+    ['/assets/site-billing.js', minifyJs(siteBillingRaw, 'site-billing.js'), ['site/site-billing.js']]
+  ];
+  const assetSources = new Map(assetSpecs.map(([assetPath, , sources]) => [assetPath, sources]));
+
   return {
-    assets: [
-      ['/assets/site.js', minifyJs(coreSiteJs, 'site.js')],
-      ['/assets/site-workflow.js', minifyJs(workflowJs, 'site-workflow.js')],
-      ['/assets/site-try.js', minifyJs(tryJs, 'site-try.js')],
-      ['/assets/site-docs.js', `${docsFixturesJs}${minifyJs(stripTaggedSections(sitePagesRaw, 'status-only'), 'site-docs.js')}`],
-      ['/assets/site-status.js', `${statusFixturesJs}${minifyJs(stripTaggedSections(sitePagesRaw, 'docs-only'), 'site-status.js')}`],
-      ['/assets/site-cli-fixtures.js', cliFixturesJs],
-      ['/assets/site-billing.js', minifyJs(siteBillingRaw, 'site-billing.js')]
+    assets: assetSpecs.map(([assetPath, code]) => [assetPath, code]),
+    assetSources,
+    getRouteJsSources: (path, interactive, isBilling) => [
+      ...new Set(routeScriptUrls(path, interactive, isBilling).flatMap(url => assetSources.get(url) || []))
     ],
     siteJsWithoutEnvelope
   };

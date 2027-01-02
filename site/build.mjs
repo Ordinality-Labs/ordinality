@@ -81,7 +81,10 @@ const billingRoutes = new Set(['/pricing/', '/portal/']);
 const layout = read('layout.html');
 const tokensCss = read('../docs/prototypes/tokens.css');
 const controlStatesCss = read('../docs/prototypes/control-states.css');
-const { fullSiteCss: siteCss, siteCssInlined, defaultInlineStyles: inlineStyles, billingInlineStyles, routeInlineStyles, cspHashes } = buildRouteStyles({
+const {
+  fullSiteCss: siteCss, siteCssInlined, defaultInlineStyles: inlineStyles, billingInlineStyles,
+  routeInlineStyles, cspHashes, defaultStyleSources, billingStyleSources, routeStyleSources
+} = buildRouteStyles({
   tokensCss, controlStatesCss, siteCssRaw: read('site.css'), siteSandboxCss: read('site-sandbox.css'),
   sitePagesCss: read('site-pages.css'), siteTryCss: read('site-try.css'), siteChartCss: read('site-chart.css'),
   sitePortalCss: read('site-portal.css'), layout,
@@ -107,8 +110,6 @@ const publicFiles = new Map();
 const assetUrls = new Map();
 const workbenchAssetUrls = new Map();
 const { buildRouteJsonLd, buildWorkbenchJsonLd } = createJsonLdBuilders({ origin, repo, blob, homeDescription: pages[0][3] });
-const routeExtraSources = { '/try/': ['site/try-fixtures.generated.json'], '/pricing/': ['site/build_billing.mjs'], '/portal/': ['site/build_billing.mjs'] };
-const pageLastModByPath = new Map(pages.map(([path, id]) => [path, lastModDate(repoRoot, [`site/${id}.html`, 'site/layout.html', ...(routeExtraSources[path] || [])])]));
 
 const renderNav = activePath => navItems.map(([href, label]) => `<li><a href="${href}"${activePath === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
 function renderMasthead(activePath) {
@@ -140,11 +141,47 @@ const addStaticText = (path, type, content, urlMap) => addStaticBinary(path, `${
 addStaticText('/assets/tokens.css', 'text/css', tokensCss, assetUrls);
 addStaticText('/assets/control-states.css', 'text/css', controlStatesCss, assetUrls);
 addStaticText('/assets/site.css', 'text/css', siteCss, assetUrls);
-const { assets: marketingJsAssets, siteJsWithoutEnvelope } = buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtures });
+const { assets: marketingJsAssets, getRouteJsSources, siteJsWithoutEnvelope } = buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtures });
 for (const [assetPath, assetCode] of marketingJsAssets) addStaticText(assetPath, 'text/javascript', assetCode, assetUrls);
 addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
 addStaticBinary('/assets/ordinality-logo.png', 'image/png', readFileSync(file('ordinality-logo.png')), assetUrls);
 for (const card of socialCards) addStaticBinary(card.assetPath, 'image/jpeg', readFileSync(file(card.file)), assetUrls);
+
+const pageByPath = new Map(pages.map(page => [page[0], page]));
+const sitemapRoutes = [
+  ...pages.map(([path]) => path),
+  '/workbench/'
+];
+function resolveRouteLastModSources(path) {
+  const sharedSources = ['site/layout.html', 'site/build_jsonld.mjs', 'site/social-cards.json', `site/${getSocialCard(path).file}`];
+  if (path === '/workbench/') {
+    return [...new Set([
+      ...sharedSources,
+      'site/build_workbench.mjs',
+      'site/workbench-masthead.css',
+      ...['index.html', 'cli-envelope.js', ...workbenchCoreCssFiles, ...Object.values(workbenchLazyCssChunks).flat(), ...workbenchCoreJsFiles, ...Object.values(workbenchLazyChunks).flat()].map(n => `docs/prototypes/${n}`)
+    ])];
+  }
+  const page = pageByPath.get(path);
+  if (!page) throw new Error(`Unknown sitemap route for lastmod resolution: ${path}`);
+  const [, id, , , , , interactive] = page;
+  const isBilling = billingRoutes.has(path);
+  const styleSources = isBilling ? billingStyleSources : (routeStyleSources.get(path) || defaultStyleSources);
+  const jsSources = getRouteJsSources(path, interactive, isBilling);
+  return [...new Set([
+    `site/${id}.html`,
+    ...sharedSources,
+    ...styleSources,
+    ...jsSources,
+    ...(isBilling ? ['site/build_billing.mjs'] : [])
+  ])];
+}
+if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
+  guardShallowGitHistory(repoRoot);
+}
+const routeLastModByPath = new Map(
+  sitemapRoutes.map(path => [path, lastModDate(repoRoot, resolveRouteLastModSources(path))])
+);
 
 function rewriteAssetRefs(html) {
   let out = html;
@@ -192,7 +229,7 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
   const jsonld = buildRouteJsonLd({
     path, title, description, mainHtml, billingMode,
     socialImagePath: socialImagePath ? (assetUrls.get(socialImagePath) || socialImagePath) : '',
-    dateModified: pageLastModByPath.get(path) || ''
+    dateModified: routeLastModByPath.get(path) || ''
   });
   const isBilling = billingRoutes.has(path);
   const scripts = routeScriptUrls(path, interactive, isBilling).map(src => `\n  <script defer src="${src}"></script>`).join('');
@@ -218,16 +255,7 @@ if (existsSync(new URL('index.html', protoDir))) {
 addText('/llms.txt', 'text/plain', buildLlmsTxt({ origin, pages, repoDocEntries }));
 addText('/llms-full.txt', 'text/plain', buildLlmsFullTxt({ origin, repo, docs, docsIndexUrl, walkthrough, pages, renderedPages, workbenchSummary }));
 if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
-  const workbenchSourcePaths = [
-    'site/build_workbench.mjs', 'site/workbench-masthead.css',
-    ...['index.html', 'cli-envelope.js', ...workbenchCoreCssFiles, ...Object.values(workbenchLazyCssChunks).flat(), ...workbenchCoreJsFiles, ...Object.values(workbenchLazyChunks).flat()].map(n => `docs/prototypes/${n}`)
-  ];
-  const sitemapRoutes = [
-    ...pages.map(([path, id]) => [path, [`site/${id}.html`, 'site/layout.html', ...(routeExtraSources[path] || [])]]),
-    ['/workbench/', workbenchSourcePaths]
-  ];
-  guardShallowGitHistory(repoRoot);
-  addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemapRoutes.map(([path, sources]) => `  <url><loc>${origin}${path}</loc><lastmod>${pageLastModByPath.get(path) || lastModDate(repoRoot, sources)}</lastmod></url>`).join('\n')}\n</urlset>`);
+  addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemapRoutes.map(path => `  <url><loc>${origin}${path}</loc><lastmod>${routeLastModByPath.get(path)}</lastmod></url>`).join('\n')}\n</urlset>`);
   const publicDir = resolve(fileURLToPath(file('dist/')), 'public');
   rmSync(publicDir, { recursive: true, force: true });
   mkdirSync(publicDir, { recursive: true });

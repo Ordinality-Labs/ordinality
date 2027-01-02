@@ -528,6 +528,7 @@ class LiveParityTests(unittest.TestCase):
             )
             # Overlay working-tree build scripts so the guard is exercised even before committing.
             shutil.copy2(BUILD_SCRIPT, shallow_dir / "site" / "build.mjs")
+            shutil.copy2(SITE_DIR / "build_bundles.mjs", shallow_dir / "site" / "build_bundles.mjs")
             shutil.copy2(SITE_DIR / "build_jsonld.mjs", shallow_dir / "site" / "build_jsonld.mjs")
             shutil.copy2(SITE_DIR / "build_lastmod.mjs", shallow_dir / "site" / "build_lastmod.mjs")
 
