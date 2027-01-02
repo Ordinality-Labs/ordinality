@@ -265,3 +265,151 @@ fn storage_path_parent_equality_sharing_and_validation_bounds() {
         );
     }
 }
+
+fn build_valid_path_of_len(target_len: usize, fill: u8) -> Vec<u8> {
+    let mut out = Vec::with_capacity(target_len);
+    let mut remaining = target_len;
+    while remaining > 0 {
+        if !out.is_empty() {
+            out.push(b'/');
+            remaining = remaining.saturating_sub(1);
+        }
+        // Leave room for a trailing segment of at least 1 byte when more bytes remain.
+        let seg_len = if remaining <= MAX_STORAGE_SEGMENT_BYTES {
+            remaining
+        } else if remaining == MAX_STORAGE_SEGMENT_BYTES + 1 {
+            MAX_STORAGE_SEGMENT_BYTES - 1
+        } else {
+            MAX_STORAGE_SEGMENT_BYTES
+        };
+        out.extend(std::iter::repeat_n(fill, seg_len));
+        remaining = remaining.saturating_sub(seg_len);
+    }
+    assert_eq!(out.len(), target_len);
+    out
+}
+
+fn assert_matches_reference(raw: &[u8]) {
+    match (StoragePath::parse(raw), ReferenceStoragePath::parse(raw)) {
+        (Ok(actual), Ok(expected)) => {
+            assert_eq!(actual.is_root(), expected.is_root());
+            assert_eq!(actual.encoded_len(), expected.encoded_len());
+            assert_eq!(actual.segments().collect::<Vec<_>>(), expected.segments());
+            assert_eq!(actual.as_bytes(), expected.as_bytes());
+            let actual_parent = actual.parent();
+            let expected_parent = expected.parent();
+            assert_eq!(actual_parent.is_root(), expected_parent.is_root());
+            assert_eq!(actual_parent.encoded_len(), expected_parent.encoded_len());
+            assert_eq!(
+                actual_parent.segments().collect::<Vec<_>>(),
+                expected_parent.segments()
+            );
+            assert_eq!(actual_parent.as_bytes(), expected_parent.as_bytes());
+        }
+        (Err(actual_err), Err(expected_err)) => {
+            assert_eq!(
+                actual_err,
+                DomainError::refused(RefusalReason::InvalidStoragePath)
+            );
+            assert_eq!(actual_err, expected_err);
+        }
+        (actual, expected) => {
+            panic!(
+                "StoragePath::parse({raw:?}) = {actual:?}, but ReferenceStoragePath::parse = {expected:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn storage_path_single_pass_boundaries_match_reference() {
+    // Stack buffer boundary (255, 256), heap fallback boundary (257), and max length (1024).
+    for &len in &[255usize, 256, 257, MAX_STORAGE_PATH_BYTES] {
+        let ascii_path = build_valid_path_of_len(len, b'p');
+        assert_eq!(StoragePath::parse(&ascii_path).unwrap().encoded_len(), len);
+        assert_matches_reference(&ascii_path);
+
+        // Non-UTF-8 bytes >= 0x20 remain valid across both stack and heap buffer paths.
+        let mut non_utf8_path = build_valid_path_of_len(len, 0x80);
+        if let Some(first) = non_utf8_path.first_mut() {
+            *first = 0x7f;
+        }
+        if let Some(last) = non_utf8_path.last_mut() {
+            *last = 0xff;
+        }
+        assert_eq!(
+            StoragePath::parse(&non_utf8_path).unwrap().encoded_len(),
+            len
+        );
+        assert_matches_reference(&non_utf8_path);
+
+        // Trailing slash at each boundary length must be rejected identically.
+        let mut trailing_slash = build_valid_path_of_len(len, b'q');
+        if let Some(last) = trailing_slash.last_mut() {
+            *last = b'/';
+        }
+        assert_eq!(
+            StoragePath::parse(&trailing_slash),
+            Err(DomainError::refused(RefusalReason::InvalidStoragePath))
+        );
+        assert_matches_reference(&trailing_slash);
+    }
+
+    // Dot-like valid segments and non-UTF-8 segments.
+    let valid_edge_cases: &[&[u8]] = &[
+        b"...",
+        b".a",
+        b"a.",
+        b"..a",
+        b"a..",
+        b".a.",
+        b"a/.../b",
+        b"a/.a/b",
+        b"a/a./b",
+        b"a/...",
+        b"a/.a",
+        b"a/a.",
+        b"\x7f",
+        b"\x80",
+        b"\xff",
+        b"\x80/\xfe/\xff",
+        b"prefix/\x7f\x80\xff/suffix",
+    ];
+    for raw in valid_edge_cases {
+        assert!(
+            StoragePath::parse(raw).is_ok(),
+            "expected valid edge case {raw:?} to be accepted"
+        );
+        assert_matches_reference(raw);
+    }
+
+    // Trailing dot segments, trailing slashes, and control bytes must be rejected.
+    let invalid_edge_cases: &[&[u8]] = &[
+        b"a/.",
+        b"a/..",
+        b"./a",
+        b"../a",
+        b"a/b/",
+        b"a/b/.",
+        b"a/b/..",
+        b"a/b//c",
+        b"a/b\\\xff",
+        b"\x80/\x1f",
+        b"\x80/\x00",
+    ];
+    for raw in invalid_edge_cases {
+        assert_eq!(
+            StoragePath::parse(raw),
+            Err(DomainError::refused(RefusalReason::InvalidStoragePath)),
+            "expected invalid edge case {raw:?} to be rejected"
+        );
+        assert_matches_reference(raw);
+    }
+
+    // Every ASCII control byte (0x00..=0x1f) is rejected, while 0x20..=0xff (except '/' and '\\')
+    // are accepted as single-byte segments.
+    for byte in 0u8..=u8::MAX {
+        let raw = [byte];
+        assert_matches_reference(&raw);
+    }
+}
