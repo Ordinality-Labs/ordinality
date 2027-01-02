@@ -15,8 +15,10 @@ import unittest
 from pathlib import Path
 
 try:
+    from scripts.automation import release_guard_test_support as guard_support
     from scripts.automation.harness_helpers import serve_directory
 except ModuleNotFoundError:
+    import release_guard_test_support as guard_support
     from harness_helpers import serve_directory
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -108,10 +110,8 @@ def _make_fake_gh(bin_dir: Path, log_path: Path) -> Path:
         f'printf \'PQVCS_SIGNING_KEY=%s\\n\' "${{PQVCS_SIGNING_KEY-UNSET}}" >> "{log_path}"\n'
         f'printf \'INPUT_KEY=%s\\n\' "${{INPUT_KEY-UNSET}}" >> "{log_path}"\n'
         f'printf \'ACTIONS_ID_TOKEN_REQUEST_TOKEN=%s\\n\' "${{ACTIONS_ID_TOKEN_REQUEST_TOKEN-UNSET}}" >> "{log_path}"\n'
-        'if [ "${FAIL_ATTESTATION-0}" = "1" ]; then\n'
-        '  echo "mock attestation failure" >&2\n'
-        "  exit 1\n"
-        "fi\n"
+        'case " $* " in *" --signer-workflow "*) ;; *) echo "missing --signer-workflow" >&2; exit 1 ;; esac\n'
+        'if [ "${FAIL_ATTESTATION-0}" = "1" ]; then echo "mock attestation failure" >&2; exit 1; fi\n'
         'echo "Verified attestation"\n'
         "exit 0\n",
     )
@@ -427,7 +427,7 @@ class InstallOrdShellTests(unittest.TestCase):
             self.assertTrue((prefix / "ord").is_file())
             self.assertTrue((prefix / "ord-tui").is_file())
             log_text = gh_log.read_text(encoding="utf-8")
-            self.assertIn(f"{self.tui_archive_name} --repo Ordinality-Labs/ordinality", log_text)
+            self.assertIn(f"{self.tui_archive_name} --repo Ordinality-Labs/ordinality --signer-workflow Ordinality-Labs/ordinality/.github/workflows/release.yml", log_text)
 
     def test_collision_on_pqvcs_sign_aborts_before_writing_any_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -517,14 +517,14 @@ class InstallOrdShellTests(unittest.TestCase):
             self.assertTrue((prefix / "pqvcs-sign").is_file())
 
             log_text = gh_log.read_text(encoding="utf-8")
-            self.assertIn(f"{self.ord_archive_path.name} --repo Example-Org/custom-ordinality", log_text)
-            self.assertIn(f"{self.sign_archive_name} --repo Example-Org/custom-ordinality", log_text)
+            self.assertIn(f"{self.ord_archive_path.name} --repo Example-Org/custom-ordinality --signer-workflow Example-Org/custom-ordinality/.github/workflows/release.yml", log_text)
+            self.assertIn(f"{self.sign_archive_name} --repo Example-Org/custom-ordinality --signer-workflow Example-Org/custom-ordinality/.github/workflows/release.yml", log_text)
             self.assertEqual(log_text.count("PQVCS_SIGNING_KEY=UNSET"), 2)
             self.assertEqual(log_text.count("INPUT_KEY=UNSET"), 2)
             self.assertEqual(log_text.count("ACTIONS_ID_TOKEN_REQUEST_TOKEN=UNSET"), 2)
-            self.assertNotIn("secret-signing-key", log_text)
-            self.assertNotIn("secret-input-key", log_text)
-            self.assertNotIn("secret-oidc-token", log_text)
+            self.assertNotIn("secret-signing-key", log_text); self.assertNotIn("secret-input-key", log_text); self.assertNotIn("secret-oidc-token", log_text)
+            target = _host_target_triple()
+            guard_support.assert_preview_tag_signer_workflow(self, script_path=SH_INSTALLER, args_builder=lambda dst, _r, t: ["--version", t, "--prefix", str(dst)], archive_maker=lambda r, t: (f"ord-{t}-{target}.tar.gz", _create_tar_gz(r / f"ord-{t}-{target}.tar.gz", {"ord": self.ord_v1})), fake_gh_maker=_make_fake_gh)
 
     def test_prebuilt_missing_gh_fails_closed_with_remediation(self) -> None:
         _host_target_triple()
@@ -761,15 +761,14 @@ class InstallOrdPowerShellContractTests(unittest.TestCase):
         self.assertIn("-SkipAttestation", text)
         self.assertIn("-FromSource", text)
         self.assertIn("gh CLI is required for build provenance attestation verification", text)
-        self.assertIn("attestation verify $ArchivePath --repo $Repo", text)
+        self.assertIn("attestation verify $ArchivePath --repo $Repo --signer-workflow $signerWorkflow", text); self.assertIn("$Repo/.github/workflows/preview-release.yml", text); self.assertIn("$Repo/.github/workflows/release.yml", text)
         for secret in ("PQVCS_SIGNING_KEY", "INPUT_KEY", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
             self.assertIn(secret, text)
 
         sha_idx = text.index("SHA-256 checksum mismatch")
-        att_idx = text.index("Test-ArchiveAttestation $archivePath $archiveName $repo")
+        att_idx = text.index("Test-ArchiveAttestation $archivePath $archiveName $repo $tag")
         extract_idx = text.index('$extractDir = Join-Path $stagePath ("extract-$Tool")')
-        self.assertLess(sha_idx, att_idx)
-        self.assertLess(att_idx, extract_idx)
+        self.assertLess(sha_idx, att_idx); self.assertLess(att_idx, extract_idx)
 
     def test_ps1_supports_bundled_assets_and_no_assets_flag(self) -> None:
         text = PS1_INSTALLER.read_text(encoding="utf-8")
@@ -898,8 +897,8 @@ class InstallOrdPowerShellTests(unittest.TestCase):
             self.assertTrue((prefix_ok / "ord").is_file())
             self.assertTrue((prefix_ok / "pqvcs-sign").is_file())
             log_text = gh_log.read_text(encoding="utf-8")
-            self.assertIn(f"{self.ord_archive_name} --repo Ordinality-Labs/ordinality", log_text)
-            self.assertIn(f"{self.sign_archive_name} --repo Ordinality-Labs/ordinality", log_text)
+            self.assertIn(f"{self.ord_archive_name} --repo Ordinality-Labs/ordinality --signer-workflow Ordinality-Labs/ordinality/.github/workflows/release.yml", log_text)
+            self.assertIn(f"{self.sign_archive_name} --repo Ordinality-Labs/ordinality --signer-workflow Ordinality-Labs/ordinality/.github/workflows/release.yml", log_text)
             self.assertEqual(log_text.count("PQVCS_SIGNING_KEY=UNSET"), 2)
             self.assertEqual(log_text.count("INPUT_KEY=UNSET"), 2)
             self.assertEqual(log_text.count("ACTIONS_ID_TOKEN_REQUEST_TOKEN=UNSET"), 2)

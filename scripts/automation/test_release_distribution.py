@@ -16,10 +16,10 @@ import zipfile
 from pathlib import Path
 
 try:
-    from scripts.automation import release_workflow_test_support as wf_support, workflow_npm_pins_support as npm_pins
+    from scripts.automation import release_guard_test_support as guard_support, release_workflow_test_support as wf_support, workflow_npm_pins_support as npm_pins
     from scripts.automation.harness_helpers import serve_directory
 except ModuleNotFoundError:
-    import release_workflow_test_support as wf_support, workflow_npm_pins_support as npm_pins
+    import release_guard_test_support as guard_support, release_workflow_test_support as wf_support, workflow_npm_pins_support as npm_pins
     from harness_helpers import serve_directory
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -80,10 +80,8 @@ printf 'ARGS=%s\\n' "$*" >> "{log_path}"
 printf 'INPUT_KEY=%s\\n' "${{INPUT_KEY-UNSET}}" >> "{log_path}"
 printf 'PQVCS_SIGNING_KEY=%s\\n' "${{PQVCS_SIGNING_KEY-UNSET}}" >> "{log_path}"
 printf 'ACTIONS_ID_TOKEN_REQUEST_TOKEN=%s\\n' "${{ACTIONS_ID_TOKEN_REQUEST_TOKEN-UNSET}}" >> "{log_path}"
-if [ "${{FAIL_ATTESTATION-0}}" = "1" ]; then
-    echo "attestation verification failed" >&2
-    exit 1
-fi
+case " $* " in *" --signer-workflow "*) ;; *) echo "missing --signer-workflow" >&2; exit 1 ;; esac
+if [ "${{FAIL_ATTESTATION-0}}" = "1" ]; then echo "attestation verification failed" >&2; exit 1; fi
 exit 0
 """,
     )
@@ -238,7 +236,7 @@ class ReleaseDistributionTests(unittest.TestCase):
             self.assertTrue((prefix_dir / "ordinality").is_file())
             log_text = gh_log.read_text(encoding="utf-8")
             self.assertIn("attestation verify", log_text)
-            self.assertIn(f"{self.ord_v1_archive.name} --repo Ordinality-Labs/ordinality", log_text)
+            self.assertIn(f"{self.ord_v1_archive.name} --repo Ordinality-Labs/ordinality --signer-workflow Ordinality-Labs/ordinality/.github/workflows/release.yml", log_text)
             self.assertIn("INPUT_KEY=UNSET", log_text)
             self.assertIn("PQVCS_SIGNING_KEY=UNSET", log_text)
             self.assertIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN=UNSET", log_text)
@@ -434,10 +432,12 @@ class ReleaseDistributionTests(unittest.TestCase):
 
             log_text = gh_log.read_text(encoding="utf-8")
             self.assertIn("attestation verify", log_text)
+            self.assertIn(f"{self.sign_v1_archive.name} --repo Ordinality-Labs/ordinality --signer-workflow Ordinality-Labs/ordinality/.github/workflows/release.yml", log_text)
             self.assertIn("INPUT_KEY=UNSET", log_text)
             self.assertIn("PQVCS_SIGNING_KEY=UNSET", log_text)
             self.assertNotIn("secret-key-must-never-leak", log_text)
             self.assertNotIn("secret-signing-key-must-never-leak", log_text)
+            guard_support.assert_preview_tag_signer_workflow(self, script_path=FETCH_SH, args_builder=lambda dst, _r, t: ["--tool", "pqvcs-sign", "--dest", str(dst), "--version", t, "--verify-attestation", "true"], archive_maker=lambda r, t: (f"pqvcs-sign-{t}-x86_64-unknown-linux-gnu.tar.gz", create_tar_gz(r / f"pqvcs-sign-{t}-x86_64-unknown-linux-gnu.tar.gz", {"pqvcs-sign": self.fake_sign})), fake_gh_maker=make_fake_gh, extra_env={"RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"})
 
             # Failing attestation fails closed and does not write binary.
             dest_fail = tmp_path / "dest-fail"
@@ -967,7 +967,7 @@ exit 1
             "pqvcs-sign/https-transport", "[switch]$FromSource", "[switch]$SkipAttestation",
             '[string]$Version = "latest"', "SHA256SUMS", "Get-FileHash",
             "Get-PrebuiltReleaseBinary 'pqvcs-sign'", "Test-ArchiveAttestation",
-            "attestation verify", "--repo",
+            "attestation verify", "--repo", "--signer-workflow",
             "PQVCS_SIGNING_KEY", "INPUT_KEY", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", *targets,
         ):
             self.assertIn(token, ps1_text)
