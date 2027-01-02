@@ -47,11 +47,9 @@ MAIN_PUSH_CUMULATIVE_COALESCING_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset()
 MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset(
     {
         "bencher.yml",
-        "check.yml", "codeql.yml",
         "gitleaks.yml",
         "privacy-guard.yml",
         "pages.yml", "site-deploy.yml",
-        "repro.yml",
         "ruleset-drift.yml",
         "storefront-drift.yml", "wif-vars-drift.yml",
     }
@@ -394,8 +392,11 @@ def check_workflow_main_push_safety(workflow_name: str, text: str) -> list[str]:
         and "push" in triggers
         and trigger_targets_main(triggers["push"])
     ):
-        workflow_configs = [c for c in configs if c.scope == "workflow"]
-        for config in workflow_configs:
+        checked_configs = [
+            c for c in configs
+            if c.scope == "workflow" or (not allow_main_coalescing and c.scope.startswith("job:"))
+        ]
+        for config in checked_configs:
             group_a = eval_group(config.group, main_push_run_a)
             group_b = eval_group(config.group, main_push_run_b)
             if group_a is not None and group_a == group_b:
@@ -589,7 +590,7 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
         self.assertEqual(eval_group(full_ci_cfg.group, full_ci_unrelated), "full-ci-4104")
         self.assertEqual(eval_group(full_ci_cfg.group, full_ci_draft), "full-ci-4105")
 
-    def test_check_workflow_serializes_main_pushes_and_prune_target_caches(self) -> None:
+    def test_check_workflow_isolates_main_pushes_and_prune_target_caches(self) -> None:
         text = (WORKFLOWS_DIR / "check.yml").read_text(encoding="utf-8")
         configs = extract_concurrency_configs(text)
         push_a = {
@@ -616,9 +617,9 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
         wf_cfg = workflow_configs[0]
         self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, push_a))
         self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, push_b))
-        self.assertEqual(eval_group(wf_cfg.group, push_a), "check-refs/heads/main")
-        self.assertEqual(eval_group(wf_cfg.group, push_b), "check-refs/heads/main")
-        self.assertEqual(eval_group(wf_cfg.group, push_a), eval_group(wf_cfg.group, push_b))
+        self.assertEqual(eval_group(wf_cfg.group, push_a), "check-5001")
+        self.assertEqual(eval_group(wf_cfg.group, push_b), "check-5002")
+        self.assertNotEqual(eval_group(wf_cfg.group, push_a), eval_group(wf_cfg.group, push_b))
         self.assertTrue(eval_cancel_in_progress(wf_cfg.cancel_in_progress, pr_run))
         self.assertEqual(eval_group(wf_cfg.group, pr_run), "check-refs/pull/42/merge")
         self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, other_branch_push))
@@ -631,8 +632,8 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
         self.assertEqual(len(prune_configs), 1)
         prune_cfg = prune_configs[0]
         self.assertFalse(eval_cancel_in_progress(prune_cfg.cancel_in_progress, push_a))
-        self.assertEqual(eval_group(prune_cfg.group, push_a), "prune-target-caches-refs/heads/main")
-        self.assertEqual(eval_group(prune_cfg.group, push_b), "prune-target-caches-refs/heads/main")
+        self.assertEqual(eval_group(prune_cfg.group, push_a), "prune-target-caches-5001")
+        self.assertEqual(eval_group(prune_cfg.group, push_b), "prune-target-caches-5002")
 
     def test_check_workflow_cache_saves_are_contention_safe(self) -> None:
         lines = (WORKFLOWS_DIR / "check.yml").read_text(encoding="utf-8").splitlines()
@@ -662,44 +663,37 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             + "\n".join(missing),
         )
 
-    def test_codeql_serializes_main_pushes_and_non_pr_runs_without_cancellation(self) -> None:
-        codeql_path = WORKFLOWS_DIR / "codeql.yml"
-        text = codeql_path.read_text(encoding="utf-8")
-        workflow_configs = [
-            c for c in extract_concurrency_configs(text) if c.scope == "workflow"
-        ]
+    def test_codeql_isolates_main_pushes_and_non_pr_runs_without_cancellation(self) -> None:
+        text = (WORKFLOWS_DIR / "codeql.yml").read_text(encoding="utf-8")
+        configs = extract_concurrency_configs(text)
+        workflow_configs = [c for c in configs if c.scope == "workflow"]
         self.assertEqual(len(workflow_configs), 1)
         config = workflow_configs[0]
 
-        push_a = {
-            "github.event_name": "push",
-            "github.ref": "refs/heads/main",
-            "github.run_id": "3001",
-        }
+        push_a = {"github.event_name": "push", "github.ref": "refs/heads/main", "github.run_id": "3001"}
         push_b = {**push_a, "github.run_id": "3002"}
         other_branch_push = {**push_a, "github.ref": "refs/heads/release", "github.run_id": "3005"}
         self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, push_a))
         self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, push_b))
-        self.assertEqual(eval_group(config.group, push_a), "codeql-refs/heads/main")
-        self.assertEqual(eval_group(config.group, push_b), "codeql-refs/heads/main")
+        self.assertEqual(eval_group(config.group, push_a), "codeql-3001")
+        self.assertEqual(eval_group(config.group, push_b), "codeql-3002")
         self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, other_branch_push))
-        self.assertEqual(eval_group(config.group, other_branch_push), "codeql-refs/heads/release")
+        self.assertEqual(eval_group(config.group, other_branch_push), "codeql-3005")
 
         for event_name in ("schedule", "workflow_dispatch"):
             with self.subTest(event_name=event_name):
-                ctx_a = {
-                    "github.event_name": event_name,
-                    "github.ref": "refs/heads/main",
-                    "github.run_id": "3003",
-                }
-                ctx_b = {
-                    "github.event_name": event_name,
-                    "github.ref": "refs/heads/main",
-                    "github.run_id": "3004",
-                }
+                ctx_a = {"github.event_name": event_name, "github.ref": "refs/heads/main", "github.run_id": "3003"}
+                ctx_b = {"github.event_name": event_name, "github.ref": "refs/heads/main", "github.run_id": "3004"}
                 self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, ctx_a))
-                self.assertEqual(eval_group(config.group, ctx_a), "codeql-refs/heads/main")
-                self.assertEqual(eval_group(config.group, ctx_b), "codeql-refs/heads/main")
+                self.assertEqual(eval_group(config.group, ctx_a), "codeql-3003")
+                self.assertEqual(eval_group(config.group, ctx_b), "codeql-3004")
+
+        prune_configs = [c for c in configs if c.scope == "job:prune_caches"]
+        self.assertEqual(len(prune_configs), 1)
+        prune_cfg = prune_configs[0]
+        self.assertFalse(eval_cancel_in_progress(prune_cfg.cancel_in_progress, push_a))
+        self.assertEqual(eval_group(prune_cfg.group, push_a), "prune-target-caches-3001")
+        self.assertEqual(eval_group(prune_cfg.group, push_b), "prune-target-caches-3002")
 
     def test_repro_isolates_non_pr_runs_by_run_id_without_cancellation(self) -> None:
         text = (WORKFLOWS_DIR / "repro.yml").read_text(encoding="utf-8")
@@ -708,6 +702,7 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
         config = workflow_configs[0]
 
         for event_name, ref in (
+            ("push", "refs/heads/main"),
             ("push", "refs/heads/release"),
             ("workflow_dispatch", "refs/heads/main"),
             ("schedule", "refs/heads/main"),
@@ -733,7 +728,6 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             ("gitleaks.yml", ("push",), "gitleaks-refs/heads/main"),
             ("privacy-guard.yml", ("push",), "privacy-guard-refs/heads/main"),
             ("pages.yml", ("push", "workflow_dispatch"), "pages"),
-            ("repro.yml", ("push",), "repro-refs/heads/main"),
             (
                 "ruleset-drift.yml",
                 ("push", "schedule", "workflow_dispatch"),
@@ -775,7 +769,6 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             ("bencher.yml", "bencher", ("workflow_dispatch", "schedule")),
             ("gitleaks.yml", "gitleaks", ("workflow_dispatch",)),
             ("privacy-guard.yml", "privacy-guard", ("workflow_dispatch",)),
-            ("repro.yml", "repro", ("workflow_dispatch", "schedule")),
         )
         for filename, prefix, isolated_events in cases:
             with self.subTest(workflow=filename):
@@ -943,10 +936,12 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             "          CURRENT_RUN_ID: ${{ github.run_id }}\n"
             "        run: scripts/ci-scope.sh\n"
         )
-        self.assertEqual(
-            check_workflow_main_push_safety("check.yml", serialized_check),
-            [],
-        )
+        for badged_wf in ("check.yml", "codeql.yml", "repro.yml"):
+            shared_violations = check_workflow_main_push_safety(badged_wf, serialized_check)
+            self.assertTrue(
+                any("share the same concurrency group" in v for v in shared_violations),
+                f"{badged_wf}: expected shared main-push concurrency group to be rejected",
+            )
         # Cancelling main pushes in check.yml must be rejected even with ci-scope.sh wiring.
         cancelling_check_with_scope = serialized_check.replace(
             "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
