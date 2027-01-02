@@ -16,6 +16,7 @@ mod journal;
 mod portal_challenge;
 mod portal_token;
 mod service;
+mod service_portal;
 mod store;
 mod store_codec;
 mod stripe;
@@ -57,12 +58,19 @@ pub(crate) const DEFAULT_PORTAL_CHALLENGE_RATE_LIMIT_WINDOW_SECS: u64 = 600;
 pub(crate) const DEFAULT_PORTAL_CHALLENGE_MAX_REQUESTS_PER_WINDOW: usize = 5;
 /// Default maximum portal auth verification attempts per email or tenant within the window.
 pub(crate) const DEFAULT_PORTAL_AUTH_MAX_ATTEMPTS_PER_WINDOW: usize = 10;
+/// Default maximum challenge initiations per client IP within the rate-limit window.
+pub(crate) const DEFAULT_PORTAL_CHALLENGE_MAX_REQUESTS_PER_IP_WINDOW: usize = 20;
+/// Default maximum verification attempts per client IP within the rate-limit window.
+pub(crate) const DEFAULT_PORTAL_AUTH_MAX_ATTEMPTS_PER_IP_WINDOW: usize = 40;
 /// Uniform 401 message returned on any portal challenge/credential verification failure.
 pub(crate) const PORTAL_AUTH_FAILED_MSG: &str =
     "invalid or expired portal authentication credentials";
 /// Uniform 202 message returned on portal challenge initiation regardless of tenant existence.
 pub(crate) const PORTAL_CHALLENGE_ACCEPTED_MSG: &str =
     "If the email and tenant ID match a billing account, a verification code has been sent.";
+/// Message returned when a Pilot work-email verification challenge is sent.
+pub(crate) const PILOT_CHALLENGE_ACCEPTED_MSG: &str =
+    "A verification code has been sent to your work email address.";
 /// Default number of appended journal records before compacting into a snapshot.
 pub(crate) const DEFAULT_JOURNAL_COMPACT_ENTRIES: usize = 1024;
 /// Default appended journal size in bytes (4 MiB) before compacting into a snapshot.
@@ -117,6 +125,10 @@ pub struct BillingConfig {
     pub portal_challenge_max_requests_per_window: usize,
     /// Maximum portal auth verification attempts per email or tenant per window.
     pub portal_auth_max_attempts_per_window: usize,
+    /// Maximum challenge requests per client IP per window.
+    pub portal_challenge_max_requests_per_ip_window: usize,
+    /// Maximum verification attempts per client IP per window.
+    pub portal_auth_max_attempts_per_ip_window: usize,
     /// Compact the sibling journal into an atomic snapshot after this many appended entries (`0` disables entry-count trigger).
     pub journal_compact_entries: usize,
     /// Compact the sibling journal into an atomic snapshot after this many appended bytes (`0` disables byte-size trigger).
@@ -147,6 +159,9 @@ impl BillingConfig {
             portal_challenge_max_requests_per_window:
                 DEFAULT_PORTAL_CHALLENGE_MAX_REQUESTS_PER_WINDOW,
             portal_auth_max_attempts_per_window: DEFAULT_PORTAL_AUTH_MAX_ATTEMPTS_PER_WINDOW,
+            portal_challenge_max_requests_per_ip_window:
+                DEFAULT_PORTAL_CHALLENGE_MAX_REQUESTS_PER_IP_WINDOW,
+            portal_auth_max_attempts_per_ip_window: DEFAULT_PORTAL_AUTH_MAX_ATTEMPTS_PER_IP_WINDOW,
             journal_compact_entries: DEFAULT_JOURNAL_COMPACT_ENTRIES,
             journal_compact_bytes: DEFAULT_JOURNAL_COMPACT_BYTES,
         }
@@ -252,6 +267,8 @@ pub struct PilotTrialRequest {
     pub max_repos: u64,
     /// Organization name for audit records.
     pub organization: String,
+    /// Single-use verification code delivered to `work_email`.
+    pub challenge_code: String,
 }
 
 /// Stored customer/subscription binding for portal lookups and renewals.
@@ -275,6 +292,8 @@ pub(crate) struct CustomerSubscriptionRecord {
     pub max_repos: u64,
     /// Most recent license ID issued for this tenant.
     pub latest_license_id: String,
+    /// Monotonic server-side session version incremented on sign-out or ownership change.
+    pub session_version: u64,
 }
 
 /// Signed offline `license.txt` artifact stored for customer portal download.

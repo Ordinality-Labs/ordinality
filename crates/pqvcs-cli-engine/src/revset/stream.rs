@@ -190,6 +190,12 @@ impl<'a> LazyRevsetStream<'a> {
             )?)
         };
 
+        let tree_cache = if plan.pred.contains_conflicts() {
+            TreeCache::with_local_stats(store, repo)
+        } else {
+            TreeCache::new(store)
+        };
+
         let mut stream = Self {
             store,
             folding,
@@ -203,7 +209,7 @@ impl<'a> LazyRevsetStream<'a> {
             excluded: plan.excluded.into_iter().collect(),
             excluded_frontier,
             pending_expand: None,
-            tree_cache: TreeCache::new(store),
+            tree_cache,
             path_lookup_cache: HashMap::new(),
         };
 
@@ -246,6 +252,13 @@ impl<'a> LazyRevsetStream<'a> {
     /// lower bound (`A..B`, `A..`, or `X ~ ancestors(Y)`).
     pub fn is_excluded(&self, id: &ObjectId) -> bool {
         self.excluded.contains(id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_cached_clean_tree(&mut self, tree_id: &ObjectId) -> bool {
+        self.tree_cache
+            .cached_clean_subtree_stats(tree_id)
+            .is_some()
     }
 
     fn flush_pending_expand(

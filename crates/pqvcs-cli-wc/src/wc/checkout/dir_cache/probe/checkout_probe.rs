@@ -24,6 +24,10 @@ pub(in crate::wc::checkout) struct Counts {
     pub(in crate::wc::checkout) windows_inspect_read_opens: u64,
     pub(in crate::wc::checkout) windows_inspect_metadata_opens: u64,
     pub(in crate::wc::checkout) step5_prune_tree_lookups: u64,
+    pub(in crate::wc::checkout) no_replace_rename_hits: u64,
+    pub(in crate::wc::checkout) no_replace_rename_fallbacks: u64,
+    pub(in crate::wc::checkout) recheck_inspects: u64,
+    pub(in crate::wc::checkout) recheck_batch_allocs: u64,
 }
 
 thread_local! {
@@ -46,6 +50,10 @@ thread_local! {
     static WINDOWS_INSPECT_READ_OPENS: Cell<u64> = const { Cell::new(0) };
     static WINDOWS_INSPECT_METADATA_OPENS: Cell<u64> = const { Cell::new(0) };
     static STEP5_PRUNE_TREE_LOOKUPS: Cell<u64> = const { Cell::new(0) };
+    static NO_REPLACE_RENAME_HITS: Cell<u64> = const { Cell::new(0) };
+    static NO_REPLACE_RENAME_FALLBACKS: Cell<u64> = const { Cell::new(0) };
+    static RECHECK_INSPECTS: Cell<u64> = const { Cell::new(0) };
+    static RECHECK_BATCH_ALLOCS: Cell<u64> = const { Cell::new(0) };
     static BLOB_BUDGET_OVERRIDE: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     #[cfg(unix)]
     static DIR_FD_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
@@ -99,6 +107,10 @@ pub(in crate::wc::checkout) fn reset() {
     WINDOWS_INSPECT_READ_OPENS.with(|c| c.set(0));
     WINDOWS_INSPECT_METADATA_OPENS.with(|c| c.set(0));
     STEP5_PRUNE_TREE_LOOKUPS.with(|c| c.set(0));
+    NO_REPLACE_RENAME_HITS.with(|c| c.set(0));
+    NO_REPLACE_RENAME_FALLBACKS.with(|c| c.set(0));
+    RECHECK_INSPECTS.with(|c| c.set(0));
+    RECHECK_BATCH_ALLOCS.with(|c| c.set(0));
 }
 
 pub(in crate::wc::checkout) fn note_ancestor_lookup() {
@@ -197,6 +209,22 @@ pub(in crate::wc::checkout) fn note_windows_inspect_metadata_open() {
     WINDOWS_INSPECT_METADATA_OPENS.with(|c| c.set(c.get().saturating_add(1)));
 }
 
+pub(in crate::wc::checkout) fn note_no_replace_rename_hit() {
+    NO_REPLACE_RENAME_HITS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+pub(in crate::wc::checkout) fn note_no_replace_rename_fallback() {
+    NO_REPLACE_RENAME_FALLBACKS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+pub(in crate::wc::checkout) fn note_recheck_inspect() {
+    RECHECK_INSPECTS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+pub(in crate::wc::checkout) fn note_recheck_batch_alloc() {
+    RECHECK_BATCH_ALLOCS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
 pub(in crate::wc::checkout) fn set_blob_cache_budget(budget: Option<(usize, usize)>) {
     BLOB_BUDGET_OVERRIDE.with(|c| c.set(budget));
 }
@@ -285,5 +313,9 @@ pub(in crate::wc::checkout) fn counts() -> Counts {
         windows_inspect_read_opens: WINDOWS_INSPECT_READ_OPENS.with(Cell::get),
         windows_inspect_metadata_opens: WINDOWS_INSPECT_METADATA_OPENS.with(Cell::get),
         step5_prune_tree_lookups: STEP5_PRUNE_TREE_LOOKUPS.with(Cell::get),
+        no_replace_rename_hits: NO_REPLACE_RENAME_HITS.with(Cell::get),
+        no_replace_rename_fallbacks: NO_REPLACE_RENAME_FALLBACKS.with(Cell::get),
+        recheck_inspects: RECHECK_INSPECTS.with(Cell::get),
+        recheck_batch_allocs: RECHECK_BATCH_ALLOCS.with(Cell::get),
     }
 }

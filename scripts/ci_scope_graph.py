@@ -146,7 +146,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".spannercgignore", "spannercg.json", ".mergify.yml", ".githooks/*", "scripts/staged_rustfmt.py",
     "scripts/guard_git.py", "scripts/privacy-guard.py", "scripts/privacy_guard.py",
     "scripts/naming-guard.py", "scripts/naming_guard.py", "scripts/naming-guard-baseline.json",
-    "scripts/check-action-pins.py", "scripts/check_action_pins.py",
+    "scripts/check-action-pins.py", "scripts/check_action_pins.py", "scripts/check-sidecar-deny.py", "scripts/check_sidecar_deny.py", "scripts/test_check_sidecar_deny.py",
     "scripts/diff-pe-summary.py", "scripts/diff_pe_summary.py",
     "scripts/check-pe-imports.py", "scripts/check_pe_imports.py",
     "scripts/install-hooks.*", "scripts/install-ord.sh",

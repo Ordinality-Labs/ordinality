@@ -169,6 +169,14 @@ $staged_files
 EOF
 }
 
+run_site_audit_py() {
+    (
+        PYTHONPATH=.
+        export PYTHONPATH
+        without_hook_git_environment "$python_bin" site/site_audit.py "$@"
+    )
+}
+
 run_site_parity_checks() {
     if [ "$site_scope_full" = "false" ] \
         && [ "$site_has_site_files" = "false" ] \
@@ -178,7 +186,7 @@ run_site_parity_checks() {
             cli_contract_audit_ran=true
         fi
         if [ -f "site/site_audit.py" ]; then
-            step "Site parity audit (site/site_audit.py --skip-build)" without_hook_git_environment "$python_bin" site/site_audit.py --skip-build
+            step "Site parity audit (site/site_audit.py --skip-build)" run_site_audit_py --skip-build
         fi
         return 0
     fi
@@ -189,9 +197,9 @@ run_site_parity_checks() {
     fi
     if [ -f "site/site_audit.py" ]; then
         if [ "${site_worker_built:-false}" = "true" ]; then
-            step "Site parity audit (site/site_audit.py --reuse-build)" without_hook_git_environment "$python_bin" site/site_audit.py --reuse-build
+            step "Site parity audit (site/site_audit.py --reuse-build)" run_site_audit_py --reuse-build
         else
-            step "Site parity audit (site/site_audit.py)" without_hook_git_environment "$python_bin" site/site_audit.py
+            step "Site parity audit (site/site_audit.py)" run_site_audit_py
         fi
     fi
     if { [ "$site_scope_full" = "true" ] || [ "$site_has_site_files" = "true" ]; } && [ -d "site" ]; then
@@ -323,7 +331,7 @@ staged_has_scripts_python() {
     printf '%s\n' "$staged_files" | (
         while IFS= read -r _path; do
             case "$_path" in
-                scripts/*.py) exit 0 ;;
+                scripts/*.py|site/*.py) exit 0 ;;
             esac
         done
         exit 1
@@ -357,7 +365,7 @@ staged_has_ord_tui() {
         while IFS= read -r _path; do
             case "$_path" in
                 sidecars/ord-tui/*.md) ;;
-                sidecars/ord-tui/*) exit 0 ;;
+                sidecars/ord-tui/*|deny.toml|scripts/check-sidecar-deny.py|scripts/check_sidecar_deny.py) exit 0 ;;
             esac
         done
         exit 1
@@ -369,7 +377,7 @@ staged_has_ord_mcp() {
         while IFS= read -r _path; do
             case "$_path" in
                 sidecars/ord-mcp/*.md) ;;
-                sidecars/ord-mcp/*) exit 0 ;;
+                sidecars/ord-mcp/*|deny.toml|scripts/check-sidecar-deny.py|scripts/check_sidecar_deny.py) exit 0 ;;
             esac
         done
         exit 1
@@ -1137,16 +1145,25 @@ fi
 if [ "$sentry_sidecar" = "true" ] && [ -f "sidecars/sentry-telemetry/Cargo.toml" ]; then
     step "Sentry sidecar cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
     step "Sentry sidecar cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+    if [ -f "scripts/check-sidecar-deny.py" ]; then
+        step "Sentry sidecar cargo deny check" without_hook_git_environment_command "$python_bin" "$python_bin" scripts/check-sidecar-deny.py --sidecar sentry-telemetry
+    fi
 fi
 
 if [ "$run_ord_tui" = "true" ] && [ -f "sidecars/ord-tui/Cargo.toml" ]; then
     step "ord-tui cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
     step "ord-tui cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+    if [ -f "scripts/check-sidecar-deny.py" ]; then
+        step "ord-tui cargo deny check" without_hook_git_environment_command "$python_bin" "$python_bin" scripts/check-sidecar-deny.py --sidecar ord-tui
+    fi
 fi
 
 if [ "$run_ord_mcp" = "true" ] && [ -f "sidecars/ord-mcp/Cargo.toml" ]; then
     step "ord-mcp cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-mcp/Cargo.toml -- --check
     step "ord-mcp cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
+    if [ -f "scripts/check-sidecar-deny.py" ]; then
+        step "ord-mcp cargo deny check" without_hook_git_environment_command "$python_bin" "$python_bin" scripts/check-sidecar-deny.py --sidecar ord-mcp
+    fi
 fi
 
 run_staged_rustfmt() {

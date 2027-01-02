@@ -36,14 +36,20 @@ pub(super) struct BillingState {
     pub(super) pilot_by_tenant_ms: BTreeMap<String, u64>,
     /// `tenant_id_hex` -> active single-use portal email challenge (keyed MAC only).
     pub(super) portal_challenges: BTreeMap<String, PortalChallengeRecord>,
-    /// Normalized email -> recent portal challenge request timestamps (secs).
+    /// `tenant_id_hex` -> active single-use Pilot work-email challenge (keyed MAC only).
+    pub(super) pilot_challenges: BTreeMap<String, PortalChallengeRecord>,
+    /// Normalized email -> recent portal/pilot challenge request timestamps (secs).
     pub(super) portal_challenge_requests_by_email_secs: BTreeMap<String, Vec<u64>>,
-    /// `tenant_id_hex` -> recent portal challenge request timestamps (secs).
+    /// `tenant_id_hex` -> recent portal/pilot challenge request timestamps (secs).
     pub(super) portal_challenge_requests_by_tenant_secs: BTreeMap<String, Vec<u64>>,
-    /// Normalized email -> recent portal auth verification attempt timestamps (secs).
+    /// Client IP -> recent portal/pilot challenge request timestamps (secs).
+    pub(super) portal_challenge_requests_by_ip_secs: BTreeMap<String, Vec<u64>>,
+    /// Normalized email -> recent portal/pilot auth verification attempt timestamps (secs).
     pub(super) portal_auth_attempts_by_email_secs: BTreeMap<String, Vec<u64>>,
-    /// `tenant_id_hex` -> recent portal auth verification attempt timestamps (secs).
+    /// `tenant_id_hex` -> recent portal/pilot auth verification attempt timestamps (secs).
     pub(super) portal_auth_attempts_by_tenant_secs: BTreeMap<String, Vec<u64>>,
+    /// Client IP -> recent portal/pilot auth verification attempt timestamps (secs).
+    pub(super) portal_auth_attempts_by_ip_secs: BTreeMap<String, Vec<u64>>,
     /// Monotonic counter for deterministic unique license IDs.
     pub(super) next_seq: u64,
     /// Last observed GCS object generation (`0` means object does not exist yet).
@@ -65,6 +71,7 @@ pub(super) struct BillingSnapshot {
     pub(super) pilot_by_email_ms: BTreeMap<String, u64>,
     pub(super) pilot_by_tenant_ms: BTreeMap<String, u64>,
     pub(super) portal_challenges: BTreeMap<String, PortalChallengeRecord>,
+    pub(super) pilot_challenges: BTreeMap<String, PortalChallengeRecord>,
     pub(super) next_seq: u64,
 }
 
@@ -77,6 +84,7 @@ impl BillingState {
             pilot_by_email_ms: self.pilot_by_email_ms.clone(),
             pilot_by_tenant_ms: self.pilot_by_tenant_ms.clone(),
             portal_challenges: self.portal_challenges.clone(),
+            pilot_challenges: self.pilot_challenges.clone(),
             next_seq: self.next_seq,
         }
     }
@@ -151,6 +159,7 @@ impl BillingState {
             max_seats: record.max_seats,
             max_repos: record.max_repos,
             latest_license_id: record.license_id.clone(),
+            session_version: 0,
         };
         self.upsert_customer(customer);
         self.upsert_license(record);
@@ -170,15 +179,23 @@ impl BillingState {
             .max(next_seq)
             .max(parse_license_seq(&record.license_id));
         let prev = self.customers.get(&record.tenant_id_hex).cloned();
+        let billing_email = if record.billing_email.is_empty() {
+            prev.as_ref()
+                .map(|p| p.billing_email.clone())
+                .unwrap_or_default()
+        } else {
+            record.billing_email.clone()
+        };
+        let session_version = match prev.as_ref() {
+            Some(p) if !p.billing_email.is_empty() && p.billing_email != billing_email => {
+                p.session_version.saturating_add(1)
+            }
+            Some(p) => p.session_version,
+            None => 0,
+        };
         let customer = CustomerSubscriptionRecord {
             tenant_id_hex: record.tenant_id_hex.clone(),
-            billing_email: if record.billing_email.is_empty() {
-                prev.as_ref()
-                    .map(|p| p.billing_email.clone())
-                    .unwrap_or_default()
-            } else {
-                record.billing_email.clone()
-            },
+            billing_email,
             stripe_customer_id: stripe_customer_id
                 .or_else(|| prev.as_ref().and_then(|p| p.stripe_customer_id.clone())),
             stripe_subscription_id: stripe_subscription_id
@@ -188,6 +205,7 @@ impl BillingState {
             max_seats: record.max_seats,
             max_repos: record.max_repos,
             latest_license_id: record.license_id.clone(),
+            session_version,
         };
         self.processed_events
             .insert(event_id, record.license_id.clone());
@@ -225,10 +243,17 @@ impl BillingState {
                 .as_ref()
                 .map(|p| p.latest_license_id.clone())
                 .unwrap_or_default(),
+            session_version: prev.as_ref().map(|p| p.session_version).unwrap_or(0),
         };
         self.processed_events
             .insert(event_id, format!("status:{subscription_status}"));
         self.upsert_customer(customer);
+    }
+
+    fn apply_session_revoked(&mut self, tenant_id_hex: String, session_version: u64) {
+        if let Some(customer) = self.customers.get_mut(&tenant_id_hex) {
+            customer.session_version = customer.session_version.max(session_version);
+        }
     }
 
     fn apply_journal_record(&mut self, entry: JournalRecord) {
@@ -266,6 +291,10 @@ impl BillingState {
                 stripe_subscription_id,
                 subscription_status,
             ),
+            JournalRecord::SessionRevoked {
+                tenant_id_hex,
+                session_version,
+            } => self.apply_session_revoked(tenant_id_hex, session_version),
         }
     }
 }
@@ -471,6 +500,32 @@ impl BillingStore {
             subscription_status: subscription_status.to_owned(),
         };
         self.persist_and_apply(entry)
+    }
+
+    pub(super) fn revoke_customer_sessions(
+        &self,
+        tenant_id_hex: &str,
+        expected_email: &str,
+    ) -> Result<u64, BillingError> {
+        self.refresh_if_remote();
+        let next_version = {
+            let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
+            let customer = guard.customers.get(tenant_id_hex).ok_or_else(|| {
+                BillingError::Unauthorized("portal session has been revoked".to_owned())
+            })?;
+            if customer.billing_email != expected_email {
+                return Err(BillingError::Unauthorized(
+                    "portal session has been revoked".to_owned(),
+                ));
+            }
+            customer.session_version.saturating_add(1)
+        };
+        let entry = JournalRecord::SessionRevoked {
+            tenant_id_hex: tenant_id_hex.to_owned(),
+            session_version: next_version,
+        };
+        self.persist_and_apply(entry)?;
+        Ok(next_version)
     }
 
     pub(super) fn find_customer_by_tenant(

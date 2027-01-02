@@ -82,7 +82,7 @@ class SiteAuditLlmsTests(unittest.TestCase):
 
             for hidden in (
                 "Continue to Stripe Checkout",
-                "Issue 30-day Pilot license",
+                "Send verification code",
                 "Signed Pilot license ready",
                 "Open Stripe Customer Portal",
                 "Reset filter",
@@ -101,7 +101,7 @@ class SiteAuditLlmsTests(unittest.TestCase):
             self._build_site(tmp_root, site_copy, {"ORD_BILLING_ENABLED": "1"})
             live_full = (site_copy / "dist" / "public" / "llms-full.txt").read_text(encoding="utf-8")
             self.assertIn("Continue to Stripe Checkout", live_full)
-            self.assertIn("Issue 30-day Pilot license", live_full)
+            self.assertIn("Send verification code", live_full)
             self.assertIn("Open Stripe Customer Portal", live_full)
             self.assertIn("10 seats × $49/mo × 12 months · 10 repos", live_full)
             self.assertNotIn("Self-serve checkout is currently in preview contact mode", live_full)

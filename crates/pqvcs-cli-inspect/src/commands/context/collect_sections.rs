@@ -497,7 +497,7 @@ pub(super) fn collect_workspaces_section(
         entries.push((name, rev.clone(), current));
     }
 
-    let mut tree_cache = TreeCache::new(store);
+    let mut tree_cache = TreeCache::with_local_stats(store, repo);
     let mut workspaces = Vec::with_capacity(entries.len());
     for (name, rev, current) in entries {
         let change = load_change(store, &rev)?;

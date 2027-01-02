@@ -287,7 +287,11 @@ fi
 
 if [ "$verify_attestation" = "true" ]; then
     command -v gh >/dev/null 2>&1 || fail "gh CLI is required for build provenance attestation verification"
-    if ! env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN gh attestation verify "$archive_path" --repo "$repo" >&2; then
+    case "$tag" in
+        v0.1.0-preview.*) signer_workflow="${repo}/.github/workflows/preview-release.yml" ;;
+        *) signer_workflow="${repo}/.github/workflows/release.yml" ;;
+    esac
+    if ! env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN gh attestation verify "$archive_path" --repo "$repo" --signer-workflow "$signer_workflow" >&2; then
         fail "GitHub build provenance attestation verification failed for ${archive_name}"
     fi
 fi

@@ -243,7 +243,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
 
     let effective_wc = repo.workspace_working_copy(&effective_view)?;
     let whitespace = args.whitespace.into_options();
-    let mut tree_cache = TreeCache::new(&overlay);
+    let mut tree_cache = TreeCache::with_local_stats(&overlay, &repo);
     let mut left_revs = Vec::with_capacity(left_ids.len());
     for id in &left_ids {
         left_revs.push(load_revision_data(

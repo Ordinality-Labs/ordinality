@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Guardrail: forbid runtime sys.path mutations, dynamic module loaders, and deprecated typing aliases in scripts/ and docs/.
+"""Guardrail: forbid runtime sys.path mutations, dynamic module loaders, and deprecated typing aliases in scripts/, docs/, and site/.
 
-All first-party Python modules under ``scripts/`` and ``docs/`` are proper packages
-rooted at the repository root (configured via ``pyproject.toml``). Mutating
+All first-party Python modules under ``scripts/``, ``docs/``, and ``site/`` resolve
+statically from the repository root (configured via ``pyproject.toml``). Mutating
 ``sys.path`` or dynamically loading modules via ``importlib`` / ``runpy`` / ``__import__``
 at import or execution time obscures module origins and cross-module references from
 static analysis and IDE indexers. Because ``pyproject.toml`` requires Python 3.11+,
@@ -10,7 +10,7 @@ PEP 585 built-in / ``collections.abc`` generics and PEP 604 union syntax are use
 instead of deprecated ``typing`` aliases.
 
 Usage:
-  python3 scripts/check-python-imports.py                # scan scripts/ and docs/
+  python3 scripts/check-python-imports.py                # scan scripts/, docs/, and site/
   python3 scripts/check-python-imports.py path1 path2    # scan explicit files or directories
 
 Performance & scope:
@@ -34,7 +34,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_SCAN_ROOTS = (ROOT / "scripts", ROOT / "docs")
+DEFAULT_SCAN_ROOTS = (ROOT / "scripts", ROOT / "docs", ROOT / "site")
 DISALLOWED_METHODS = frozenset({"insert", "append"})
 RECEIPT_SCHEMA_VERSION = 1
 
@@ -312,7 +312,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Forbid runtime sys.path.insert / sys.path.append mutations, dynamic "
-            "module loaders, and deprecated typing alias imports in scripts/ and docs/."
+            "module loaders, and deprecated typing alias imports in scripts/, docs/, and site/."
         )
     )
     parser.add_argument(
@@ -324,7 +324,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "paths",
         nargs="*",
-        help="Optional files or directories to scan (defaults to scripts/ and docs/).",
+        help="Optional files or directories to scan (defaults to scripts/, docs/, and site/).",
     )
     return parser.parse_args(argv)
 

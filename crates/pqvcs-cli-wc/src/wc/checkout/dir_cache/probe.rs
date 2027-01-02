@@ -177,6 +177,46 @@ pub(in crate::wc::checkout) fn note_windows_inspect_metadata_open() {
 pub(in crate::wc::checkout) fn note_windows_inspect_metadata_open() {}
 
 #[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_no_replace_rename_hit() {
+    checkout_probe::note_no_replace_rename_hit();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_no_replace_rename_hit() {}
+
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_no_replace_rename_fallback() {
+    checkout_probe::note_no_replace_rename_fallback();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_no_replace_rename_fallback() {}
+
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_recheck_inspect() {
+    checkout_probe::note_recheck_inspect();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_recheck_inspect() {}
+
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_recheck_batch_alloc() {
+    checkout_probe::note_recheck_batch_alloc();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_recheck_batch_alloc() {}
+
+#[cfg(test)]
 pub(in crate::wc::checkout) fn configured_blob_cache_budget() -> (usize, usize) {
     checkout_probe::blob_cache_budget().unwrap_or((
         crate::wc::tree::DEFAULT_BLOB_CACHE_BUDGET,

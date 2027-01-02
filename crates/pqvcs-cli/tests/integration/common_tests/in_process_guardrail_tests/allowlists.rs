@@ -59,6 +59,10 @@ pub(super) const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         "real-OS `ord agent -- ...` sandbox enforcement checks",
     ),
     (
+        "cli_agent_sandbox/windows.rs",
+        "real-OS Windows AppContainer `ord agent -- ...` sandbox enforcement checks",
+    ),
+    (
         "cli_agent_summary.rs",
         "real-OS `ord agent -- ...` subprocess stdout-to-stderr redirection and exit-code checks",
     ),

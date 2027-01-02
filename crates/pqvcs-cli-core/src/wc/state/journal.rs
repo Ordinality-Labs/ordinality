@@ -17,6 +17,7 @@
 //! - Kind `2` (`Records`): `written_ms: u64`, `upsert_count: u32`, upserts,
 //!   `delete_count: u32`, deleted paths.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -359,9 +360,17 @@ pub(super) fn replay_journal(
     )
 }
 
+#[derive(Default)]
+struct JournalCoalescer<'a> {
+    mutations: BTreeMap<&'a [u8], Option<WcRecord>>,
+    latest_written_ms: Option<u64>,
+    latest_base_tree: Option<(Option<ObjectId>, u64, Option<TreeStats>)>,
+}
+
 /// Validates and replays `bytes` onto `state`, retaining only upserts for
 /// which `include_record(path, state_code)` returns `true` and deletes for
-/// paths present in `state.records` (or matching `include_record(path, 2)`).
+/// paths present in `state.records` (or matching `include_record(path, 2)`,
+/// or added by an earlier frame in the same journal).
 pub(super) fn replay_journal_filtered(
     state: &mut WcState,
     base_len: u64,
@@ -404,6 +413,7 @@ pub(super) fn replay_journal_filtered(
     let mut frames = 0usize;
     let mut valid_len = JOURNAL_HEADER_LEN as u64;
     let mut truncated_tail = false;
+    let mut coalescer = JournalCoalescer::default();
     while !rest.is_empty() {
         let Some((len_slice, after_len)) = rest.split_at_checked(4) else {
             truncated_tail = true;
@@ -445,11 +455,34 @@ pub(super) fn replay_journal_filtered(
             }
             return Err(invalid("wc-state journal frame checksum"));
         }
-        apply_frame_payload(state, payload, &include_record)?;
+        decode_frame_into_coalescer(state, payload, &include_record, &mut coalescer)?;
         rest = next_rest;
         valid_len = bytes.len().saturating_sub(rest.len()) as u64;
         frames = frames.saturating_add(1);
     }
+
+    let mut upserts = Vec::new();
+    let mut deletes = Vec::new();
+    for (path, op) in coalescer.mutations {
+        match op {
+            Some(rec) => upserts.push((path.to_vec(), rec)),
+            None => {
+                if state.records.contains_key(path) {
+                    deletes.push(path.to_vec());
+                }
+            }
+        }
+    }
+    if !upserts.is_empty() || !deletes.is_empty() {
+        state.records.apply_delta_trusted(&upserts, &deletes);
+    }
+    if let Some(written_ms) = coalescer.latest_written_ms {
+        state.written_ms = written_ms;
+    }
+    if let Some((base_tree, summary_flags, base_tree_stats)) = coalescer.latest_base_tree {
+        state.set_base_tree_with_stats(base_tree, summary_flags, base_tree_stats);
+    }
+
     Ok(Some(JournalReplay {
         valid_len,
         frames,
@@ -457,10 +490,11 @@ pub(super) fn replay_journal_filtered(
     }))
 }
 
-fn apply_frame_payload(
-    state: &mut WcState,
-    payload: &[u8],
+fn decode_frame_into_coalescer<'a>(
+    state: &WcState,
+    payload: &'a [u8],
     include_record: &impl Fn(&[u8], u64) -> bool,
+    coalescer: &mut JournalCoalescer<'a>,
 ) -> Result<(), DecodeError> {
     let mut r = Reader { rest: payload };
     let kind = r.u8()?;
@@ -468,7 +502,7 @@ fn apply_frame_payload(
         FRAME_KIND_TIMESTAMP_ONLY => {
             let written_ms = r.u64()?;
             r.finish()?;
-            state.written_ms = written_ms;
+            coalescer.latest_written_ms = Some(written_ms);
             Ok(())
         }
         FRAME_KIND_RECORDS
@@ -477,7 +511,7 @@ fn apply_frame_payload(
         | FRAME_KIND_RECORDS_WITH_BASE_STATS_UPPER => {
             let written_ms = r.u64()?;
             let upsert_count = r.count(MIN_JOURNAL_UPSERT_LEN)?;
-            let mut upserts = Vec::new();
+            let mut frame_upserts = Vec::new();
             for _ in 0..upsert_count {
                 let path = r.bytes()?;
                 check_path(path)?;
@@ -519,8 +553,8 @@ fn apply_frame_payload(
                     _ => return Err(invalid("wc-state fingerprint")),
                 };
                 if let Some(path_state) = path_state {
-                    upserts.push((
-                        path.to_vec(),
+                    frame_upserts.push((
+                        path,
                         WcRecord {
                             state: path_state,
                             size,
@@ -531,12 +565,14 @@ fn apply_frame_payload(
                 }
             }
             let delete_count = r.count(MIN_JOURNAL_DELETE_LEN)?;
-            let mut deletes = Vec::new();
+            let mut frame_deletes = Vec::new();
             for _ in 0..delete_count {
                 let path = r.bytes()?;
                 check_path(path)?;
-                if include_record(path, 2) || state.records.contains_key(path) {
-                    deletes.push(path.to_vec());
+                let has_pending_upsert = matches!(coalescer.mutations.get(path), Some(Some(_)));
+                if include_record(path, 2) || state.records.contains_key(path) || has_pending_upsert
+                {
+                    frame_deletes.push(path);
                 }
             }
             let (base_tree, summary_flags, base_tree_stats) = if kind
@@ -578,11 +614,16 @@ fn apply_frame_payload(
                 (None, 0, None)
             };
             r.finish()?;
-            state.written_ms = written_ms;
-            if !upserts.is_empty() || !deletes.is_empty() {
-                state.records.apply_delta_trusted(&upserts, &deletes);
+            // Apply deletes before upserts to match `apply_delta_trusted`'s
+            // within-frame precedence while preserving cross-frame last-write-wins.
+            for path in frame_deletes {
+                coalescer.mutations.insert(path, None);
             }
-            state.set_base_tree_with_stats(base_tree, summary_flags, base_tree_stats);
+            for (path, rec) in frame_upserts {
+                coalescer.mutations.insert(path, Some(rec));
+            }
+            coalescer.latest_written_ms = Some(written_ms);
+            coalescer.latest_base_tree = Some((base_tree, summary_flags, base_tree_stats));
             Ok(())
         }
         _ => Err(invalid("wc-state journal frame kind")),

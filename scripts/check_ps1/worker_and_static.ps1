@@ -507,6 +507,9 @@ if ($hasLocalPreClippyBgSteps) {
         $prefix = Join-Path $localPreClippyTmpDir "deny"
         $localPreClippyOrderedSteps.Add(@{ Name = "cargo deny check"; Prefix = $prefix })
         $localPreClippyExecSpecs.Add(@{ Kind = "deny"; Weight = 10; Prefix = $prefix; MetadataPath = $localStaticMetadataPath })
+        $sidecarDenyPrefix = Join-Path $localPreClippyTmpDir "sidecar_deny"
+        $localPreClippyOrderedSteps.Add(@{ Name = "sidecar cargo deny check"; Prefix = $sidecarDenyPrefix })
+        $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 9; Prefix = $sidecarDenyPrefix; Exe = $localPreClippyPython; Args = @("scripts/check-sidecar-deny.py", "--all") })
     }
 
     $env:PYTHONDONTWRITEBYTECODE = "1"

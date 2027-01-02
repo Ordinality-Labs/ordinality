@@ -623,9 +623,9 @@ class SiteAuditMetadataTests(unittest.TestCase):
         self.assertNotIn("cli_contract", skip_report["checks"])
 
         repo_root_str = str(site_audit.REPO_ROOT.resolve())
-        filtered_sys_path = [p for p in sys.path if Path(p).resolve() != site_audit.REPO_ROOT.resolve()]
+        before_sys_path = list(sys.path)
+        self.assertIn(repo_root_str, [str(Path(p).resolve()) for p in before_sys_path])
         with (
-            mock.patch.object(sys, "path", list(filtered_sys_path)),
             mock.patch.dict(sys.modules),
             mock.patch.object(
                 site_audit_metadata.subprocess,
@@ -638,7 +638,7 @@ class SiteAuditMetadataTests(unittest.TestCase):
                     sys.modules.pop(mod_name, None)
             errors = site_audit.audit_cli_contract(site_audit.SITE_DIR, site_audit.REPO_ROOT)
             self.assertEqual(errors, [])
-            self.assertIn(repo_root_str, sys.path)
+            self.assertEqual(sys.path, before_sys_path)
 
         full_report = site_audit.run_audit(skip_build=False)
         self.assertTrue(full_report["passed"], full_report["errors"])
