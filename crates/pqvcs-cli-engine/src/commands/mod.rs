@@ -250,9 +250,7 @@ pub mod workspace;
 use std::path::Path;
 use std::sync::OnceLock;
 
-pub use self::bridge_finish::{
-    finish, finish_sync_with_context, finish_with_context, has_colocated_git,
-};
+pub use self::bridge_finish::*;
 
 /// Runs the shared working-copy mutation preflight guards: refuses active
 /// `ord bisect` sessions and active colocated Git operations.

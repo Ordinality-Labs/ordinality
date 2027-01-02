@@ -487,7 +487,8 @@ pub fn scan_revision_with_store_against_tree(
 
 /// Read-only working-copy scan for `ord status --no-snapshot`, skipping
 /// duplicate Step 6 portability checks and retaining [`SnapshotTreeState`]
-/// with flattened entries (without computing `attr_summaries`).
+/// with cached trees (deferring [`FlatEntries`] materialization and skipping
+/// `attr_summaries`).
 pub fn scan_revision_with_store_for_status(
     repo: &Repo,
     idx: &OpIndex,
@@ -505,7 +506,7 @@ pub fn scan_revision_with_store_for_status(
         git_rules,
         None,
         false,
-        SnapshotRetention::FOR_STATUS,
+        SnapshotRetention::CACHED_TREES,
         None,
     )
 }

@@ -525,7 +525,7 @@ fn default_status_escalates_for_uncheckpointed_incomplete_trailing_snapshot() {
 }
 
 #[test]
-fn secondary_workspace_on_colocated_primary_selects_write_up_front_unless_bisect_active() {
+fn select_status_lock_mode_uses_read_for_colocated_unless_pending_markers_exist() {
     let mut f = fixture();
     init(&mut f);
     let primary_root = f.repo.root().to_path_buf();
@@ -555,27 +555,38 @@ fn secondary_workspace_on_colocated_primary_selects_write_up_front_unless_bisect
         super::snapshot::select_status_lock_mode(primary, workspace, &mut checked_non_colocated)
     };
 
-    // 1. Primary colocated repo selects LockMode::Write in one pass.
+    // 1. Primary colocated repo without pending markers selects LockMode::Read.
     let primary_ctx = RunContext::resolve_from(&primary_root, &[], None).unwrap();
     let primary_repo = primary_ctx
         .open_repo_with_mode_selector(select_status_mode)
         .unwrap();
-    assert_eq!(primary_repo.lock_mode(), LockMode::Write);
+    assert_eq!(primary_repo.lock_mode(), LockMode::Read);
     drop(primary_repo);
 
-    // 2. Secondary workspace linked to colocated primary selects LockMode::Write in one pass
-    //    using `<primary_dir>/git/config`.
+    // 2. Secondary workspace linked to colocated primary without pending markers
+    //    also selects LockMode::Read.
     let ws_ctx = RunContext::resolve_from(&ws_root, &[], None).unwrap();
     let ws_repo = ws_ctx
         .open_repo_with_mode_selector(select_status_mode)
         .unwrap();
-    assert_eq!(ws_repo.lock_mode(), LockMode::Write);
+    assert_eq!(ws_repo.lock_mode(), LockMode::Read);
     assert_eq!(ws_repo.dir(), primary_dir.as_path());
     assert_eq!(ws_repo.workspace_dir(), ws_dir.as_path());
     drop(ws_repo);
 
-    // 3. When `<workspace_dir>/bisect-state.json` exists, the secondary workspace
-    //    still selects LockMode::Read before checking colocation.
+    // 3. When `<workspace_dir>/git/export-pending` exists, select LockMode::Write
+    //    up front.
+    let ws_git_dir = ws_dir.join("git");
+    std::fs::create_dir_all(&ws_git_dir).unwrap();
+    std::fs::write(ws_git_dir.join("export-pending"), b"index = pending\n").unwrap();
+    let ws_export_repo = ws_ctx
+        .open_repo_with_mode_selector(select_status_mode)
+        .unwrap();
+    assert_eq!(ws_export_repo.lock_mode(), LockMode::Write);
+    drop(ws_export_repo);
+
+    // 4. When `<workspace_dir>/bisect-state.json` exists, the secondary workspace
+    //    still selects LockMode::Read even when export-pending exists.
     std::fs::write(ws_dir.join("bisect-state.json"), b"{}").unwrap();
     let ws_bisect_repo = ws_ctx
         .open_repo_with_mode_selector(select_status_mode)

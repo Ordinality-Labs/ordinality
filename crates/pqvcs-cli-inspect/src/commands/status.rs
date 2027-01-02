@@ -252,8 +252,7 @@ pub(crate) fn collect_status_with_store_and_view(
         }
     };
     let (changes, lfs_missing) = if let Some(GitObservation::Active { config, .. }) = &git {
-        let entries = current_entries.get(&mut cache, state)?;
-        let mut lazy_attrs = LazyStatusAttributes::new(repo, entries, config);
+        let mut lazy_attrs = LazyStatusAttributes::new(repo, &mut current_entries, state, config);
         let changes = collect::collect_changes(
             repo,
             &mut cache,
@@ -262,9 +261,9 @@ pub(crate) fn collect_status_with_store_and_view(
             &change.tree,
             parent_tree_id.as_ref(),
             Some(&mut lazy_attrs),
-            Some(entries),
+            None,
         )?;
-        let lfs_missing = collect::collect_lfs_missing(repo, store, entries, &mut lazy_attrs)?;
+        let lfs_missing = collect::collect_lfs_missing(repo, &mut cache, &mut lazy_attrs)?;
         (changes, lfs_missing)
     } else {
         let entries = if bisect.is_none() && parent_tree_id.is_none() {
@@ -866,6 +865,9 @@ fn line(out: &mut String, text: &str) {
 }
 
 pub(crate) mod bisect;
+mod cli_args;
+#[cfg(test)]
+mod colocated_fast_path_tests;
 mod crlf;
 #[cfg(test)]
 mod fast_path_tests;
@@ -881,5 +883,3 @@ pub(crate) mod status_json;
 pub(crate) mod status_render;
 #[cfg(test)]
 mod tests;
-
-mod cli_args;

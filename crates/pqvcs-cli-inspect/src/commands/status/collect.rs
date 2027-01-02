@@ -62,17 +62,24 @@ pub(super) fn collect_changes(
             );
             changed_paths_from_diff(cache, diff, lazy_attrs, Some(&mut equiv))
         }
-        None => Ok(current_entries
-            .map(|entries| {
-                entries
-                    .keys()
-                    .map(|path| PathChange {
-                        path: path.to_vec(),
-                        kind: PathChangeKind::Added,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()),
+        None => {
+            let entries = match (current_entries, lazy_attrs) {
+                (Some(entries), _) => Some(entries),
+                (None, Some(lazy)) => Some(lazy.entries(cache)?),
+                (None, None) => None,
+            };
+            Ok(entries
+                .map(|entries| {
+                    entries
+                        .keys()
+                        .map(|path| PathChange {
+                            path: path.to_vec(),
+                            kind: PathChangeKind::Added,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default())
+        }
     }
 }
 
@@ -168,11 +175,10 @@ pub(super) fn collect_submodules(
 
 pub(super) fn collect_lfs_missing(
     repo: &Repo,
-    store: &dyn ObjectStore,
-    entries: &FlatEntries,
+    cache: &mut TreeCache<'_>,
     lazy_attrs: &mut LazyStatusAttributes<'_>,
 ) -> Result<Vec<LfsMissingItem>, CliError> {
-    let Some((attrs, config)) = lazy_attrs.get_for_lfs(store)? else {
+    let Some((attrs, config, entries)) = lazy_attrs.get_for_lfs(cache)? else {
         return Ok(Vec::new());
     };
     if !attrs.has_lfs_filter() {
@@ -183,7 +189,7 @@ pub(super) fn collect_lfs_missing(
         .unwrap_or_else(|_| repo.root().join(".git"));
     let storage_dir = lfs::storage_dir(&lfs_git_dir, repo.root(), config.lfs_storage.as_deref());
     Ok(
-        lfs::missing_objects_in(store, &storage_dir, entries.iter(), attrs)?
+        lfs::missing_objects_in(cache.store(), &storage_dir, entries.iter(), attrs)?
             .into_iter()
             .map(|item| LfsMissingItem {
                 oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),
