@@ -14,11 +14,13 @@ use self::fixtures::{
     build_signed_revocation_json, build_tsa_cert_pem, decode_envelope_payload, make_args,
     TestTsaKey,
 };
+use super::proofs;
 use super::verify::verify_attestation_with_parallelism;
-use super::{INTOTO_PAYLOAD_TYPE, INTOTO_STATEMENT_TYPE_V1, SLSA_PROVENANCE_V1_TYPE};
+use super::{dsse_pae, INTOTO_PAYLOAD_TYPE, INTOTO_STATEMENT_TYPE_V1, SLSA_PROVENANCE_V1_TYPE};
 use crate::base64::encode_standard;
-use crate::bundle::{BundleVerificationMaterial, PqBundle};
-use crate::json::{parse_json, JsonValue, JsonWriter};
+use crate::bundle::{render_dsse_bundle_json, BundleVerificationMaterial, PqBundle};
+use crate::display::escape;
+use crate::json::{parse_json, write_json_object_field, JsonValue, JsonWriter};
 use crate::verify::tests::{build_test_oidc_fixture, OIDC_POOL_TEST_LOCK};
 
 #[test]
@@ -677,4 +679,103 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
     assert_same_dsse_outcome(seq, par, "dsse-invalid-b64-payload");
 
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn verify_attestation_malformed_signed_payloads_preserve_utf8_and_json_errors() {
+    let dir =
+        std::env::temp_dir().join(format!("pqvcs-sign-dsse-malformed-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let key = KeyPair::generate(Profile::Default).unwrap();
+    let artifact = dir.join("release.bin");
+    fs::write(&artifact, b"release bytes\n").unwrap();
+
+    for (name, raw_payload, expected_msg) in [
+        (
+            "bad-utf8",
+            &[0xffu8, 0xfe, 0xfd][..],
+            "DSSE payload is not valid UTF-8",
+        ),
+        (
+            "bad-json",
+            &b"{not-json"[..],
+            "invalid in-toto statement JSON",
+        ),
+    ] {
+        let pae = dsse_pae(INTOTO_PAYLOAD_TYPE, raw_payload);
+        let sig = key.sign(&pae).unwrap();
+        let env = parse_json(&format!(
+            r#"{{"payload":"{}","payloadType":"{INTOTO_PAYLOAD_TYPE}","signatures":[{{"algorithm":"{}","keyid":"{}","publicKey":"{}","sig":"{}"}}]}}"#,
+            encode_standard(raw_payload),
+            escape(key.public().alg().id()),
+            hex::encode(key.key_id().as_bytes()),
+            hex::encode(key.public().encode()),
+            encode_standard(sig.bytes()),
+        ))
+        .unwrap();
+        let path = dir.join(format!("{name}.pqbundle"));
+        fs::write(
+            &path,
+            PqBundle::from_dsse(env, BundleVerificationMaterial::default()).to_json_string(),
+        )
+        .unwrap();
+        let args = make_args(&artifact, &path, vec![key.key_id()], None, None, None, None);
+        let seq = verify_attestation_with_parallelism(&args, 1);
+        let par = verify_attestation_with_parallelism(&args, 4);
+        assert!(
+            seq.as_ref().unwrap_err().to_string().contains(expected_msg),
+            "case {name}: {seq:?}"
+        );
+        assert_same_dsse_outcome(seq, par, name);
+    }
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn render_dsse_bundle_and_default_slsa_predicate_match_canonical_dom_output() {
+    let mut streamed_pred = JsonWriter::new();
+    streamed_pred.object(|pred| {
+        proofs::write_default_slsa_predicate(
+            pred,
+            Some("Ordinality-Labs/ordinality"),
+            Some("deadbeef"),
+            Some("run-42"),
+        );
+    });
+    let streamed_pred_str = streamed_pred.into_string();
+    let reparsed_pred = parse_json(&streamed_pred_str).unwrap();
+    let mut dom_pred = JsonWriter::new();
+    dom_pred.object(|obj| write_json_object_field(obj, "predicate", &reparsed_pred));
+    assert_eq!(
+        format!(r#"{{"predicate":{streamed_pred_str}}}"#),
+        dom_pred.into_string()
+    );
+
+    let vm = BundleVerificationMaterial {
+        rfc3161_timestamp_b64: Some("AQID".to_owned()),
+        ..Default::default()
+    };
+    let streamed_bundle = render_dsse_bundle_json(
+        |env_obj| {
+            env_obj.field_str("payload", "e30=");
+            env_obj.field_str("payloadType", INTOTO_PAYLOAD_TYPE);
+            env_obj.field_array("signatures", |sigs| {
+                sigs.object(|s| {
+                    s.field_str("algorithm", "ML-DSA-87");
+                    s.field_str("keyid", "00");
+                    s.field_str("publicKey", "11");
+                    s.field_str("sig", "AA==");
+                });
+            });
+        },
+        &vm,
+    );
+    let env_dom = parse_json(r#"{"payloadType":"application/vnd.in-toto+json","payload":"e30=","signatures":[{"keyid":"00","algorithm":"ML-DSA-87","publicKey":"11","sig":"AA=="}]}"#).unwrap();
+    assert_eq!(
+        streamed_bundle,
+        PqBundle::from_dsse(env_dom, vm).to_json_string()
+    );
 }

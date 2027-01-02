@@ -11,22 +11,28 @@ use super::{
 };
 use crate::bundle::{read_bundle_file, verify_bundle_rfc3161_timestamp, BundleContent, PqBundle};
 use crate::error::ToolError;
+use crate::json::JsonValue;
 use crate::oidc::{
     check_witnessed_time_within_oidc_window, verify_oidc_attestation_text_with_tsa_keys,
-    JwksResolver, VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
+    verify_oidc_attestation_value_with_tsa_keys, JwksResolver, VerifiedOidcAttestation,
+    DEFAULT_GITHUB_OIDC_ISSUER,
 };
-use crate::revocation::{parse_and_verify_manifest, RevocationManifest};
-use crate::tlog::{verify_tlog_proof_json, verify_tlog_proof_json_unpinned, VerifiedTlogProof};
+use crate::revocation::{verify_manifest_value, RevocationManifest};
+use crate::tlog::{verify_tlog_proof_value, verify_tlog_proof_value_unpinned, VerifiedTlogProof};
+
+enum BundleOidcInput<'a> {
+    Embedded(&'a JsonValue),
+    ExternalText { path: &'a Path, text: String },
+}
 
 struct PreparedBundleOidc<'a> {
     resolver: &'a JwksResolver,
     issuer: &'a str,
-    att_text: String,
-    att_label_path: &'a Path,
+    input: BundleOidcInput<'a>,
 }
 
 fn prepare_bundle_oidc<'a>(
-    bundle: &PqBundle,
+    bundle: &'a PqBundle,
     bundle_path: &'a Path,
     ctx: &'a VerifyContext,
     args: &'a VerifyArgs,
@@ -39,22 +45,28 @@ fn prepare_bundle_oidc<'a>(
         .oidc_issuer
         .as_deref()
         .unwrap_or(DEFAULT_GITHUB_OIDC_ISSUER);
-    let att_text = if let Some(explicit_att) = &args.oidc_attestation {
-        crate::oidc_jwks::read_bounded_utf8(explicit_att, "OIDC attestation")?
+    let input = if let Some(explicit_att) = &args.oidc_attestation {
+        BundleOidcInput::ExternalText {
+            path: explicit_att.as_path(),
+            text: crate::oidc_jwks::read_bounded_utf8(explicit_att, "OIDC attestation")?,
+        }
     } else {
-        bundle.oidc_attestation_json().ok_or_else(|| {
-            ToolError::OidcVerification(format!(
-                "bundle {} contains no embedded OIDC attestation",
-                bundle_path.display()
-            ))
-        })?
+        let value = bundle
+            .verification_material
+            .oidc_attestation
+            .as_ref()
+            .ok_or_else(|| {
+                ToolError::OidcVerification(format!(
+                    "bundle {} contains no embedded OIDC attestation",
+                    bundle_path.display()
+                ))
+            })?;
+        BundleOidcInput::Embedded(value)
     };
-    let att_label_path = args.oidc_attestation.as_deref().unwrap_or(bundle_path);
     Ok(PreparedBundleOidc {
         resolver,
         issuer,
-        att_text,
-        att_label_path,
+        input,
     })
 }
 
@@ -64,15 +76,25 @@ fn verify_bundle_oidc(
     args: &VerifyArgs,
     allow_parallel: bool,
 ) -> Result<VerifiedOidcAttestation, ToolError> {
-    let att = verify_oidc_attestation_text_with_tsa_keys(
-        prepared.att_label_path,
-        &prepared.att_text,
-        prepared.resolver,
-        prepared.issuer,
-        args.oidc_repo.as_deref(),
-        ctx.tsa_keys.as_ref(),
-        allow_parallel,
-    )?;
+    let att = match &prepared.input {
+        BundleOidcInput::Embedded(value) => verify_oidc_attestation_value_with_tsa_keys(
+            value,
+            prepared.resolver,
+            prepared.issuer,
+            args.oidc_repo.as_deref(),
+            ctx.tsa_keys.as_ref(),
+            allow_parallel,
+        )?,
+        BundleOidcInput::ExternalText { path, text } => verify_oidc_attestation_text_with_tsa_keys(
+            path,
+            text,
+            prepared.resolver,
+            prepared.issuer,
+            args.oidc_repo.as_deref(),
+            ctx.tsa_keys.as_ref(),
+            allow_parallel,
+        )?,
+    };
     if let Some(want_sub) = args.oidc_subject.as_deref() {
         let matches_sub = att.subject.as_deref() == Some(want_sub);
         let matches_email = att.email.as_deref() == Some(want_sub);
@@ -106,17 +128,17 @@ fn verify_bundle_tlog(
     sig_bytes: &[u8],
     ctx: &VerifyContext,
 ) -> Result<Option<VerifiedTlogProof>, ToolError> {
-    match bundle.tlog_proof_json() {
-        Some(tlog_json) => {
+    match bundle.verification_material.tlog_proof.as_ref() {
+        Some(tlog_val) => {
             let proof = if ctx.tlog_key.is_some() || ctx.tlog_root.is_some() {
-                verify_tlog_proof_json(
-                    &tlog_json,
+                verify_tlog_proof_value(
+                    tlog_val,
                     sig_bytes,
                     ctx.tlog_key.as_ref(),
                     ctx.tlog_root.as_deref(),
                 )?
             } else {
-                verify_tlog_proof_json_unpinned(&tlog_json, sig_bytes)?
+                verify_tlog_proof_value_unpinned(tlog_val, sig_bytes)?
             };
             Ok(Some(proof))
         }
@@ -137,10 +159,10 @@ fn verify_bundle_revocation(
     bundle_path: &Path,
     args: &VerifyArgs,
 ) -> Result<Option<RevocationManifest>, ToolError> {
-    match bundle.revocation_manifest_json() {
-        Some(rev_json) => {
+    match bundle.verification_material.revocation_manifest.as_ref() {
+        Some(rev_val) => {
             let authorities = super::key_ids_from_args(&args.revocation_authorities);
-            let rev = parse_and_verify_manifest(&rev_json, &authorities).map_err(|reason| {
+            let rev = verify_manifest_value(rev_val, &authorities).map_err(|reason| {
                 ToolError::RevocationManifest {
                     path: bundle_path.to_path_buf(),
                     reason,
