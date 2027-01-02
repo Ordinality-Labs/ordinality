@@ -82,16 +82,15 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         )
 
     def test_workflow_splits_windows_pr_core_into_build_and_lightweight_shards(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow_text = (CHECK_WORKFLOW.parent / "windows-checks.yml").read_text(encoding="utf-8")
         self.assertIsNone(
             re.search(r"^  windows_pr_core:\n", workflow_text, flags=re.MULTILINE),
             "legacy monolithic windows_pr_core job should be replaced by build + shard jobs",
         )
 
         build_body = _job_body(workflow_text, "windows_pr_core_build")
-        self.assertIn("needs: [scope]", build_body)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            "if: inputs.skip != 'true' && inputs.windows_rust == 'true' && inputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
             build_body,
         )
         self.assertIn("uses: ./actions/setup-rust-toolchain", build_body)
@@ -101,13 +100,14 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("uses: ./actions/restore-aws-lc-prefix", build_body)
         self.assertIn("- name: Restore target cache", build_body)
         self.assertIn(
-            'WINDOWS_PR_CORE_PACKAGES: ${{ needs.scope.outputs.windows_pr_core_packages || \'all\' }}',
+            'WINDOWS_PR_CORE_PACKAGES: ${{ inputs.windows_pr_core_packages || \'all\' }}',
             build_body,
         )
         self.assertIn(
-            'WINDOWS_PR_CORE_SHARD_COUNT: ${{ needs.scope.outputs.windows_pr_core_shard_count || \'6\' }}',
+            'WINDOWS_PR_CORE_SHARD_COUNT: ${{ inputs.windows_pr_core_shard_count || \'6\' }}',
             build_body,
         )
+        self.assertIn('ORD_WINDOWS_SHARD_RUNNER_THREADS: "4"', build_body)
         self.assertIn(
             './scripts/check.ps1 -CiPrCore -CiBuild -ScopePrCorePackages $env:WINDOWS_PR_CORE_PACKAGES -CiShardCount ([int]$env:WINDOWS_PR_CORE_SHARD_COUNT) -BinariesMetadataJson "$env:RUNNER_TEMP\\windows-pr-core-binaries-metadata.json" -CargoMetadataJson "$env:RUNNER_TEMP\\windows-pr-core-cargo-metadata.json" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json" -ShardPlanJson "$env:RUNNER_TEMP\\windows-pr-core-shard-plan.json"',
             build_body,
@@ -126,30 +126,33 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
 
         shard_body = _job_body(workflow_text, "windows_pr_core_shard")
         self.assertIn("name: check (windows pr core shard ${{ matrix.shard }})", shard_body)
-        self.assertIn("needs: [scope, windows_pr_core_build]", shard_body)
+        self.assertIn("needs: [windows_pr_core_build]", shard_body)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            "if: inputs.skip != 'true' && inputs.windows_rust == 'true' && inputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
             shard_body,
         )
         self.assertIn(
-            "shard: ${{ fromJSON(needs.scope.outputs.windows_pr_core_shard_matrix || '[1,2,3,4,5,6]') }}",
+            "shard: ${{ fromJSON(inputs.windows_pr_core_shard_matrix || '[1,2,3,4,5,6]') }}",
             shard_body,
         )
         self.assertIn('RUSTC_WRAPPER: ""', shard_body)
+        self.assertIn('ORD_WINDOWS_SHARD_RUNNER_THREADS: "4"', shard_body)
         self.assertIn("ORD_TEST_NO_FSYNC: 1", shard_body)
         self.assertIn("PROPTEST_CASES: 32", shard_body)
         self.assertIn("- name: Activate bundled cargo-nextest", shard_body)
         self.assertIn("nextest --version", shard_body)
+        self.assertIn("uses: ./actions/download-artifact-retry", shard_body)
         self.assertIn("name: windows-pr-core-helpers", shard_body)
         self.assertIn("name: windows-pr-core-archive-shard-${{ matrix.shard }}", shard_body)
         self.assertIn(
-            "- name: Run scripts/check.ps1 (-CiPrCore shard ${{ matrix.shard }}/${{ needs.scope.outputs.windows_pr_core_shard_count || '6' }})",
+            "- name: Run scripts/check.ps1 (-CiPrCore shard ${{ matrix.shard }}/${{ inputs.windows_pr_core_shard_count || '6' }})",
             shard_body,
         )
         self.assertIn(
-            './scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount ${{ needs.scope.outputs.windows_pr_core_shard_count || \'6\' }} -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive-shard-${{ matrix.shard }}.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
+            './scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount ${{ inputs.windows_pr_core_shard_count || \'6\' }} -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive-shard-${{ matrix.shard }}.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json" -JunitOutput "$env:RUNNER_TEMP\\windows-pr-core-shard-${{ matrix.shard }}-junit.xml"',
             shard_body,
         )
+        self.assertIn("name: windows-pr-core-shard-junit-${{ matrix.shard }}", shard_body)
         for forbidden_in_shard in (
             "setup-rust-toolchain",
             "setup-ci-tools",
@@ -170,7 +173,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
                 f"windows_pr_core_shard must not run or restore {forbidden_in_shard}",
             )
 
-        windows_gate = _job_body(workflow_text, "windows")
+        windows_gate = _job_body(workflow_text, "windows_verify")
         self.assertIn("windows_pr_core_build", windows_gate)
         self.assertIn("windows_pr_core_shard", windows_gate)
         self.assertIn("WINDOWS_PR_CORE_BUILD_RESULT: ${{ needs.windows_pr_core_build.result }}", windows_gate)
@@ -782,17 +785,6 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         proc3, _, _ = run_case("pqvcs-bench", "1", "false")
         self.assertNotEqual(proc3.returncode, 0)
         self.assertIn("outside canonical MACOS_PR_CORE_PACKAGES", proc3.stderr)
-
-    def test_windows_runner_no_fsync_defaults_and_fault_clearing(self) -> None:
-        text = read_check_ps1_text(CHECK_PS1)
-        self.assertIn("[switch]$RealFsync,", text)
-        self.assertIn('if ($RealFsync) { $env:ORD_TEST_NO_FSYNC = "0" }', text)
-        for start_m, end_m in (("} elseif ($CiPrCore) {", '} elseif ($CiLane -ne "") {'), ('if (Test-StepEnabled "E5") {', '} elseif (Test-StepEnabled "ConformanceBinary")'), ('if (Test-StepEnabled "NoDefaultTests") {', 'if (Test-StepEnabled "FaultTests") {'), ("} elseif ($hasNextest) {", "==> cargo-nextest not found")):
-            block = text[text.index(start_m):text.index(end_m, text.index(start_m))]
-            self.assertIn('if (-not $hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = "1" }', block)
-        fault_block = text[text.index('if (Test-StepEnabled "FaultTests") {'):text.index("} elseif ($CiShard -ne 0) {")]
-        self.assertNotIn('$env:ORD_TEST_NO_FSYNC = "1"', fault_block)
-        self.assertGreaterEqual(fault_block.count("Remove-Item Env:ORD_TEST_NO_FSYNC"), 2)
 
 
 if __name__ == "__main__":

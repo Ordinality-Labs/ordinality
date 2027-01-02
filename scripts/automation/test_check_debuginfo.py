@@ -607,6 +607,22 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
             fallback_block.index("--features fault-injection --test fault_integration"),
         )
 
+    def test_windows_runner_no_fsync_defaults_and_fault_clearing(self) -> None:
+        text = read_check_ps1_text(CHECK_PS1)
+        self.assertIn("[switch]$RealFsync,", text)
+        self.assertIn('if ($RealFsync) { $env:ORD_TEST_NO_FSYNC = "0" }', text)
+        for start_m, end_m in (
+            ("} elseif ($CiPrCore) {", '} elseif ($CiLane -ne "") {'),
+            ('if (Test-StepEnabled "E5") {', '} elseif (Test-StepEnabled "ConformanceBinary")'),
+            ('if (Test-StepEnabled "NoDefaultTests") {', 'if (Test-StepEnabled "FaultTests") {'),
+            ("} elseif ($hasNextest) {", "==> cargo-nextest not found"),
+        ):
+            block = text[text.index(start_m):text.index(end_m, text.index(start_m))]
+            self.assertIn('if (-not $hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = "1" }', block)
+        fault_block = text[text.index('if (Test-StepEnabled "FaultTests") {'):text.index("} elseif ($CiShard -ne 0) {")]
+        self.assertNotIn('$env:ORD_TEST_NO_FSYNC = "1"', fault_block)
+        self.assertGreaterEqual(fault_block.count("Remove-Item Env:ORD_TEST_NO_FSYNC"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

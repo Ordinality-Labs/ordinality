@@ -175,6 +175,49 @@ def extract_workflow_job_body(
     return match.group(1)
 
 
+CHECK_REUSABLE_WORKFLOW_NAMES: tuple[str, ...] = (
+    "linux-action-tests.yml",
+    "linux-satellites.yml",
+    "windows-checks.yml",
+    "macos-checks.yml",
+)
+
+
+def check_workflow_suite_paths(repo_root: Path) -> tuple[Path, ...]:
+    wf_dir = repo_root / ".github" / "workflows"
+    return (wf_dir / "check.yml", *(wf_dir / name for name in CHECK_REUSABLE_WORKFLOW_NAMES))
+
+
+def read_check_workflow_suite_text(repo_root: Path) -> str:
+    return "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in check_workflow_suite_paths(repo_root)
+        if path.is_file()
+    )
+
+
+def find_check_suite_job(repo_root: Path, job_name: str) -> tuple[Path, str]:
+    pattern = re.compile(
+        rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    for path in check_workflow_suite_paths(repo_root):
+        if not path.is_file():
+            continue
+        match = pattern.search(path.read_text(encoding="utf-8"))
+        if match is not None:
+            return path, match.group(1)
+    raise AssertionError(f"missing job {job_name} in check workflow suite")
+
+
+def extract_check_suite_job_body(repo_root: Path, job_name: str) -> str:
+    return find_check_suite_job(repo_root, job_name)[1]
+
+
+def read_gate_script_text(repo_root: Path, platform: str) -> str:
+    return (repo_root / "scripts" / f"ci-gate-{platform}.sh").read_text(encoding="utf-8")
+
+
 class _QuietHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         return
