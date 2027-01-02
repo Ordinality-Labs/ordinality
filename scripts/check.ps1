@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-ScopeE5 <true|false>] [-CiStatic] [-ScopeFault <true|false>] [-ScopeNoDefault <true|false>] [-ScopeSignHttps <true|false>] [-ScopeFirewallProvenance <true|false>] [-ScopeClippyPackages <workspace|csv>] [-CiDoctests] [-CiPrCore] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-RealFsync] [-Worker <nextest args...>] [-CiBuild] [-ScopeE5 <true|false>] [-CiStatic] [-ScopeFault <true|false>] [-ScopeNoDefault <true|false>] [-ScopeSignHttps <true|false>] [-ScopeFirewallProvenance <true|false>] [-ScopeClippyPackages <workspace|csv>] [-CiDoctests] [-CiPrCore] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -11,6 +11,7 @@
 #                 since Linux CI runs the full counts on every PR.
 #   -WithDebugInfo opt back into line-tables-only debuginfo and unstripped symbols
 #                 (overrides default debug=0/strip=symbols)
+#   -RealFsync    force real OS fsync across all tests (sets ORD_TEST_NO_FSYNC=0)
 #   -Worker       local static checks plus targeted nextest runs with
 #                 PROPTEST_CASES=16, not full CI (counterpart of check.sh --worker).
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for Windows CI shards
@@ -62,6 +63,7 @@ param(
     [string]$Features = "",
     [switch]$Quick,
     [switch]$WithDebugInfo,
+    [switch]$RealFsync,
     [switch]$Worker,
     [switch]$CiBuild,
     [switch]$CiStatic,
@@ -211,6 +213,7 @@ $hadOrdWildcardReexportsReceipt = Test-Path Env:ORD_WILDCARD_REEXPORTS_RECEIPT; 
 $hadOrdWildcardReexportsRcPath = Test-Path Env:ORD_WILDCARD_REEXPORTS_RC_PATH; $originalOrdWildcardReexportsRcPath = $env:ORD_WILDCARD_REEXPORTS_RC_PATH
 $hadOrdPythonImportsReceipt = Test-Path Env:ORD_PYTHON_IMPORTS_RECEIPT; $originalOrdPythonImportsReceipt = $env:ORD_PYTHON_IMPORTS_RECEIPT
 $hadOrdPythonImportsRcPath = Test-Path Env:ORD_PYTHON_IMPORTS_RC_PATH; $originalOrdPythonImportsRcPath = $env:ORD_PYTHON_IMPORTS_RC_PATH
+$hadOrdTestNoFsyncTop = Test-Path Env:ORD_TEST_NO_FSYNC; $originalOrdTestNoFsyncTop = $env:ORD_TEST_NO_FSYNC
 $offlineProbeReceiptPath = $null
 $startedSccache = $false
 $staticTmpDir = $null
@@ -382,6 +385,7 @@ function Test-SccacheLive([string]$ExePath) {
 }
 
 try {
+    if ($RealFsync) { $env:ORD_TEST_NO_FSYNC = "0" }
     if (($Quick -or $Worker) -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "16" }
     if ($CiPrCore -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "32" }
     if ($env:CI -and $null -eq $originalIncremental) { $env:CARGO_INCREMENTAL = "0" }
@@ -757,4 +761,5 @@ try {
     if ($hadOrdFmtParityReceipt) { $env:ORD_FMT_PARITY_RECEIPT = $originalOrdFmtParityReceipt } else { Remove-Item Env:ORD_FMT_PARITY_RECEIPT -ErrorAction SilentlyContinue }; if ($hadOrdFmtParityRcPath) { $env:ORD_FMT_PARITY_RC_PATH = $originalOrdFmtParityRcPath } else { Remove-Item Env:ORD_FMT_PARITY_RC_PATH -ErrorAction SilentlyContinue }
     if ($hadOrdWildcardReexportsReceipt) { $env:ORD_WILDCARD_REEXPORTS_RECEIPT = $originalOrdWildcardReexportsReceipt } else { Remove-Item Env:ORD_WILDCARD_REEXPORTS_RECEIPT -ErrorAction SilentlyContinue }; if ($hadOrdWildcardReexportsRcPath) { $env:ORD_WILDCARD_REEXPORTS_RC_PATH = $originalOrdWildcardReexportsRcPath } else { Remove-Item Env:ORD_WILDCARD_REEXPORTS_RC_PATH -ErrorAction SilentlyContinue }
     if ($hadOrdPythonImportsReceipt) { $env:ORD_PYTHON_IMPORTS_RECEIPT = $originalOrdPythonImportsReceipt } else { Remove-Item Env:ORD_PYTHON_IMPORTS_RECEIPT -ErrorAction SilentlyContinue }; if ($hadOrdPythonImportsRcPath) { $env:ORD_PYTHON_IMPORTS_RC_PATH = $originalOrdPythonImportsRcPath } else { Remove-Item Env:ORD_PYTHON_IMPORTS_RC_PATH -ErrorAction SilentlyContinue }
+    if ($hadOrdTestNoFsyncTop) { $env:ORD_TEST_NO_FSYNC = $originalOrdTestNoFsyncTop } else { Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue }
 }

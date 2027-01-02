@@ -689,17 +689,27 @@ impl TreeCache<'_> {
                 let Some((base_meta, count, payload)) = parse_v3_base_bytes(&bytes) else {
                     return;
                 };
-                self.stats.reserve(count);
+                let next_stats = self.stats.clone_or_with_capacity(count);
+                let next_conflicts = self.conflict_summaries.clone_or_with_capacity(0);
+                let prev_stats = std::mem::replace(&mut self.stats, next_stats);
+                let prev_conflicts =
+                    std::mem::replace(&mut self.conflict_summaries, next_conflicts);
                 let mut reserved_conflicts = false;
                 let mut seen = 0usize;
-                let _ = decode_records_payload(payload, |id, stats, conflict| {
+                if decode_records_payload(payload, |id, stats, conflict| {
                     if !matches!(conflict, ConflictState::Unknown) && !reserved_conflicts {
                         self.conflict_summaries.reserve(count.saturating_sub(seen));
                         reserved_conflicts = true;
                     }
                     seen = seen.saturating_add(1);
                     self.seed_streamed_record(id, stats, conflict);
-                });
+                })
+                .is_none()
+                {
+                    self.stats = prev_stats;
+                    self.conflict_summaries = prev_conflicts;
+                    return;
+                }
                 let remaining_budget = MAX_STATS_INDEX_BYTES.saturating_sub(base_meta.len);
                 if remaining_budget >= STATS_JOURNAL_HEADER_LEN as u64
                     && let Ok(BoundedFile::Bytes(jbytes)) =

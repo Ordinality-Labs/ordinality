@@ -257,27 +257,21 @@ impl TreeStatsIndex {
     }
 
     fn insert_record(&mut self, id: ObjectId, stats: TreeStats, conflict: ConflictState) {
-        let (merged_stats, merged_conflict) = match self.entries.entries.get(&id) {
-            Some(&(existing, _))
-                if existing.stats.entries == stats.entries
-                    && existing.stats.path_bytes == stats.path_bytes =>
+        self.entries.upsert_with(id, |_, existing| match existing {
+            Some(prev)
+                if prev.stats.entries == stats.entries
+                    && prev.stats.path_bytes == stats.path_bytes =>
             {
-                let merged_stats = existing.stats.merge_same_tree(stats);
-                let merged_conflict = match conflict {
-                    ConflictState::Unknown => existing.conflict,
-                    other => other,
-                };
-                (merged_stats, merged_conflict)
+                TreeStatsRecord {
+                    stats: prev.stats.merge_same_tree(stats),
+                    conflict: match conflict {
+                        ConflictState::Unknown => prev.conflict,
+                        other => other,
+                    },
+                }
             }
-            _ => (stats, conflict),
-        };
-        self.entries.insert(
-            id,
-            TreeStatsRecord {
-                stats: merged_stats,
-                conflict: merged_conflict,
-            },
-        );
+            _ => TreeStatsRecord { stats, conflict },
+        });
     }
 
     /// Loads `.ord/tree-stats.cache` for `repo`, degrading cleanly to an empty
@@ -628,43 +622,59 @@ impl<'a> TreeCache<'a> {
         self.local_stats = Some(LocalStatsStore::new(path.to_path_buf()));
     }
 
+    fn apply_streamed_conflict(
+        conflict_map: &mut BoundedLruMap<SubtreeConflictSummary>,
+        key: &ObjectId,
+        stats: TreeStats,
+        conflict: ConflictState,
+    ) {
+        match conflict {
+            ConflictState::Clean => {
+                conflict_map.insert(key.clone(), SubtreeConflictSummary::Clean(stats));
+            }
+            ConflictState::Conflicted => {
+                conflict_map.insert(key.clone(), SubtreeConflictSummary::Conflicted);
+            }
+            ConflictState::Unknown if !conflict_map.entries.is_empty() => {
+                conflict_map.entries.remove(key);
+            }
+            ConflictState::Unknown => {}
+        }
+    }
+
     pub(super) fn seed_streamed_record(
         &mut self,
         id: ObjectId,
         stats: TreeStats,
         conflict: ConflictState,
     ) {
-        let existing_stats = self.stats.entries.get(&id).and_then(|&(v, _)| v);
-        let (merged_stats, merged_conflict) = match existing_stats {
-            Some(prev) if prev.entries == stats.entries && prev.path_bytes == stats.path_bytes => {
-                let merged_stats = prev.merge_same_tree(stats);
-                let existing_conflict = match self.conflict_summaries.entries.get(&id) {
-                    Some(&(SubtreeConflictSummary::Clean(_), _)) => ConflictState::Clean,
-                    Some(&(SubtreeConflictSummary::Conflicted, _)) => ConflictState::Conflicted,
-                    None => ConflictState::Unknown,
-                };
-                let merged_conflict = match conflict {
-                    ConflictState::Unknown => existing_conflict,
-                    other => other,
-                };
-                (merged_stats, merged_conflict)
-            }
-            _ => (stats, conflict),
-        };
-        self.stats.insert(id.clone(), Some(merged_stats));
-        match merged_conflict {
-            ConflictState::Clean => {
-                self.conflict_summaries
-                    .insert(id, SubtreeConflictSummary::Clean(merged_stats));
-            }
-            ConflictState::Conflicted => {
-                self.conflict_summaries
-                    .insert(id, SubtreeConflictSummary::Conflicted);
-            }
-            ConflictState::Unknown => {
-                self.conflict_summaries.entries.remove(&id);
-            }
+        if self.stats.max_entries == 0 {
+            Self::apply_streamed_conflict(&mut self.conflict_summaries, &id, stats, conflict);
+            return;
         }
+        let conflict_map = &mut self.conflict_summaries;
+        self.stats.upsert_with(id, |key, existing| {
+            let (merged_stats, merged_conflict) = match existing.and_then(|slot| *slot) {
+                Some(prev)
+                    if prev.entries == stats.entries && prev.path_bytes == stats.path_bytes =>
+                {
+                    let merged_conflict = match conflict {
+                        ConflictState::Unknown => match conflict_map.entries.get(key) {
+                            Some(&(SubtreeConflictSummary::Clean(_), _)) => ConflictState::Clean,
+                            Some(&(SubtreeConflictSummary::Conflicted, _)) => {
+                                ConflictState::Conflicted
+                            }
+                            None => ConflictState::Unknown,
+                        },
+                        other => other,
+                    };
+                    (prev.merge_same_tree(stats), merged_conflict)
+                }
+                _ => (stats, conflict),
+            };
+            Self::apply_streamed_conflict(conflict_map, key, merged_stats, merged_conflict);
+            Some(merged_stats)
+        });
     }
 
     /// Seeds this cache from an in-memory [`TreeStatsIndex`] (preserving LRU
