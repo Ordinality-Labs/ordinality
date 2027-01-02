@@ -90,6 +90,47 @@ CODEQL_CONFIG = ROOT / ".github" / "codeql" / "codeql-config.yml"
 ZERO_OID = "0" * 40
 
 
+def _clone_template_repo(src: Path, dest: Path) -> None:
+    """Create an isolated repo clone sharing immutable `.git/objects` via alternates."""
+    src_str = str(src)
+    src_git = src / ".git"
+    src_objects = (src_git / "objects").resolve()
+    src_alt_file = src_git / "objects" / "info" / "alternates"
+    alternates_lines: list[str] = [src_objects.as_posix()]
+    if src_alt_file.is_file():
+        for line in src_alt_file.read_text(encoding="utf-8").splitlines():
+            if line and line not in alternates_lines:
+                alternates_lines.append(line)
+    alternates_payload = "\n".join(alternates_lines) + "\n"
+
+    def _copy_dir(src_dir: str, dst_dir: str, *, in_git_root: bool = False) -> None:
+        os.mkdir(dst_dir)
+        if in_git_root:
+            obj_dir = os.path.join(dst_dir, "objects")
+            obj_info = os.path.join(obj_dir, "info")
+            os.mkdir(obj_dir)
+            os.mkdir(obj_info)
+            os.mkdir(os.path.join(obj_dir, "pack"))
+            with open(os.path.join(obj_info, "alternates"), "w", encoding="utf-8") as fh:
+                fh.write(alternates_payload)
+        with os.scandir(src_dir) as entries:
+            for entry in entries:
+                name = entry.name
+                if in_git_root and name in ("objects", "hooks"):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    _copy_dir(
+                        entry.path,
+                        os.path.join(dst_dir, name),
+                        in_git_root=(not in_git_root and src_dir == src_str and name == ".git"),
+                    )
+                elif not name.endswith(".lock"):
+                    with open(entry.path, "rb") as rf, open(os.path.join(dst_dir, name), "wb") as wf:
+                        wf.write(rf.read())
+
+    _copy_dir(src_str, str(dest))
+
+
 def is_repo_root_subscript(node: ast.AST) -> bool:
     if not (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and node.slice.value == 2):
         return False
@@ -549,7 +590,7 @@ class CiScopeTestBase(unittest.TestCase):
     def init_check_workflow_workspace_repo(self) -> tuple[Path, str, str]:
         template_repo, base_sha, workflow_text = _SHARED_FIXTURES.get_check_workflow_template_repo()
         repo = self.tmp_root / f"check_workflow_repo_{len(list(self.tmp_root.iterdir()))}"
-        shutil.copytree(template_repo, repo)
+        _clone_template_repo(template_repo, repo)
         return repo, base_sha, workflow_text
 
     def get_workspace_docs_template_repo(self) -> tuple[Path, str, str]:
@@ -565,7 +606,7 @@ class CiScopeTestBase(unittest.TestCase):
             env, overrides = os.environ.copy(), (env_overrides or {})
             if "CI_SCOPE_PYTHON" not in overrides:
                 env["CI_SCOPE_PYTHON"] = sys.executable
-            if use_persistent_helper and extra_args and mode in (None, "check") and "CI_SCOPE_HELPER_ADDR" not in overrides:
+            if use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in overrides:
                 env["CI_SCOPE_HELPER_ADDR"], env["CI_SCOPE_HELPER_TOKEN"] = _SHARED_FIXTURES.get_helper_worker()
             elif not use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in overrides:
                 env.pop("CI_SCOPE_HELPER_ADDR", None); env.pop("CI_SCOPE_HELPER_TOKEN", None)
@@ -584,7 +625,7 @@ class CiScopeTestBase(unittest.TestCase):
         env["GITHUB_OUTPUT"] = str(output_file)
         if "CI_SCOPE_PYTHON" not in env_overrides:
             env["CI_SCOPE_PYTHON"] = sys.executable
-        if mode == "check" and use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in env_overrides:
+        if use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in env_overrides:
             env["CI_SCOPE_HELPER_ADDR"], env["CI_SCOPE_HELPER_TOKEN"] = _SHARED_FIXTURES.get_helper_worker()
         elif not use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in env_overrides:
             env.pop("CI_SCOPE_HELPER_ADDR", None); env.pop("CI_SCOPE_HELPER_TOKEN", None)
@@ -613,7 +654,7 @@ class CiScopeTestBase(unittest.TestCase):
 
     def init_repo(self) -> tuple[Path, str]:
         repo = self.tmp_root / "repo"
-        shutil.copytree(self._template_repo, repo)
+        _clone_template_repo(self._template_repo, repo)
         return repo, self._template_head_sha
 
     def install_gh_json_stub(self) -> tuple[Path, Path, Path]:
@@ -727,7 +768,7 @@ elif endpoint.startswith("repos/") and "/compare/" in endpoint:
 
     def init_workspace_repo(self) -> tuple[Path, str]:
         repo = self.tmp_root / f"workspace_repo_{len(list(self.tmp_root.iterdir()))}"
-        shutil.copytree(self._workspace_template_repo, repo)
+        _clone_template_repo(self._workspace_template_repo, repo)
         return repo, self._workspace_base_sha
 
 
