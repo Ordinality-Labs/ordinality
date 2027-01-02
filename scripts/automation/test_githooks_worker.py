@@ -270,6 +270,11 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         ("scripts/check-cli-mldsa-cfg.py",),
         ("scripts/check-visibility-ratchet.py",),
     }
+    WORKER_SILENT_STATIC_STUBS = (
+        "scripts/automation/review_check.py",
+        "scripts/check-archive-bin-allowlist.py",
+        "scripts/check-test-target-hygiene.py",
+    )
 
     def _make_check_sh_worker_runner(self):
         real_cargo = shutil.which("cargo")
@@ -316,17 +321,19 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             "_maybe_warm_dispatch \"$@\"\n"
             f"exec \"{shell_path(sys.executable)}\" \"$@\"\n",
         )
+        logged_static_pat = "|".join(sorted(call[0] for call in self.WORKER_EXPECTED_UNSCOPED_STATIC_CALLS))
+        silent_static_pat = "|".join(self.WORKER_SILENT_STATIC_STUBS)
         write_executable(
             bin_dir / "python3",
             "#!/bin/sh\n"
             "if [ -n \"${WORKER_TEST_STATIC_LOG_DIR:-}\" ]; then\n"
             "  if [ \"${WORKER_TEST_STUB_STATIC:-0}\" = \"1\" ]; then\n"
             "    case \"${1:-}\" in\n"
-            "      scripts/check_fmt.py|scripts/naming-guard.py|scripts/check-no-path-attrs.py|scripts/check-file-size-ratchet.py|scripts/check-wildcard-reexports.py|scripts/check-cli-mldsa-cfg.py|scripts/check-visibility-ratchet.py)\n"
+            f"      {logged_static_pat})\n"
             "        printf '%s\\0' \"$@\" > \"$WORKER_TEST_STATIC_LOG_DIR/call-$$\"\n"
             "        exit 0\n"
             "        ;;\n"
-            "      scripts/automation/review_check.py|scripts/check-archive-bin-allowlist.py)\n"
+            f"      {silent_static_pat})\n"
             "        exit 0\n"
             "        ;;\n"
             "    esac\n"
@@ -681,8 +688,6 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
 
     @unittest.skipIf(sys.platform == "win32", "POSIX cargo metadata caching test")
     def test_setup_class_reuses_shared_cargo_metadata_env_without_running_cargo(self):
-        from unittest import mock
-
         shared_meta = self.tmp_root / "shared-cargo-metadata.json"
         shared_meta.write_text('{"packages": []}\n', encoding="utf-8")
 
@@ -690,16 +695,8 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             pass
 
         with (
-            mock.patch.dict(
-                os.environ,
-                {"ORD_AUTOMATION_CARGO_METADATA_FILE": str(shared_meta)},
-                clear=False,
-            ),
-            mock.patch.object(
-                subprocess,
-                "run",
-                side_effect=AssertionError("cargo metadata must not run when shared file is provided"),
-            ),
+            mock.patch.dict(os.environ, {"ORD_AUTOMATION_CARGO_METADATA_FILE": str(shared_meta)}, clear=False),
+            mock.patch.object(subprocess, "run", side_effect=AssertionError("cargo metadata must not run when shared file is provided")),
         ):
             _ProbeHooksTest.setUpClass()
             try:
@@ -723,41 +720,36 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             ]
         )
 
-        with (
-            mock.patch.dict(support._RUSTUP_TOOLCHAIN_CACHE, {}, clear=True),
-            mock.patch.object(support.subprocess, "run", run_mock),
-        ):
-            with (
-                mock.patch.dict(os.environ, {"RUSTUP_HOME": home_a, "RUSTUP_TOOLCHAIN": ""}, clear=False),
-                mock.patch.object(support.shutil, "which", return_value=rustup_a),
-            ):
+        with mock.patch.dict(support._RUSTUP_TOOLCHAIN_CACHE, {}, clear=True), mock.patch.object(support.subprocess, "run", run_mock):
+            with mock.patch.dict(os.environ, {"RUSTUP_HOME": home_a, "RUSTUP_TOOLCHAIN": ""}, clear=False), mock.patch.object(support.shutil, "which", return_value=rustup_a):
                 self.assertEqual(support.resolve_preinstalled_rustup_toolchain(), "stable-x86_64")
                 self.assertEqual(support.resolve_preinstalled_rustup_toolchain(), "stable-x86_64")
                 self.assertEqual(run_mock.call_count, 1)
 
             # RUSTUP_TOOLCHAIN override returns None without invoking rustup.
-            with (
-                mock.patch.dict(os.environ, {"RUSTUP_HOME": home_a, "RUSTUP_TOOLCHAIN": "custom-tc"}, clear=False),
-                mock.patch.object(support.shutil, "which", return_value=rustup_a),
-            ):
+            with mock.patch.dict(os.environ, {"RUSTUP_HOME": home_a, "RUSTUP_TOOLCHAIN": "custom-tc"}, clear=False), mock.patch.object(support.shutil, "which", return_value=rustup_a):
                 self.assertIsNone(support.resolve_preinstalled_rustup_toolchain())
                 self.assertEqual(run_mock.call_count, 1)
 
             # Changing RUSTUP_HOME invalidates the cache key.
-            with (
-                mock.patch.dict(os.environ, {"RUSTUP_HOME": home_b, "RUSTUP_TOOLCHAIN": ""}, clear=False),
-                mock.patch.object(support.shutil, "which", return_value=rustup_a),
-            ):
+            with mock.patch.dict(os.environ, {"RUSTUP_HOME": home_b, "RUSTUP_TOOLCHAIN": ""}, clear=False), mock.patch.object(support.shutil, "which", return_value=rustup_a):
                 self.assertEqual(support.resolve_preinstalled_rustup_toolchain(), "1.99.0-x86_64")
                 self.assertEqual(run_mock.call_count, 2)
 
             # Changing resolved rustup binary path (e.g. via PATH) invalidates the cache key.
-            with (
-                mock.patch.dict(os.environ, {"RUSTUP_HOME": home_b, "RUSTUP_TOOLCHAIN": ""}, clear=False),
-                mock.patch.object(support.shutil, "which", return_value=rustup_b),
-            ):
+            with mock.patch.dict(os.environ, {"RUSTUP_HOME": home_b, "RUSTUP_TOOLCHAIN": ""}, clear=False), mock.patch.object(support.shutil, "which", return_value=rustup_b):
                 self.assertEqual(support.resolve_preinstalled_rustup_toolchain(), "nightly-x86_64")
                 self.assertEqual(run_mock.call_count, 3)
+
+    def test_worker_static_stub_covers_all_worker_sh_static_python_scripts(self):
+        worker_sh = (ROOT / "scripts" / "check_sh" / "worker.sh").read_text(encoding="utf-8")
+        invoked_scripts = set(re.findall(r'"\$python"\s+(scripts/[A-Za-z0-9_./-]+\.py)\b', worker_sh))
+        invoked_scripts.discard("scripts/ci-scope-graph.py")
+        self.assertIn("scripts/check-test-target-hygiene.py", invoked_scripts)
+        self.assertIn("scripts/automation/review_check.py", invoked_scripts)
+        stubbed_scripts = {call[0] for call in self.WORKER_EXPECTED_UNSCOPED_STATIC_CALLS} | set(self.WORKER_SILENT_STATIC_STUBS)
+        missing = sorted(invoked_scripts - stubbed_scripts)
+        self.assertEqual(missing, [], f"worker.sh static Python scripts missing from WORKER_TEST_STUB_STATIC=1 stub list: {missing}")
 
     @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
     def test_worker_plan_helper_matches_ci_scope_graph_cli(self):
