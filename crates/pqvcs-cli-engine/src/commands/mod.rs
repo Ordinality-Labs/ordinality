@@ -250,7 +250,11 @@ pub mod workspace;
 use std::path::Path;
 use std::sync::OnceLock;
 
-pub use self::bridge_finish::*;
+pub use self::bridge_finish::{
+    colocated_marks_need_update, colocated_tracked_paths_read_only, finish,
+    finish_sync_with_context, finish_with_context, has_colocated_git,
+    verify_colocated_read_only_sync,
+};
 
 /// Runs the shared working-copy mutation preflight guards: refuses active
 /// `ord bisect` sessions and active colocated Git operations.
@@ -258,12 +262,6 @@ pub fn refuse_working_copy_mutation_in_progress(repo: &Repo) -> Result<(), CliEr
     bisect::refuse_bisect_in_progress(repo)?;
     undo_helpers::refuse_git_in_progress(repo, false)?;
     Ok(())
-}
-
-/// Reads all paths currently tracked in a colocated Git index without mutating
-/// `.ord` or `.git` state.
-pub fn colocated_tracked_paths_read_only(repo: &Repo) -> Result<Vec<Vec<u8>>, CliError> {
-    pqvcs_cli_bridge_api::colocated_tracked_paths_read_only(repo)
 }
 use crate::error::CliError;
 use crate::keys::{KeyStoreProvider, SignerProvider, VerifiedKeyStore};
