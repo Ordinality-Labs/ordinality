@@ -13,7 +13,7 @@ use super::complete::{
     build_completion_command, build_shallow_completion_command, classify_completion_scope,
     complete_branches_in_dir, complete_config_keys, complete_revisions_in_dir,
     complete_runs_in_dir, complete_tags_in_dir, complete_templates_in_dir,
-    complete_workspaces_in_dir, CompletionScope,
+    complete_workspaces_in_dir, CompletionScope, REVSET_FUNCTION_COMPLETIONS,
 };
 use super::dispatch::{HelpLevel, NestedChild, StageOneMatch, TopCommand};
 use crate::run_in_process;
@@ -33,6 +33,13 @@ fn assert_has_completer(cmd: &ClapCommand, path: &[&str], arg_id: &str) {
         arg.get::<ArgValueCompleter>().is_some(),
         "expected ArgValueCompleter on {path:?} arg `{arg_id}`"
     );
+}
+
+fn cand_values(cands: &[CompletionCandidate]) -> Vec<String> {
+    cands
+        .iter()
+        .map(|c| c.get_value().to_string_lossy().into_owned())
+        .collect()
 }
 
 fn run_ok(dir: &Path, args: &[&str]) -> String {
@@ -99,10 +106,7 @@ fn build_cli_command_attaches_all_required_completers() {
 #[test]
 fn config_key_completer_returns_pref_and_storage_keys_with_help() {
     let log_keys = complete_config_keys(OsStr::new("log."));
-    let values: Vec<String> = log_keys
-        .iter()
-        .map(|c| c.get_value().to_string_lossy().into_owned())
-        .collect();
+    let values = cand_values(&log_keys);
     assert!(values.contains(&"log.default_revset".to_owned()));
     assert!(values.contains(&"log.template".to_owned()));
     for candidate in &log_keys {
@@ -125,40 +129,45 @@ fn config_key_completer_returns_pref_and_storage_keys_with_help() {
 #[test]
 fn repo_completers_return_empty_outside_repository_without_mutating() {
     let dir = TempDir::new("complete-outside-repo");
+    let config_dir = TempDir::new("complete-outside-config");
+    let mut env = EnvGuard::new();
+    env.set("ORD_CONFIG_HOME", config_dir.path());
+    let expected_funcs: Vec<String> = REVSET_FUNCTION_COMPLETIONS
+        .iter()
+        .map(|(n, _)| (*n).to_owned())
+        .collect();
     assert!(complete_branches_in_dir(dir.path(), OsStr::new("")).is_empty());
     assert!(complete_tags_in_dir(dir.path(), OsStr::new("")).is_empty());
-    assert!(complete_revisions_in_dir(dir.path(), OsStr::new("")).is_empty());
+    assert_eq!(
+        cand_values(&complete_revisions_in_dir(dir.path(), OsStr::new(""))),
+        expected_funcs
+    );
     assert!(complete_runs_in_dir(dir.path(), OsStr::new("")).is_empty());
     assert!(complete_workspaces_in_dir(dir.path(), OsStr::new("")).is_empty());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 
-    // Invoking dynamic completion engine outside a repository returns cleanly
-    // with no repo candidates for every newly wired command.
     let mut cmd = build_cli_command();
-    for (words, index) in [
-        (&["ord", "diff", "-r", ""][..], 3usize),
-        (&["ord", "evolog", "-r", ""][..], 3),
-        (&["ord", "describe", "-r", ""][..], 3),
-        (&["ord", "rebase", "-d", ""][..], 3),
-        (&["ord", "merge", ""][..], 2),
-        (&["ord", "squash", "-r", ""][..], 3),
-        (&["ord", "split", "-r", ""][..], 3),
-        (&["ord", "abandon", ""][..], 2),
-        (&["ord", "cherry-pick", ""][..], 2),
-        (&["ord", "duplicate", ""][..], 2),
-        (&["ord", "undo", "--run", ""][..], 3),
-        (&["ord", "agent", "show", ""][..], 3),
+    for (words, index, is_rev) in [
+        (&["ord", "diff", "-r", ""][..], 3usize, true),
+        (&["ord", "evolog", "-r", ""][..], 3, true),
+        (&["ord", "describe", "-r", ""][..], 3, true),
+        (&["ord", "rebase", "-d", ""][..], 3, true),
+        (&["ord", "merge", ""][..], 2, true),
+        (&["ord", "squash", "-r", ""][..], 3, true),
+        (&["ord", "split", "-r", ""][..], 3, true),
+        (&["ord", "abandon", ""][..], 2, true),
+        (&["ord", "cherry-pick", ""][..], 2, true),
+        (&["ord", "duplicate", ""][..], 2, true),
+        (&["ord", "undo", "--run", ""][..], 3, false),
+        (&["ord", "agent", "show", ""][..], 3, false),
     ] {
         let cands = engine_complete(&mut cmd, os_vec(words), index, Some(dir.path())).unwrap();
-        let non_flag_cands: Vec<String> = cands
-            .iter()
-            .map(|c| c.get_value().to_string_lossy().into_owned())
+        let non_flags: Vec<String> = cand_values(&cands)
+            .into_iter()
             .filter(|v| !v.starts_with('-'))
             .collect();
-        assert!(
-            non_flag_cands.is_empty(),
-            "expected no repo completion candidates outside repo for {words:?}, got {non_flag_cands:?}"
-        );
+        let expected = if is_rev { &expected_funcs[..] } else { &[] };
+        assert_eq!(non_flags, expected, "unexpected candidates for {words:?}");
     }
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
@@ -212,10 +221,7 @@ fn repo_completers_return_live_branches_tags_revisions_and_workspaces() {
 
     // Revisions: @, branch, tag:<name>, change prefix
     let all_revs = complete_revisions_in_dir(&repo_dir, OsStr::new(""));
-    let rev_values: Vec<String> = all_revs
-        .iter()
-        .map(|c| c.get_value().to_string_lossy().into_owned())
-        .collect();
+    let rev_values = cand_values(&all_revs);
     assert!(rev_values.contains(&"@".to_owned()));
     assert!(rev_values.contains(&"@-".to_owned()));
     assert!(rev_values.contains(&"feature/dynamic".to_owned()));
@@ -246,7 +252,7 @@ fn repo_completers_return_live_branches_tags_revisions_and_workspaces() {
         .get_help()
         .is_some_and(|h| h.to_string().contains("workspace")));
 
-    // Active exclusive write lock causes immediate empty return without blocking.
+    // Active exclusive write lock omits repo-view items without blocking.
     let lock_path = repo_dir.join(".ord").join("lock");
     let lock_file = OpenOptions::new()
         .read(true)
@@ -256,7 +262,11 @@ fn repo_completers_return_live_branches_tags_revisions_and_workspaces() {
     lock_file.lock().unwrap();
     assert!(complete_branches_in_dir(&repo_dir, OsStr::new("")).is_empty());
     assert!(complete_tags_in_dir(&repo_dir, OsStr::new("")).is_empty());
-    assert!(complete_revisions_in_dir(&repo_dir, OsStr::new("")).is_empty());
+    let locked_revs = complete_revisions_in_dir(&repo_dir, OsStr::new(""));
+    assert!(locked_revs.iter().all(|c| c.get_value() != OsStr::new("@")));
+    assert!(locked_revs
+        .iter()
+        .any(|c| c.get_value() == OsStr::new("trunk()")));
     assert!(complete_runs_in_dir(&repo_dir, OsStr::new("")).is_empty());
     assert!(complete_workspaces_in_dir(&repo_dir, OsStr::new("")).is_empty());
     drop(lock_file);
@@ -287,10 +297,7 @@ fn template_completer_suggests_presets_and_layered_aliases() {
 
     // Outside a repository, built-in presets are still suggested without mutating.
     let outside = complete_templates_in_dir(&outside_dir, OsStr::new(""));
-    let outside_vals: Vec<String> = outside
-        .iter()
-        .map(|c| c.get_value().to_string_lossy().into_owned())
-        .collect();
+    let outside_vals = cand_values(&outside);
     assert!(outside_vals.contains(&"oneline".to_owned()));
     assert!(outside_vals.contains(&"compact".to_owned()));
     assert!(outside_vals.contains(&"detailed".to_owned()));
@@ -299,36 +306,17 @@ fn template_completer_suggests_presets_and_layered_aliases() {
 
     // Inside a repository with global and local template aliases.
     run_ok(&repo_dir, &["init", "--no-git"]);
-    run_ok(
-        &repo_dir,
-        &[
-            "config",
-            "set",
+    for (scope, key, val) in [
+        (
             "--global",
             "template-alias.team",
             "{change_id_short} {desc}",
-        ],
-    );
-    run_ok(
-        &repo_dir,
-        &[
-            "config",
-            "set",
-            "--global",
-            "template-alias.shared",
-            "oneline",
-        ],
-    );
-    run_ok(
-        &repo_dir,
-        &[
-            "config",
-            "set",
-            "--local",
-            "template-alias.shared",
-            "detailed",
-        ],
-    );
+        ),
+        ("--global", "template-alias.shared", "oneline"),
+        ("--local", "template-alias.shared", "detailed"),
+    ] {
+        run_ok(&repo_dir, &["config", "set", scope, key, val]);
+    }
 
     let all = complete_templates_in_dir(&repo_dir, OsStr::new(""));
     let shared = all

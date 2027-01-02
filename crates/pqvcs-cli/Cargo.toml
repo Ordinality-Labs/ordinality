@@ -143,7 +143,7 @@ pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-proof-verifier = { path = "../pqvcs-proof-verifier", default-features = false }
 pqvcs-wire.workspace = true
 pqvcs-wire-proofs.workspace = true
-clap.workspace = true
+clap = { workspace = true, features = ["string"] }
 clap_complete.workspace = true
 hex.workspace = true
 
