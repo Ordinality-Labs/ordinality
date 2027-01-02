@@ -51,15 +51,16 @@ fn commit_tree(f: &mut Fixture, tree: ObjectId, desc: &[u8]) -> ObjectId {
     let cur_view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
     let change = Change {
         id: ChangeId::random().unwrap(),
-        parents: vec![cur_view.working_copy.clone()],
+        parents: vec![cur_view.default_working_copy().clone()],
         predecessors: vec![],
         tree,
         description: desc.to_vec(),
         time: 1_700_000_000_000,
     };
     let rev_id = store.put(&change.encode().unwrap()).unwrap();
-    let mut view = cur_view;
-    view.working_copy = rev_id.clone();
+    let view = cur_view
+        .with_workspace_revision(View::DEFAULT_WORKSPACE, rev_id.clone())
+        .unwrap();
     record(
         &f.repo,
         &mut f.idx,
