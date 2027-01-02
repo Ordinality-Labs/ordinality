@@ -10,13 +10,13 @@ use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use pqvcs_cli_core::helpers::{load_change_from_store, load_view};
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::{LockProbeStatus, Repo};
-use pqvcs_cli_core::wc::tree::{TreeBudget, TreeCache};
 use pqvcs_cli_engine::commands::log_helpers::type_name as op_type_name;
 use pqvcs_cli_runtime::term::{CHANGE_PREFIX, HEX_PREFIX};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 
 mod agent_stashes;
+mod conflict_paths;
 mod fix_tools;
 mod in_process;
 mod revsets;
@@ -27,6 +27,9 @@ mod templates;
 use self::agent_stashes::{complete_checkpoints, complete_runs, complete_stashes};
 #[cfg(test)]
 pub(crate) use self::agent_stashes::{complete_checkpoints_in_dir, complete_runs_in_dir};
+use self::conflict_paths::complete_conflict_paths;
+#[cfg(test)]
+pub(super) use self::conflict_paths::complete_conflict_paths_in_dir;
 use self::fix_tools::complete_fix_tools;
 #[cfg(test)]
 pub(super) use self::fix_tools::complete_fix_tools_in_dir;
@@ -36,9 +39,15 @@ pub(super) use self::in_process::{
     append_root_command_alias_candidates, rewrite_leading_command_alias,
 };
 use self::in_process::{completion_cwd, run_process_env_completion};
-use self::revsets::append_revset_candidates;
+use self::revsets::{
+    append_revset_candidates, matches_colon_branch_in_view, prepend_candidate_prefix,
+    split_op_range_prefix, split_revset_token, RevsetSplit,
+};
 #[cfg(test)]
-pub(super) use self::revsets::REVSET_FUNCTION_COMPLETIONS;
+pub(super) use self::revsets::{
+    split_revset_token as split_revset_token_for_test, RevsetSplit as RevsetSplitForTest,
+    REVSET_FUNCTION_COMPLETIONS,
+};
 #[cfg(test)]
 pub(super) use self::scope::{
     build_completion_command, build_shallow_completion_command, classify_completion_scope,
@@ -133,6 +142,9 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
                 "revision",
                 ArgValueCompleter::new(complete_revisions),
             ),
+            "rename" => {
+                with_arg_completer(nested, "first", ArgValueCompleter::new(complete_branches))
+            }
             "track" | "untrack" => {
                 with_arg_completer(nested, "branch", ArgValueCompleter::new(complete_branches))
             }
@@ -228,6 +240,9 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
                 &["from", "to"],
                 ArgValueCompleter::new(complete_ops),
             ),
+            "abandon" => {
+                with_arg_completer(nested, "range", ArgValueCompleter::new(complete_op_ranges))
+            }
             _ => nested,
         }),
         "agent" => {
@@ -402,6 +417,17 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             }
             _ => nested,
         }),
+        "rehearse" => {
+            let revs = ArgValueCompleter::new(complete_revisions);
+            sub.mut_subcommands(|nested| match nested.get_name() {
+                "inventory" => with_arg_completer(nested, "candidates", revs.clone()),
+                "pairs" | "plan" => {
+                    with_args_completer(nested, &["candidates", "base"], revs.clone())
+                }
+                "package" => with_args_completer(nested, &["candidate", "base"], revs.clone()),
+                _ => nested,
+            })
+        }
         _ => sub,
     })
 }
@@ -530,12 +556,24 @@ fn complete_revisions(current: &OsStr) -> Vec<CompletionCandidate> {
 }
 
 pub(crate) fn complete_revisions_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
-    let Some(prefix) = current.to_str() else {
+    let Some(raw) = current.to_str() else {
+        return Vec::new();
+    };
+    let repo_view = open_view_read_only_nonblocking(cwd);
+    let RevsetSplit::Complete {
+        prefix: revset_prefix,
+        leaf: prefix,
+    } = split_revset_token(raw, |segment| {
+        repo_view
+            .as_ref()
+            .is_some_and(|(_, view)| matches_colon_branch_in_view(view, segment))
+    })
+    else {
         return Vec::new();
     };
     let mut out = Vec::new();
 
-    if let Some((repo, view)) = open_view_read_only_nonblocking(cwd) {
+    if let Some((repo, view)) = repo_view {
         if "@".starts_with(prefix) {
             out.push(CompletionCandidate::new("@").help(Some("working-copy change".into())));
         }
@@ -622,7 +660,7 @@ pub(crate) fn complete_revisions_in_dir(cwd: &Path, current: &OsStr) -> Vec<Comp
         append_revset_candidates(None, prefix, &mut out);
     }
 
-    out
+    prepend_candidate_prefix(revset_prefix, out)
 }
 
 /// Completes tracked secondary workspace names from the current repository view.
@@ -712,56 +750,16 @@ pub(crate) fn complete_ops_in_dir(cwd: &Path, current: &OsStr) -> Vec<Completion
     out
 }
 
-/// Completes conflicted paths in the active workspace's working-copy tree
-/// without blocking on `.ord/lock`, bounded by [`MAX_CONFLICT_PATHS`].
-fn complete_conflict_paths(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Some(cwd) = completion_cwd() else {
-        return Vec::new();
-    };
-    complete_conflict_paths_in_dir(&cwd, current)
+/// Completes operation ranges (`<OP>`, `..<OP>`, `..=<OP>`) by preserving an
+/// optional `..` or `..=` prefix over [`complete_ops_in_dir`].
+fn complete_op_ranges(current: &OsStr) -> Vec<CompletionCandidate> {
+    completion_cwd().map_or_else(Vec::new, |cwd| complete_op_ranges_in_dir(&cwd, current))
 }
 
-pub(crate) fn complete_conflict_paths_in_dir(
-    cwd: &Path,
-    current: &OsStr,
-) -> Vec<CompletionCandidate> {
-    let Some(prefix) = current.to_str() else {
+pub(super) fn complete_op_ranges_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
+    let Some(raw) = current.to_str() else {
         return Vec::new();
     };
-    let Some((repo, view)) = open_view_read_only_nonblocking(cwd) else {
-        return Vec::new();
-    };
-    let Ok(wc_rev_id) = repo.workspace_working_copy(&view) else {
-        return Vec::new();
-    };
-    let Ok(change) = load_change_from_store(repo.store(), wc_rev_id) else {
-        return Vec::new();
-    };
-
-    let mut cache = TreeCache::with_local_stats(repo.store(), &repo);
-    let mut budget = TreeBudget::default();
-    let mut paths = Vec::new();
-    if cache
-        .collect_conflict_paths(&change.tree, b"", 0, &mut budget, &mut paths)
-        .is_err()
-    {
-        return Vec::new();
-    }
-    paths.sort();
-    paths.dedup();
-
-    let mut out = Vec::new();
-    for path_bytes in paths {
-        if out.len() >= MAX_CONFLICT_PATHS {
-            break;
-        }
-        let Ok(path_str) = std::str::from_utf8(&path_bytes) else {
-            continue;
-        };
-        if !path_str.starts_with(prefix) {
-            continue;
-        }
-        out.push(CompletionCandidate::new(path_str).help(Some("conflicted path".into())));
-    }
-    out
+    let (prefix, leaf) = split_op_range_prefix(raw);
+    prepend_candidate_prefix(prefix, complete_ops_in_dir(cwd, OsStr::new(leaf)))
 }

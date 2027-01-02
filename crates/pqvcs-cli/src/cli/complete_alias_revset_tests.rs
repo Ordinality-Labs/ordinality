@@ -9,8 +9,8 @@ use pqvcs_cli_test_support::TestDir as TempDir;
 
 use super::complete::{
     append_root_command_alias_candidates, classify_completion_scope_words,
-    complete_revisions_in_dir, rewrite_leading_command_alias, CompletionScope,
-    REVSET_FUNCTION_COMPLETIONS,
+    complete_revisions_in_dir, rewrite_leading_command_alias, split_revset_token_for_test,
+    CompletionScope, RevsetSplitForTest, REVSET_FUNCTION_COMPLETIONS,
 };
 use super::dispatch::{HelpLevel, NestedChild, StageOneMatch, TopCommand};
 use crate::run_in_process;
@@ -482,4 +482,272 @@ fn revision_completer_emits_all_builtin_revset_functions_and_layered_revset_alia
     assert!(outside_all.contains(&"my_work".to_owned()));
     assert!(outside_all.contains(&"trunk()".to_owned()));
     assert!(outside_all.contains(&"diff_contains(".to_owned()));
+}
+
+#[test]
+fn revset_token_splitter_handles_delimiters_offsets_colon_branches_and_suppression() {
+    let no_colon = |_: &str| false;
+
+    assert_eq!(
+        split_revset_token_for_test("ancestors(", no_colon),
+        RevsetSplitForTest::Complete {
+            prefix: "ancestors(",
+            leaf: ""
+        }
+    );
+    assert_eq!(
+        split_revset_token_for_test("ancestors(ma", no_colon),
+        RevsetSplitForTest::Complete {
+            prefix: "ancestors(",
+            leaf: "ma"
+        }
+    );
+    assert_eq!(
+        split_revset_token_for_test("main..fe", no_colon),
+        RevsetSplitForTest::Complete {
+            prefix: "main..",
+            leaf: "fe"
+        }
+    );
+    assert_eq!(
+        split_revset_token_for_test("main::", no_colon),
+        RevsetSplitForTest::Complete {
+            prefix: "main::",
+            leaf: ""
+        }
+    );
+    assert_eq!(
+        split_revset_token_for_test("mutable()&mi", no_colon),
+        RevsetSplitForTest::Complete {
+            prefix: "mutable()&",
+            leaf: "mi"
+        }
+    );
+    assert_eq!(
+        split_revset_token_for_test("mutable() & mi", no_colon),
+        RevsetSplitForTest::Complete {
+            prefix: "mutable() & ",
+            leaf: "mi"
+        }
+    );
+    assert_eq!(
+        split_revset_token_for_test("mutable()~ma", no_colon),
+        RevsetSplitForTest::Complete {
+            prefix: "mutable()~",
+            leaf: "ma"
+        }
+    );
+    assert_eq!(
+        split_revset_token_for_test("(main|fe", no_colon),
+        RevsetSplitForTest::Complete {
+            prefix: "(main|",
+            leaf: "fe"
+        }
+    );
+    assert_eq!(
+        split_revset_token_for_test("(fe", no_colon),
+        RevsetSplitForTest::Complete {
+            prefix: "(",
+            leaf: "fe"
+        }
+    );
+
+    // `~N` parent offsets stay intact, while set-difference `~` splits.
+    assert_eq!(
+        split_revset_token_for_test("main~1", no_colon),
+        RevsetSplitForTest::Complete {
+            prefix: "",
+            leaf: "main~1"
+        }
+    );
+    assert_eq!(
+        split_revset_token_for_test("main~12..fe", no_colon),
+        RevsetSplitForTest::Complete {
+            prefix: "main~12..",
+            leaf: "fe"
+        }
+    );
+    assert_eq!(
+        split_revset_token_for_test("main~1~ma", no_colon),
+        RevsetSplitForTest::Complete {
+            prefix: "main~1~",
+            leaf: "ma"
+        }
+    );
+    assert_eq!(
+        split_revset_token_for_test("mutable()~1a2b", no_colon),
+        RevsetSplitForTest::Complete {
+            prefix: "mutable()~",
+            leaf: "1a2b"
+        }
+    );
+
+    // Exact `::`-containing branch names are preserved; chained `::` still splits.
+    let has_ns_branch = |seg: &str| "ns::feat".starts_with(seg) || seg == "ns::feat~1";
+    assert_eq!(
+        split_revset_token_for_test("ns::f", has_ns_branch),
+        RevsetSplitForTest::Complete {
+            prefix: "",
+            leaf: "ns::f"
+        }
+    );
+    assert_eq!(
+        split_revset_token_for_test("ancestors(ns::f", has_ns_branch),
+        RevsetSplitForTest::Complete {
+            prefix: "ancestors(",
+            leaf: "ns::f"
+        }
+    );
+    assert_eq!(
+        split_revset_token_for_test("ns::feat::fe", has_ns_branch),
+        RevsetSplitForTest::Complete {
+            prefix: "ns::feat::",
+            leaf: "fe"
+        }
+    );
+
+    // Suppress inside unclosed string-arg functions and unclosed quotes.
+    for suppressed in [
+        "files(src",
+        "description(foo",
+        "author(alice",
+        "diff_contains(fn",
+        "after(7d",
+        "before(2026-01-01",
+        "bookmarks(ma",
+        "agent(run",
+        "ancestors(description(foo",
+        "description(\"foo",
+        "description('foo",
+        "\"unclosed",
+    ] {
+        assert_eq!(
+            split_revset_token_for_test(suppressed, no_colon),
+            RevsetSplitForTest::Suppress,
+            "expected Suppress for `{suppressed}`"
+        );
+    }
+
+    // Closed string-argument functions followed by operators resume completion.
+    assert_eq!(
+        split_revset_token_for_test("description(\"a | b\") & ma", no_colon),
+        RevsetSplitForTest::Complete {
+            prefix: "description(\"a | b\") & ",
+            leaf: "ma"
+        }
+    );
+}
+
+#[test]
+fn compound_revset_completion_preserves_prefixes_across_shells_locks_and_outside_repo() {
+    let dir = TempDir::new("complete-compound-revsets");
+    let keys_dir = dir.path().join("keys");
+    let home_dir = dir.path().join("home");
+    let config_dir = dir.path().join("config");
+    let outside_dir = dir.path().join("outside");
+    let repo_dir = dir.path().join("repo");
+    fs::create_dir_all(&home_dir).unwrap();
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::create_dir_all(&outside_dir).unwrap();
+    fs::create_dir_all(&repo_dir).unwrap();
+
+    let mut env = EnvGuard::new();
+    env.set("PQVCS_KEY_DIR", &keys_dir);
+    env.set("HOME", &home_dir);
+    env.set("ORD_CONFIG_HOME", &config_dir);
+    env.set("ORD_ALLOW_UNENCRYPTED_KEY", "1");
+
+    run_ok(&repo_dir, &["init", "--no-git"]);
+    fs::write(repo_dir.join("file.txt"), b"hello\n").unwrap();
+    run_ok(&repo_dir, &["save", "-m", "compound revset commit"]);
+    run_ok(&repo_dir, &["branch", "create", "feature/split"]);
+    run_ok(
+        &repo_dir,
+        &[
+            "config",
+            "set",
+            "--global",
+            "revset-alias.mine_work",
+            "mutable() & mine()",
+        ],
+    );
+
+    let vals = |token: &str| -> Vec<String> {
+        complete_revisions_in_dir(&repo_dir, OsStr::new(token))
+            .into_iter()
+            .map(|c| c.get_value().to_string_lossy().into_owned())
+            .collect()
+    };
+
+    assert!(vals("ancestors(").contains(&"ancestors(main".to_owned()));
+    assert!(vals("ancestors(ma").contains(&"ancestors(main".to_owned()));
+    assert!(vals("main..fe").contains(&"main..feature/split".to_owned()));
+    assert!(vals("main::").contains(&"main::feature/split".to_owned()));
+    assert!(vals("mutable()&mi").contains(&"mutable()&mine()".to_owned()));
+    assert!(vals("mutable() & mi").contains(&"mutable() & mine()".to_owned()));
+    assert!(vals("mutable()~ma").contains(&"mutable()~main".to_owned()));
+    assert!(vals("(fe").contains(&"(feature/split".to_owned()));
+
+    // `main~1` is a parent offset, not a set-difference boundary.
+    assert!(
+        !vals("main~1").iter().any(|v| v.starts_with("main~")),
+        "main~1 must not split at `~`"
+    );
+
+    // String-argument functions suppress revision candidates.
+    assert!(vals("description(foo").is_empty());
+    assert!(vals("files(src").is_empty());
+
+    // End-to-end across all five supported shells with empty stderr and exit 0.
+    for (shell, index) in [
+        ("bash", Some(3)),
+        ("zsh", Some(3)),
+        ("fish", None),
+        ("elvish", Some(3)),
+        ("powershell", None),
+    ] {
+        let out =
+            complete_in_process_shell(&repo_dir, shell, &["ord", "log", "-r", "main..fe"], index);
+        assert!(
+            out.contains("main..feature/split"),
+            "expected `main..feature/split` for {shell}, got: {out}"
+        );
+        let quoted = complete_in_process_shell(
+            &repo_dir,
+            shell,
+            &["ord", "log", "-r", "mutable() & mi"],
+            index,
+        );
+        assert!(
+            quoted.contains("mutable() & mine()"),
+            "expected `mutable() & mine()` for {shell}, got: {quoted}"
+        );
+    }
+
+    // Held `.ord/lock` and outside-repo still complete global aliases and built-in functions with prefix.
+    let lock_path = repo_dir.join(".ord").join("lock");
+    let lock_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    lock_file.lock().unwrap();
+    let locked_out = complete_in_process_shell(
+        &repo_dir,
+        "fish",
+        &["ord", "log", "-r", "ancestors(mi"],
+        None,
+    );
+    assert!(locked_out.contains("ancestors(mine()"));
+    assert!(locked_out.contains("ancestors(mine_work"));
+    drop(lock_file);
+
+    let outside_out = complete_in_process_shell(
+        &outside_dir,
+        "fish",
+        &["ord", "log", "-r", "mutable() & mi"],
+        None,
+    );
+    assert!(outside_out.contains("mutable() & mine()"));
+    assert!(outside_out.contains("mutable() & mine_work"));
 }
