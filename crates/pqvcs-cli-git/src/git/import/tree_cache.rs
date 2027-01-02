@@ -119,4 +119,27 @@ impl ParsedGitTreeCache {
             None => Ok(None),
         }
     }
+
+    /// Reads and parses `tree_id` from local Git storage via
+    /// [`CatFile::try_read_local`] without triggering a promisor lazy fetch.
+    ///
+    /// Returns `Ok(None)` when `tree_id` is absent locally.
+    pub(crate) fn get_or_parse_local(
+        &mut self,
+        reader: &mut CatFile,
+        format: ObjectFormat,
+        tree_id: &GitId,
+    ) -> Result<Option<Rc<[GitTreeEntry]>>, CliError> {
+        if let Some(cached) = self.entries.get(tree_id) {
+            return Ok(Some(Rc::clone(cached)));
+        }
+        let Some(body) = reader.try_read_local(tree_id, GitObjectType::Tree)? else {
+            return Ok(None);
+        };
+        #[cfg(debug_assertions)]
+        record_parsed_git_tree_miss();
+        let parsed: Rc<[GitTreeEntry]> = Rc::from(parse_tree(format, &body)?);
+        self.insert_parsed(tree_id, &parsed);
+        Ok(Some(parsed))
+    }
 }
