@@ -77,10 +77,10 @@ impl PreparedWrite {
     }
 }
 
-pub(super) struct TrackedWriter<'a> {
-    pub(super) file: &'a mut std::fs::File,
-    pub(super) written: usize,
-    pub(super) write_err: Option<std::io::Error>,
+pub(crate) struct TrackedWriter<'a> {
+    pub(crate) file: &'a mut std::fs::File,
+    pub(crate) written: usize,
+    pub(crate) write_err: Option<std::io::Error>,
 }
 
 impl std::io::Write for TrackedWriter<'_> {
@@ -102,6 +102,37 @@ impl std::io::Write for TrackedWriter<'_> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.file.flush()
     }
+}
+
+/// Streams a stored file (`Blob` or `FileManifest`) directly into `file`,
+/// reusing an already-fetched encoded payload when available and mapping write
+/// I/O failures to [`CliError::io`] separately from kernel errors.
+pub(crate) fn stream_object_to_file(
+    store: &dyn pqvcs_kernel::store::ObjectStore,
+    id: &pqvcs_kernel::hash::ObjectId,
+    encoded: Option<&[u8]>,
+    file: &mut std::fs::File,
+    display_path: &std::path::Path,
+) -> Result<(), CliError> {
+    let mut writer = TrackedWriter {
+        file,
+        written: 0,
+        write_err: None,
+    };
+    let stream_res = match encoded {
+        Some(bytes) => {
+            pqvcs_kernel::chunk::read_file_to_writer_from_encoded(store, id, bytes, &mut writer)
+        }
+        None => pqvcs_kernel::chunk::read_file_to_writer(store, id, &mut writer),
+    };
+    let write_err = writer.write_err;
+    if let Err(err) = stream_res {
+        if let Some(io_err) = write_err {
+            return Err(CliError::io(display_path, io_err));
+        }
+        return Err(err.into());
+    }
+    Ok(())
 }
 
 pub(super) struct BatchGuard(pub(super) VecDeque<PreparedWrite>);

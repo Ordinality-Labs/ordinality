@@ -16,7 +16,9 @@ use std::ffi::OsStr;
 use std::fs;
 #[cfg(unix)]
 use std::fs::File;
-use std::io::{self, Write};
+use std::io;
+#[cfg(not(unix))]
+use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
@@ -27,15 +29,13 @@ use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
 #[cfg(not(unix))]
 use pqvcs_cli_core::helpers::is_real_dir_metadata;
-use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::chunk::{read_file, read_file_from_encoded};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, EntryKind};
-use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 #[cfg(unix)]
-use rustix::fs::{mkdirat, openat, symlinkat, Dir, Mode as FsMode, OFlags};
+use rustix::fs::{mkdirat, openat, symlinkat, unlinkat, AtFlags, Dir, Mode as FsMode, OFlags};
 
 use self::listing::FoldedListing;
 use self::plan::{
@@ -52,7 +52,7 @@ use crate::wc::checkout::dir_cache::{
 #[cfg(unix)]
 use crate::wc::checkout::os_name;
 use crate::wc::checkout::plan::name_problem_for_platform;
-use crate::wc::checkout::{ancestors, split_last};
+use crate::wc::checkout::{ancestors, split_last, stream_object_to_file};
 use crate::wc::portable::{is_hfs_repository_alias, NameFolding};
 use crate::wc::state::Entry;
 
@@ -592,19 +592,15 @@ impl<'a> Materializer<'a> {
         Ok(())
     }
 
-    fn read_materialized_bytes(
+    fn read_symlink_target_bytes(
         store: &dyn ObjectStore,
         id: &ObjectId,
         prefetched: &HashMap<&ObjectId, Vec<u8>>,
     ) -> Result<Vec<u8>, KernelError> {
-        if let Some(encoded) = prefetched.get(id)
-            && encoded
-                .strip_prefix(Blob::TAG.name().as_bytes())
-                .is_some_and(|rest| rest.first() == Some(&0))
-        {
-            return Ok(Blob::decode(encoded)?.content);
+        match prefetched.get(id) {
+            Some(encoded) => read_file_from_encoded(store, id, encoded),
+            None => read_file(store, id),
         }
-        read_file(store, id)
     }
 
     fn create_or_replace(
@@ -636,14 +632,14 @@ impl<'a> Materializer<'a> {
         self.ensure_parents(rel)?;
         match entry.kind {
             EntryKind::File | EntryKind::Executable => {
-                let bytes = Self::read_materialized_bytes(store, &entry.target, prefetched)?;
                 let executable = entry.kind == EntryKind::Executable;
+                let encoded = prefetched.get(&entry.target).map(Vec::as_slice);
                 self.create_or_replace(rel, |this| {
-                    this.create_regular_file(rel, &bytes, executable)
+                    this.create_regular_file(store, rel, &entry.target, encoded, executable)
                 })?;
             }
             EntryKind::Symlink => {
-                let bytes = Self::read_materialized_bytes(store, &entry.target, prefetched)?;
+                let bytes = Self::read_symlink_target_bytes(store, &entry.target, prefetched)?;
                 self.create_or_replace(rel, |this| this.create_symlink(rel, &bytes))?;
             }
             EntryKind::Conflict | EntryKind::Submodule | EntryKind::Directory => {
@@ -656,8 +652,10 @@ impl<'a> Materializer<'a> {
 
     fn create_regular_file(
         &mut self,
+        store: &dyn ObjectStore,
         rel: &[u8],
-        bytes: &[u8],
+        target: &ObjectId,
+        encoded: Option<&[u8]>,
         executable: bool,
     ) -> Result<(), CliError> {
         #[cfg(unix)]
@@ -666,7 +664,7 @@ impl<'a> Materializer<'a> {
             let leaf_os = os_name(leaf).ok_or_else(|| unnameable_error(rel))?;
             let display = abs_path_or_root(self.root, rel);
             let mode: u32 = if executable { 0o755 } else { 0o644 };
-            let mut file = match self.dir_cache.resolve(self.root, parent)? {
+            let (mut file, unlink_parent_fd) = match self.dir_cache.resolve(self.root, parent)? {
                 DirLookup::Dir(parent_fd) => {
                     let fd = openat(
                         parent_fd,
@@ -679,26 +677,39 @@ impl<'a> Materializer<'a> {
                         FsMode::from_raw_mode(mode as _),
                     )
                     .map_err(|e| CliError::io(display.as_path(), io::Error::from(e)))?;
-                    File::from(fd)
+                    (File::from(fd), Some(parent_fd))
                 }
                 #[cfg(not(target_os = "linux"))]
                 DirLookup::SearchOnly => {
                     let abs = abs_path(self.root, rel).ok_or_else(|| unnameable_error(rel))?;
-                    fs::OpenOptions::new()
+                    let file = fs::OpenOptions::new()
                         .write(true)
                         .create_new(true)
                         .open(&abs)
-                        .map_err(|source| CliError::io(abs.as_path(), source))?
+                        .map_err(|source| CliError::io(abs.as_path(), source))?;
+                    (file, None)
                 }
                 DirLookup::Blocked(blocker) => return Err(ancestor_blocked_error(&blocker)),
                 DirLookup::Absent | DirLookup::Unnameable => return Err(unnameable_error(rel)),
             };
-            file.write_all(bytes)
-                .map_err(|source| CliError::io(display.as_path(), source))?;
-            if executable {
-                let perms = fs::Permissions::from_mode(mode);
-                file.set_permissions(perms)
-                    .map_err(|source| CliError::io(display.as_path(), source))?;
+            let res = stream_object_to_file(store, target, encoded, &mut file, display.as_path())
+                .and_then(|()| {
+                    if executable {
+                        let perms = fs::Permissions::from_mode(mode);
+                        file.set_permissions(perms)
+                            .map_err(|source| CliError::io(display.as_path(), source))
+                    } else {
+                        Ok(())
+                    }
+                });
+            drop(file);
+            if let Err(err) = res {
+                if let Some(parent_fd) = unlink_parent_fd {
+                    let _ = unlinkat(parent_fd, leaf_os, AtFlags::empty());
+                } else {
+                    let _ = fs::remove_file(&display);
+                }
+                return Err(err);
             }
             Ok(())
         }
@@ -711,8 +722,13 @@ impl<'a> Materializer<'a> {
                 .create_new(true)
                 .open(&abs)
                 .map_err(|source| CliError::io(abs.as_path(), source))?;
-            file.write_all(bytes)
-                .map_err(|source| CliError::io(abs.as_path(), source))
+            let res = stream_object_to_file(store, target, encoded, &mut file, abs.as_path());
+            drop(file);
+            if let Err(err) = res {
+                let _ = fs::remove_file(&abs);
+                return Err(err);
+            }
+            Ok(())
         }
     }
 
@@ -752,5 +768,7 @@ impl<'a> Materializer<'a> {
 
 #[cfg(test)]
 mod plan_tests;
+#[cfg(test)]
+mod streaming_tests;
 #[cfg(test)]
 mod tests;
