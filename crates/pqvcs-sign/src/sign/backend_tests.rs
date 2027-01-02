@@ -2,12 +2,12 @@
 use super::File;
 use super::{
     fs, io, name_bytes, open_regular_file, plan, sign_batch, sign_one, sign_with_env_and_mode,
-    verify_artifact, BatchOut, BufReader, HashArg, OsString, OutputMode, Path, PathBuf, Plan,
-    SignArgs, ToolError, SIGNATURE_SUFFIX,
+    BatchOut, BufReader, HashArg, OsString, OutputMode, Path, PathBuf, Plan, SignArgs, ToolError,
+    SIGNATURE_SUFFIX,
 };
 #[cfg(target_os = "linux")]
 use super::{write_and_place, ArtifactDigest, Canonical, OpenOptions, SignatureFile};
-use pqvcs_kernel::artifact::{read_signature_file, VerifyOptions};
+use pqvcs_kernel::artifact::{read_signature_file, verify_artifact, VerifyOptions};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 #[cfg(target_os = "linux")]
 use pqvcs_kernel::error::ArtifactError;
@@ -182,13 +182,11 @@ fn a_hard_link_failure_is_no_hard_links() {
     };
     let (key, _) = KeyPair::generate_exportable(Profile::Strict).unwrap();
     let args = args(false);
-    let mut input_file = open_regular_file(p.input).unwrap();
     let alg = super::hash_algorithm_from_arg(args.hash);
-    let (digest, length) =
-        ArtifactDigest::of_reader(alg, &mut BufReader::new(&mut input_file)).unwrap();
+    let (digest, length) = ArtifactDigest::of_reader(alg, &mut &b"app"[..]).unwrap();
     let bytes = SignatureFile::sign(
         &key,
-        digest,
+        digest.clone(),
         length,
         pqvcs_kernel::artifact::Claims::new(0).with_name(p.name.clone()),
     )
@@ -201,12 +199,13 @@ fn a_hard_link_failure_is_no_hard_links() {
     // EXDEV while the output directory stays writable.
     let tmp = tmp_dir.join("signature-tmp");
     let file = OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
         .open(&tmp)
         .unwrap();
     let err =
-        write_and_place(&p, &key, &args, &bytes, &tmp, file, &mut input_file, false).unwrap_err();
+        write_and_place(&p, &key, &args, &bytes, &digest, length, &tmp, file, false).unwrap_err();
     assert!(
         matches!(err, ToolError::NoHardLinks(ref o) if o == &out),
         "{err:?}"
