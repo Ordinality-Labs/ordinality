@@ -129,10 +129,10 @@ fn config_cache_rejects_empty_zero_filled_legacy_and_tail_truncated_inputs() {
         key: None,
     });
     let rendered = render_cache(&cache);
-    assert!(rendered.starts_with("format = 13\n") && rendered.ends_with("end = 1\n"));
+    assert!(rendered.starts_with("format = 14\n") && rendered.ends_with("end = 1\n"));
     assert!(parse_cache(rendered.as_bytes()).is_some());
 
-    // Round-trip every Normalization variant through format 13.
+    // Round-trip every Normalization variant through format 14.
     for norm in [
         pqvcs_cli_core::wc::portable::Normalization::None,
         pqvcs_cli_core::wc::portable::Normalization::Canonical,
@@ -140,21 +140,38 @@ fn config_cache_rejects_empty_zero_filled_legacy_and_tail_truncated_inputs() {
     ] {
         cache.config.normalization = norm;
         let text = render_cache(&cache);
-        let parsed = parse_cache(text.as_bytes()).expect("format 13 round-trip");
+        let parsed = parse_cache(text.as_bytes()).expect("format 14 round-trip");
         assert_eq!(parsed.config.normalization, norm);
     }
     cache.config.normalization = pqvcs_cli_core::wc::portable::Normalization::None;
 
-    // Empty, zero-filled, and legacy format-4..format-12 inputs are rejected.
+    // Round-trip every sparse_checkout_cone variant through format 14.
+    for cone in [None, Some(true), Some(false)] {
+        cache.config.sparse_checkout_cone = cone;
+        let text = render_cache(&cache);
+        let parsed = parse_cache(text.as_bytes()).expect("format 14 sparse_checkout_cone");
+        assert_eq!(parsed.config.sparse_checkout_cone, cone);
+    }
+    cache.config.sparse_checkout_cone = None;
+    let missing_cone = rendered
+        .lines()
+        .filter(|line| !line.starts_with("sparse_checkout_cone = "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert_ne!(missing_cone, rendered);
+    assert!(parse_cache(missing_cone.as_bytes()).is_none());
+
+    // Empty, zero-filled, and legacy format-4..format-13 inputs are rejected.
     assert!(parse_cache(b"").is_none());
     assert!(parse_cache(&vec![0u8; rendered.len()]).is_none());
     assert!(parse_cache(b"\0\0\0\n").is_none());
     let legacy_v4 = rendered
-        .replacen("format = 13\n", "format = 4\n", 1)
+        .replacen("format = 14\n", "format = 4\n", 1)
         .replacen("end = 1\n", "", 1);
     assert!(parse_cache(legacy_v4.as_bytes()).is_none());
-    for legacy in ["5", "6", "7", "8", "9", "10", "11", "12"] {
-        let legacy_text = rendered.replacen("format = 13\n", &format!("format = {legacy}\n"), 1);
+    for legacy in ["5", "6", "7", "8", "9", "10", "11", "12", "13"] {
+        let legacy_text = rendered.replacen("format = 14\n", &format!("format = {legacy}\n"), 1);
         assert!(
             parse_cache(legacy_text.as_bytes()).is_none(),
             "legacy format {legacy} must be rejected"
