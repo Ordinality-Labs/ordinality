@@ -18,9 +18,14 @@ use pqvcs_wire::hosted_enrollment::{
 };
 use serde_json::{json, Value};
 
+use super::iam_cache::{
+    load_iam_state_cached, pre_mint_client_credential, reconcile_or_resign_credential,
+    record_serial_commit, save_iam_state_cached,
+};
 use super::iam_helpers::{
     append_login_audit_best_effort, decode_fixed_hex, delete_expired_secret_files,
-    filter_authorized_repos, prune_expired_credentials, sanitize_identity_label,
+    filter_authorized_repos, merge_idp_and_scim_groups, prune_expired_credentials,
+    sanitize_identity_label,
 };
 pub use super::iam_helpers::{export_audit_jsonl, revoke_user_credential};
 pub(super) use super::iam_helpers::{
@@ -37,10 +42,7 @@ use super::oidc::{
     OidcGroupBinding,
 };
 use super::saml::{verify_saml_response, SamlConfig};
-use super::{
-    random_bytes, write_file, write_file_atomic, ApplianceCa, AwsLcKey, DEFAULT_CANCEL_EXPORT_MS,
-    DEFAULT_RETENTION_MS,
-};
+use super::{random_bytes, write_file, DEFAULT_CANCEL_EXPORT_MS, DEFAULT_RETENTION_MS};
 use crate::license::LicenseError;
 
 const IAM_STATE_LOCK_FILE: &str = ".iam-state.lock";
@@ -79,26 +81,23 @@ pub(super) fn with_iam_state_lock<T>(
     lock_file
         .lock()
         .map_err(|err| format!("lock IAM state {}: {err}", lock_path.display()))?;
+    #[cfg(test)]
+    let hold_start = std::time::Instant::now();
     let result = f();
+    #[cfg(test)]
+    super::iam_cache::record_lock_hold_ns(appliance_dir, hold_start.elapsed().as_nanos());
     drop(lock_file);
     result
 }
 
 /// Loads `iam-state.json` from `appliance_dir`.
 pub fn load_iam_state(appliance_dir: &Path) -> Result<ApplianceIamState, String> {
-    let path = appliance_dir.join(IAM_STATE_FILE);
-    let bytes = fs::read(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
-    let val: Value =
-        serde_json::from_slice(&bytes).map_err(|err| format!("parse {}: {err}", path.display()))?;
-    ApplianceIamState::from_json(&val)
+    load_iam_state_cached(appliance_dir)
 }
 
 /// Saves `iam-state.json` atomically to `appliance_dir`.
 pub fn save_iam_state(appliance_dir: &Path, state: &ApplianceIamState) -> Result<(), String> {
-    let path = appliance_dir.join(IAM_STATE_FILE);
-    let bytes = serde_json::to_vec_pretty(&state.to_json())
-        .map_err(|err| format!("serialize iam-state.json: {err}"))?;
-    write_file_atomic(&path, &bytes, false)
+    save_iam_state_cached(appliance_dir, state)
 }
 
 /// Registers an additional repository under an existing single-tenant appliance,
@@ -459,6 +458,7 @@ enum LockedExchangeOutcome {
         client_cert_der: Vec<u8>,
         client_key_pkcs8: Vec<u8>,
         expired_secret_files: Vec<String>,
+        unused_secret_file: Option<String>,
         audit_jsonl_file: String,
         audit_scope: [u8; 48],
     },
@@ -603,21 +603,6 @@ pub(super) fn exchange_saml_assertion(
     )
 }
 
-fn merge_idp_and_scim_groups(
-    state: &ApplianceIamState,
-    subject: &str,
-    email: Option<&str>,
-    idp_groups: &[String],
-) -> Vec<String> {
-    let mut merged = idp_groups.to_vec();
-    for g in state.scim_groups_for_user(subject, email) {
-        if !merged.iter().any(|existing| existing == &g) {
-            merged.push(g);
-        }
-    }
-    merged
-}
-
 fn mint_user_credential_for_identity(
     appliance_dir: &Path,
     snapshot: &ApplianceIamState,
@@ -713,19 +698,25 @@ fn mint_user_credential_for_identity(
         .map(|g| hosted_grant_name(*g).to_owned())
         .collect();
 
-    // Load appliance CA and generate per-user secret + P-256 keypair outside the IAM lock.
-    let ca_der = fs::read(appliance_dir.join("tls").join("ca.der"))
-        .map_err(|err| format!("read tls/ca.der: {err}"))?;
-    let ca_key_der = fs::read(appliance_dir.join("tls").join("ca.key.der"))
-        .map_err(|err| format!("read tls/ca.key.der: {err}"))?;
-    let ca = ApplianceCa::from_pkcs8_and_der("ordinality-appliance-ca", ca_der, &ca_key_der)?;
-    let peer_secret = random_bytes::<32>()?;
-    let client_key = AwsLcKey::generate()?;
+    // Load cached CA, reserve a candidate serial, sign the client leaf, and
+    // write the content-addressed user secret file outside the IAM lock.
     let sanitized_sub = sanitize_identity_label(&identity.subject);
+    let pre = pre_mint_client_credential(
+        appliance_dir,
+        snapshot.next_cert_serial,
+        identity.identity_prefix,
+        &sanitized_sub,
+        &snapshot.service_identity,
+        now_ms,
+        identity.cert_ttl_secs,
+    )?;
+    let peer_secret = pre.peer_secret;
+    let expires_at_ms = pre.expires_at_ms;
+    let cleanup_secret_rel = pre.secret_rel.clone();
 
     // Phase 3 (locked): serialize read-modify-write over iam-state.json,
-    // SCIM status re-check, seat quota enforcement, next_cert_serial, and service-config.json.
-    let outcome = with_iam_state_lock(appliance_dir, || {
+    // SCIM status re-check, seat quota enforcement, serial reconciliation, and service-config.json.
+    let locked_res = with_iam_state_lock(appliance_dir, || {
         let mut state = load_iam_state(appliance_dir)?;
         let lock_fallback_scope = primary_scope_digest(&state)?;
 
@@ -770,15 +761,16 @@ fn mint_user_credential_for_identity(
         }
 
         let active_subjects = active_oidc_subjects(&state, now_ms);
+        let active_seat_count = active_subjects.len() as u64;
         let max_seats = verified_license.payload().max_seats;
         let already_counted = active_subjects.contains(identity.subject.as_str())
             || matched_scim_id
                 .as_deref()
                 .is_some_and(|id| active_subjects.contains(id));
-        if !already_counted && (active_subjects.len() as u64) >= max_seats {
+        if !already_counted && active_seat_count >= max_seats {
             let err = LicenseError::QuotaExceeded {
                 resource: "seats",
-                active: active_subjects.len() as u64,
+                active: active_seat_count,
                 limit: max_seats,
             };
             return Ok(LockedExchangeOutcome::Denied {
@@ -789,28 +781,20 @@ fn mint_user_credential_for_identity(
             });
         }
 
-        let serial = state.next_cert_serial;
-        state.next_cert_serial = state.next_cert_serial.saturating_add(1);
-        let peer_identity = format!(
-            "{}-{sanitized_sub}-{serial}.{}",
-            identity.identity_prefix, state.service_identity
-        );
-
-        let not_before_secs = (now_ms / 1000).saturating_sub(60);
-        let not_after_secs = (now_ms / 1000).saturating_add(identity.cert_ttl_secs);
-        let expires_at_ms = not_after_secs.saturating_mul(1000);
-
-        let (client_cert_der, client_key_pkcs8, leaf_digest) = ca
-            .mint_short_lived_client_leaf_with_key(
-                &peer_identity,
-                serial,
-                not_before_secs,
-                not_after_secs,
-                client_key,
-            )?;
-        let leaf_digest_hex = hex::encode(leaf_digest);
-        let secret_rel = format!("secrets/users/{}.secret", &leaf_digest_hex[..16]);
-        write_file(&appliance_dir.join(&secret_rel), &peer_secret, true)?;
+        let (reconciled, mut serial_reservation) = reconcile_or_resign_credential(
+            appliance_dir,
+            &mut state,
+            &snapshot.service_identity,
+            identity.identity_prefix,
+            &sanitized_sub,
+            already_counted,
+            active_seat_count,
+            max_seats,
+            pre,
+        )?;
+        let peer_identity = reconciled.peer_identity;
+        let leaf_digest_hex = reconciled.leaf_digest_hex;
+        let secret_rel = reconciled.secret_rel;
 
         let repo_ids: Vec<String> = authorized_repos
             .iter()
@@ -860,21 +844,31 @@ fn mint_user_credential_for_identity(
             revoked_at_ms: None,
         });
         save_iam_state(appliance_dir, &state)?;
+        record_serial_commit(appliance_dir, state.next_cert_serial, reconciled.resigned);
+        serial_reservation.mark_committed();
 
         Ok(LockedExchangeOutcome::Accepted {
             peer_identity,
             leaf_digest_hex,
             repo_ids,
             expires_at_ms,
-            client_cert_der,
-            client_key_pkcs8,
+            client_cert_der: reconciled.cert_der,
+            client_key_pkcs8: reconciled.key_pkcs8,
             expired_secret_files,
+            unused_secret_file: reconciled.unused_secret_file,
             audit_jsonl_file: state.audit_jsonl_file,
             audit_scope,
         })
-    })?;
+    });
+    let outcome = match locked_res {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            let _ = fs::remove_file(appliance_dir.join(&cleanup_secret_rel));
+            return Err(err);
+        }
+    };
 
-    // Phase 4 (unlocked): delete expired secrets, append SIEM audit event, and format response.
+    // Phase 4 (unlocked): clean up unused/expired secrets, append SIEM audit event, format response.
     let (
         peer_identity,
         leaf_digest_hex,
@@ -889,6 +883,7 @@ fn mint_user_credential_for_identity(
             outcome,
             err,
         } => {
+            let _ = fs::remove_file(appliance_dir.join(&cleanup_secret_rel));
             append_login_audit_best_effort(
                 appliance_dir,
                 &audit_jsonl_file,
@@ -908,9 +903,13 @@ fn mint_user_credential_for_identity(
             client_cert_der,
             client_key_pkcs8,
             expired_secret_files,
+            unused_secret_file,
             audit_jsonl_file,
             audit_scope,
         } => {
+            if let Some(unused) = unused_secret_file {
+                let _ = fs::remove_file(appliance_dir.join(unused));
+            }
             delete_expired_secret_files(appliance_dir, &expired_secret_files);
             let exporter = shared_audit_exporter(appliance_dir, &audit_jsonl_file)?;
             exporter.append_governance_event(
