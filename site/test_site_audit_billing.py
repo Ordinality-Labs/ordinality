@@ -189,6 +189,50 @@ class SiteAuditBillingTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, f"build.mjs failed for {good_origin!r}: {proc.stderr}")
 
+    def test_commercial_billing_parity_detects_preview_mode_drift(self) -> None:
+        self.assertEqual(site_audit.audit_commercial_billing_parity(site_audit.REPO_ROOT), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            site_copy = self._copy_site(tmp)
+            (tmp_root / ".github" / "workflows").mkdir(parents=True)
+            (tmp_root / "deploy" / "appliance").mkdir(parents=True)
+            wf = tmp_root / ".github" / "workflows" / "site-deploy.yml"
+            wf.write_text(
+                "jobs:\n  deploy:\n    steps:\n      - run: node site/build.mjs\n",
+                encoding="utf-8",
+            )
+            (tmp_root / "deploy" / "appliance" / "README.md").write_text(
+                "Visit https://ordinality.dev/pricing/ for an automated 30-day Pilot trial "
+                "or Stripe Customer Portal at https://ordinality.dev/portal/.\n",
+                encoding="utf-8",
+            )
+            (tmp_root / "LICENSE-COMMERCIAL").write_text(
+                "For self-serve Pilot/Team licensing and renewals, visit "
+                "`https://ordinality.dev/pricing/` and `https://ordinality.dev/portal/`.\n",
+                encoding="utf-8",
+            )
+            (tmp_root / "SUPPORT.md").write_text(
+                "Online self-serve checkout on https://ordinality.dev/pricing/ is gated in "
+                "preview contact mode. Email enterprise@ordinality.dev.\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_commercial_billing_parity(tmp_root)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(any(err.startswith("deploy/appliance/README.md:1:") for err in errors), errors)
+            self.assertTrue(any(err.startswith("LICENSE-COMMERCIAL:1:") for err in errors), errors)
+
+            report = site_audit.run_audit(site_dir=site_copy, repo_root=tmp_root, skip_build=True)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["checks"]["commercial_billing_parity"], errors)
+
+            wf.write_text(
+                "jobs:\n  deploy:\n    steps:\n      - env:\n"
+                "          ORD_BILLING_ORIGIN: https://billing.ordinality.dev\n"
+                "        run: node site/build.mjs\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(site_audit.audit_commercial_billing_parity(tmp_root), [])
+
 
 if __name__ == "__main__":
     unittest.main()
