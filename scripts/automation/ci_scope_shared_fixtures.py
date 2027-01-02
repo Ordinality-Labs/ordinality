@@ -85,26 +85,32 @@ _WORKSPACE_PR_FIXTURES: tuple[tuple[str, dict[str, str]], ...] = (
 )
 
 _MANIFEST_STR_KEYS: tuple[str, ...] = (
-    "template_head_sha",
-    "workspace_base_sha",
-    "check_workflow_base_sha",
-    "check_workflow_text",
-    "workspace_docs_failed_sha",
-    "workspace_docs_head_sha",
+    "template_head_sha", "workspace_base_sha", "check_workflow_base_sha",
+    "check_workflow_text", "workspace_docs_failed_sha", "workspace_docs_head_sha",
 )
-_MANIFEST_DICT_KEYS: tuple[str, ...] = (
-    "workspace_pr_shas",
-    "check_workflow_pr_shas",
-)
-_REQUIRED_REPO_DIRS: tuple[str, ...] = (
-    "repo",
-    "workspace_repo",
-    "check_workflow_repo",
-    "workspace_docs_repo",
-)
-_REQUIRED_DATA_FILES: tuple[str, ...] = (
-    "workspace_graph_cache.json",
-)
+_MANIFEST_DICT_KEYS: tuple[str, ...] = ("workspace_pr_shas", "check_workflow_pr_shas")
+_REQUIRED_REPO_DIRS: tuple[str, ...] = ("repo", "workspace_repo", "check_workflow_repo", "workspace_docs_repo")
+_REQUIRED_DATA_FILES: tuple[str, ...] = ("workspace_graph_cache.json",)
+REFERENCED_REPO_PATHS_FILENAME = "referenced_repo_paths.json"
+
+
+def _decode_referenced_repo_paths(raw: Any) -> dict[Path, frozenset[str]] | None:
+    if not isinstance(raw, dict) or not raw:
+        return None
+    decoded: dict[Path, frozenset[str]] = {}
+    for key, values in raw.items():
+        if not isinstance(key, str) or not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            return None
+        decoded[ROOT / key if not Path(key).is_absolute() else Path(key)] = frozenset(values)
+    return decoded
+
+
+def _extract_referenced_repo_paths_map() -> dict[str, list[str]]:
+    try:
+        from scripts.automation.ci_scope_test_support import extract_all_referenced_repo_paths
+    except ModuleNotFoundError:
+        from ci_scope_test_support import extract_all_referenced_repo_paths
+    return extract_all_referenced_repo_paths(ROOT / "scripts" / "automation", repo_root=ROOT)
 
 
 def _load_ci_scope_graph_module() -> Any:
@@ -366,6 +372,7 @@ class _SharedCiScopeFixtures:
         self._workspace_graph: Any = None
         self._root_cargo_bytes: bytes | None = None
         self._tracked_non_crate_check_scopes: dict[str, dict[str, str]] | None = None
+        self._referenced_repo_paths_cache: dict[Path, frozenset[str]] = {}
         # Immutable read-only fixture paths/SHAs (shared-dir-backed or process-local).
         self._shared_dir_env: str | None = None
         self._shared_dir_path: Path | None = None
@@ -398,14 +405,11 @@ class _SharedCiScopeFixtures:
         self._helper_worker: subprocess.Popen[bytes] | None = None
         self._helper_addr: str | None = None
         self._helper_token: str | None = None
-        self._referenced_repo_paths_cache: dict[Path, frozenset[str]] = {}
 
     def _ensure_pid(self) -> None:
         pid = os.getpid()
         if pid != self._owner_pid:
-            # Forked child process: never reuse or clean up parent's temp dir or pipes.
-            # Preserve pure read-only in-memory caches (_workspace_graph, _root_cargo_bytes,
-            # _tracked_non_crate_check_scopes) and externally-owned shared-dir paths.
+            # Forked child: never reuse/clean up parent's temp dir or pipes; preserve read-only caches & shared paths.
             if self._tmp is not None:
                 self._tmp._finalizer.detach()
             self._owner_pid = pid
@@ -493,18 +497,11 @@ class _SharedCiScopeFixtures:
 
     def get_helper_worker(self) -> tuple[str, str]:
         self._ensure_pid()
-        if (
-            self._helper_worker is None
-            or self._helper_worker.poll() is not None
-            or self._helper_addr is None
-            or self._helper_token is None
-        ):
+        if self._helper_worker is None or self._helper_worker.poll() is not None or self._helper_addr is None or self._helper_token is None:
             token = secrets.token_hex(16)
             proc = subprocess.Popen(
                 [sys.executable, str(GRAPH_HELPER), "--serve-tcp", "127.0.0.1:0", "--auth-token", token],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
             assert proc.stdout is not None
             ready_line = proc.stdout.readline().decode("utf-8", errors="replace").strip()
@@ -542,6 +539,16 @@ class _SharedCiScopeFixtures:
 
     def get_referenced_repo_paths_cache(self) -> dict[Path, frozenset[str]]:
         self._ensure_pid()
+        if not self._referenced_repo_paths_cache:
+            shared = self._get_shared_dir_and_manifest()
+            if shared is not None:
+                try:
+                    loaded = json.loads((shared[0] / REFERENCED_REPO_PATHS_FILENAME).read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError, ValueError):
+                    loaded = None
+                decoded = _decode_referenced_repo_paths(loaded)
+                if decoded is not None:
+                    self._referenced_repo_paths_cache = decoded
         return self._referenced_repo_paths_cache
 
     def get_template_repo(self) -> tuple[Path, str]:
@@ -602,12 +609,8 @@ class _SharedCiScopeFixtures:
                 self._paths_from_shared_dir = True
             else:
                 ws_repo, _ = self.get_workspace_template_repo()
-                (
-                    self._check_workflow_template_repo,
-                    self._check_workflow_base_sha,
-                    self._check_workflow_text,
-                ) = _build_check_workflow_template_repo(
-                    ws_repo, self._ensure_tmp_dir() / "check_workflow_repo"
+                self._check_workflow_template_repo, self._check_workflow_base_sha, self._check_workflow_text = (
+                    _build_check_workflow_template_repo(ws_repo, self._ensure_tmp_dir() / "check_workflow_repo")
                 )
         return self._check_workflow_template_repo, self._check_workflow_base_sha, self._check_workflow_text
 
@@ -640,18 +643,10 @@ class _SharedCiScopeFixtures:
                 self._paths_from_shared_dir = True
             else:
                 ws_repo, _ = self.get_workspace_template_repo()
-                (
-                    self._workspace_docs_template_repo,
-                    self._workspace_docs_failed_sha,
-                    self._workspace_docs_head_sha,
-                ) = _build_workspace_docs_template_repo(
-                    ws_repo, self._ensure_tmp_dir() / "workspace_docs_repo"
+                self._workspace_docs_template_repo, self._workspace_docs_failed_sha, self._workspace_docs_head_sha = (
+                    _build_workspace_docs_template_repo(ws_repo, self._ensure_tmp_dir() / "workspace_docs_repo")
                 )
-        return (
-            self._workspace_docs_template_repo,
-            self._workspace_docs_failed_sha,
-            self._workspace_docs_head_sha,
-        )
+        return self._workspace_docs_template_repo, self._workspace_docs_failed_sha, self._workspace_docs_head_sha
 
     @staticmethod
     def _close_worker(worker: subprocess.Popen[bytes] | None) -> None:
@@ -696,7 +691,7 @@ atexit.register(_SHARED_FIXTURES.cleanup)
 
 
 def precompute_shared_ci_scope_fixtures(
-    *, workers: int = 1, include_tracked_non_crate_scopes: bool = True
+    *, workers: int = 1, include_tracked_non_crate_scopes: bool = True, include_referenced_repo_paths: bool = True
 ) -> Path | None:
     """Precompute immutable CI scope fixtures into a shared temp dir for parallel workers."""
     if not (shutil.which("git") and shutil.which("bash")):
@@ -727,9 +722,10 @@ def precompute_shared_ci_scope_fixtures(
             _, base_sha, wf_text = _populate_check_workflow_template_repo(wf_repo)
             return base_sha, wf_text, build_check_workflow_pr_shas(wf_repo, base_sha, wf_text, git)
 
-        pool_size = max(4, len(classify_shards) + 3)
+        pool_size = max(4, len(classify_shards) + (4 if include_referenced_repo_paths else 3))
         with concurrent.futures.ThreadPoolExecutor(max_workers=pool_size) as executor:
             graph_future = executor.submit(_build_graph_cache)
+            ref_paths_future = executor.submit(_extract_referenced_repo_paths_map) if include_referenced_repo_paths else None
             shard_futures = [
                 executor.submit(_classify_shard_with_temp_worker, s, mode="check", include_metadata=True)
                 for s in classify_shards
@@ -756,22 +752,23 @@ def precompute_shared_ci_scope_fixtures(
             if include_tracked_non_crate_scopes:
                 classified = [row for fut in shard_futures for row in fut.result()]
                 tracked_scopes = dict(zip(tracked, classified, strict=True))
+            referenced_paths_raw = ref_paths_future.result() if ref_paths_future is not None else None
 
         if tracked_scopes is not None:
             (target_dir / "tracked_non_crate_check_scopes.json").write_text(
                 json.dumps(tracked_scopes, separators=(",", ":")), encoding="utf-8"
             )
+        if referenced_paths_raw is not None:
+            (target_dir / REFERENCED_REPO_PATHS_FILENAME).write_text(
+                json.dumps(referenced_paths_raw, separators=(",", ":")), encoding="utf-8"
+            )
 
         manifest = {
-            "version": SHARED_FIXTURES_MANIFEST_VERSION,
-            "template_head_sha": template_head_sha,
-            "workspace_base_sha": workspace_base_sha,
-            "workspace_pr_shas": workspace_pr_shas,
-            "check_workflow_base_sha": check_workflow_base_sha,
-            "check_workflow_text": check_workflow_text,
+            "version": SHARED_FIXTURES_MANIFEST_VERSION, "template_head_sha": template_head_sha,
+            "workspace_base_sha": workspace_base_sha, "workspace_pr_shas": workspace_pr_shas,
+            "check_workflow_base_sha": check_workflow_base_sha, "check_workflow_text": check_workflow_text,
             "check_workflow_pr_shas": check_workflow_pr_shas,
-            "workspace_docs_failed_sha": workspace_docs_failed_sha,
-            "workspace_docs_head_sha": workspace_docs_head_sha,
+            "workspace_docs_failed_sha": workspace_docs_failed_sha, "workspace_docs_head_sha": workspace_docs_head_sha,
         }
         (target_dir / SHARED_FIXTURES_MANIFEST_FILENAME).write_text(
             json.dumps(manifest, separators=(",", ":")), encoding="utf-8"
@@ -784,6 +781,10 @@ def precompute_shared_ci_scope_fixtures(
         _SHARED_FIXTURES._root_cargo_bytes = root_cargo_bytes
         if tracked_scopes is not None:
             _SHARED_FIXTURES._tracked_non_crate_check_scopes = tracked_scopes
+        if referenced_paths_raw is not None:
+            decoded_refs = _decode_referenced_repo_paths(referenced_paths_raw)
+            if decoded_refs is not None:
+                _SHARED_FIXTURES._referenced_repo_paths_cache = decoded_refs
         return target_dir
     except Exception:
         shutil.rmtree(target_dir, ignore_errors=True)
