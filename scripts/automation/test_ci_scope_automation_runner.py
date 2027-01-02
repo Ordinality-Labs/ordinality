@@ -8,30 +8,20 @@ import unittest
 from pathlib import Path
 
 try:
+    from scripts.automation.ci_scope_automation_head_test import CiScopeAutomationHeadMixin
     from scripts.automation.ci_scope_test_support import (
-        CHECK_WORKFLOW,
-        CiScopeTestBase,
-        ROOT,
-        SCRIPT,
-        ZERO_OID,
-        extract_referenced_repo_paths,
-        git,
+        CHECK_WORKFLOW, CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, extract_referenced_repo_paths, git,
     )
     from scripts.automation import path_maps
 except ModuleNotFoundError:
+    from ci_scope_automation_head_test import CiScopeAutomationHeadMixin
     from ci_scope_test_support import (
-        CHECK_WORKFLOW,
-        CiScopeTestBase,
-        ROOT,
-        SCRIPT,
-        ZERO_OID,
-        extract_referenced_repo_paths,
-        git,
+        CHECK_WORKFLOW, CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, extract_referenced_repo_paths, git,
     )
     import path_maps
 
 
-class CiScopeAutomationRunnerTest(CiScopeTestBase):
+class CiScopeAutomationRunnerTest(CiScopeAutomationHeadMixin, CiScopeTestBase):
     _bindings_cache: dict[Path, dict[str, frozenset[str]]] = {}
     _resolved_automation_dir: Path = (ROOT / "scripts" / "automation").resolve()
     def test_classify_stdin_newly_classified_automation_paths(self) -> None:
