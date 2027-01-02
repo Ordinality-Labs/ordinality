@@ -254,7 +254,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ruleset_sync.py": ("test_required_checks",),
     ".github/workflows/linux-neovim-plugin.yml": (
         "test_ci_scope_visual_tools",
-        "test_gha_sccache_and_scoped_caches",
+        "test_gha_sccache_and_scoped_caches", "test_neovim_workflow_checksum",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
         "test_workflow_permissions",
