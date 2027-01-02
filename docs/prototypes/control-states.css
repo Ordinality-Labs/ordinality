@@ -33,6 +33,7 @@
     :where(
       .btn, .btn-primary, .btn.outline, .btn-sm, .btn-xs, .btn-full, .btn-confirm, .btn-ghost, .btn-outline,
       .btn-hunk, .btn-hunk-revert, .btn-hunk-stage, .btn-graph-cmd, .btn-patch-cmd, .btn-patch-cmd-primary,
+      .ids-hunk-btn,
       .al-btn-primary, .command-run-btn, .doctor-toggle-btn, .doctor-cmd-btn, .workspace-selector-btn,
       .workspace-switch-btn, .reset-repo-btn, .pr-checks-summary-btn, .pr-line-comment-btn,
       .pr-inline-submit-btn, .pr-inline-cancel-btn, .dry-run-jump-btn, .dry-run-file-btn, .diff-tool-btn,
@@ -54,7 +55,7 @@
 
   :where(
     :where(
-      .btn-primary, .al-btn-primary, .ord-btn-primary, .sandbox-btn.primary
+      .btn-primary, .al-btn-primary, .ord-btn-primary, .sandbox-btn.primary, .ids-hunk-btn-primary
     ):hover:not(:disabled):not([aria-disabled="true"])
   ) {
     background-color: var(--cobalt-hover);
@@ -68,6 +69,7 @@
       .commands button, .switch button, .system-picker button,
       .btn-primary, .btn-sm, .btn-xs, .btn-full, .btn-confirm, .btn-ghost, .btn-outline,
       .btn-hunk, .btn-hunk-revert, .btn-hunk-stage, .btn-graph-cmd, .btn-patch-cmd, .btn-patch-cmd-primary,
+      .ids-hunk-btn, .ids-hunk-btn-primary,
       .al-btn-primary, .command-run-btn, .doctor-toggle-btn, .doctor-cmd-btn, .workspace-selector-btn,
       .workspace-switch-btn, .reset-repo-btn, .pr-checks-summary-btn, .pr-line-comment-btn,
       .pr-inline-submit-btn, .pr-inline-cancel-btn, .dry-run-jump-btn, .dry-run-file-btn, .diff-tool-btn,
@@ -88,6 +90,7 @@
     :where(
       .btn, .btn.outline, .btn-sm, .btn-xs, .btn-full, .btn-confirm, .btn-ghost, .btn-outline,
       .btn-hunk, .btn-hunk-revert, .btn-hunk-stage, .btn-graph-cmd, .btn-patch-cmd, .btn-patch-cmd-primary,
+      .ids-hunk-btn,
       .command-run-btn, .doctor-toggle-btn, .doctor-cmd-btn, .workspace-selector-btn,
       .workspace-switch-btn, .reset-repo-btn, .pr-checks-summary-btn, .pr-line-comment-btn,
       .pr-inline-submit-btn, .pr-inline-cancel-btn, .dry-run-jump-btn, .dry-run-file-btn, .diff-tool-btn,
@@ -108,7 +111,7 @@
 
   :where(
     :where(
-      .btn-primary, .al-btn-primary, .ord-btn-primary, .sandbox-btn.primary
+      .btn-primary, .al-btn-primary, .ord-btn-primary, .sandbox-btn.primary, .ids-hunk-btn-primary
     ):active:not(:disabled):not([aria-disabled="true"])
   ) {
     background-color: var(--control-primary-active-bg);
@@ -121,6 +124,7 @@
     :where(
       .btn-primary, .btn.outline, .btn-sm, .btn-xs, .btn-full, .btn-confirm, .btn-ghost, .btn-outline,
       .btn-hunk, .btn-hunk-revert, .btn-hunk-stage, .btn-graph-cmd, .btn-patch-cmd, .btn-patch-cmd-primary,
+      .ids-hunk-btn, .ids-hunk-btn-primary,
       .al-btn-primary, .command-run-btn, .doctor-toggle-btn, .doctor-cmd-btn, .workspace-selector-btn,
       .workspace-switch-btn, .reset-repo-btn, .pr-checks-summary-btn, .pr-line-comment-btn,
       .pr-inline-submit-btn, .pr-inline-cancel-btn, .dry-run-jump-btn, .dry-run-file-btn, .diff-tool-btn,
@@ -195,7 +199,7 @@
       .affected-file-btn, .affected-file-row, .queue-item-btn, .key-select-btn, .matrix-cell-btn,
       .tree-card-btn, .tree-card, .tree-node, .ord-tree-btn, .log-tree-node, .dag-node,
       .action-card-select, .pr-list-item, .ord-sig-profile-card, .ord-stage-card, .stage-card,
-      .ref-card, .history-item
+      .ref-card, .history-item, .stat-box-btn, .attestation-row-btn
     ):hover:not(:disabled):not([aria-disabled="true"])
   ) {
     background-color: var(--control-hover-bg);
@@ -211,7 +215,7 @@
       .affected-file-btn, .affected-file-row, .queue-item-btn, .key-select-btn, .matrix-cell-btn,
       .tree-card-btn, .tree-card, .tree-node, .ord-tree-btn, .log-tree-node, .dag-node,
       .action-card-select, .pr-list-item, .ord-sig-profile-card, .ord-stage-card, .stage-card,
-      .ref-card, .history-item
+      .ref-card, .history-item, .stat-box-btn, .attestation-row-btn
     ):focus-visible
   ) {
     outline: var(--focus-ring-width) solid var(--focus-ring-color);
@@ -226,7 +230,7 @@
       .affected-file-btn, .affected-file-row, .queue-item-btn, .key-select-btn, .matrix-cell-btn,
       .tree-card-btn, .tree-card, .tree-node, .ord-tree-btn, .log-tree-node, .dag-node,
       .action-card-select, .pr-list-item, .ord-sig-profile-card, .ord-stage-card, .stage-card,
-      .ref-card, .history-item
+      .ref-card, .history-item, .stat-box-btn, .attestation-row-btn
     ):active:not(:disabled):not([aria-disabled="true"])
   ) {
     background-color: var(--control-active-bg);
@@ -243,7 +247,7 @@
       .affected-file-btn, .affected-file-row, .queue-item-btn, .key-select-btn, .matrix-cell-btn,
       .tree-card-btn, .tree-card, .tree-node, .ord-tree-btn, .log-tree-node, .dag-node,
       .action-card-select, .pr-list-item, .ord-sig-profile-card, .ord-stage-card, .stage-card,
-      .ref-card, .history-item
+      .ref-card, .history-item, .stat-box-btn, .attestation-row-btn
     ):where([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active, .is-selected):not(:disabled):not([aria-disabled="true"])
   ) {
     background-color: var(--cobalt-tint);
@@ -334,6 +338,7 @@
       .btn, .tab, .pill-control, .icon-btn, .input-control,
       .btn-primary, .btn.outline, .btn-sm, .btn-xs, .btn-full, .btn-confirm, .btn-ghost, .btn-outline,
       .btn-hunk, .btn-hunk-revert, .btn-hunk-stage, .btn-graph-cmd, .btn-patch-cmd, .btn-patch-cmd-primary,
+      .ids-hunk-btn, .ids-hunk-btn-primary, .stat-box-btn, .attestation-row-btn,
       .al-btn-primary, .command-run-btn, .doctor-toggle-btn, .doctor-cmd-btn, .workspace-selector-btn,
       .workspace-switch-btn, .reset-repo-btn, .pr-checks-summary-btn, .pr-line-comment-btn,
       .pr-inline-submit-btn, .pr-inline-cancel-btn, .dry-run-jump-btn, .dry-run-file-btn, .diff-tool-btn,
