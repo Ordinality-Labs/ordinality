@@ -5998,7 +5998,7 @@ jobs:
         id: npm_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/AppData/Local/npm-cache
+          path: ${{ runner.temp }}/npm-cache
           key: node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-${{ hashFiles('editors/vscode/package-lock.json') }}
           restore-keys: |
             node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-
@@ -6016,6 +6016,8 @@ jobs:
       - name: Test and package VS Code extension
         working-directory: editors/vscode
         shell: pwsh
+        env:
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-cache
         run: |
           npm ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -6030,7 +6032,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
-          path: ~/AppData/Local/npm-cache
+          path: ${{ runner.temp }}/npm-cache
           key: ${{ steps.npm_cache.outputs.cache-primary-key }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
