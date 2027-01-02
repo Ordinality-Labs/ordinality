@@ -5,7 +5,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::app::{App, Tab, TabLoadState};
-use crate::model::short_id;
+use crate::app_log_preview::LogStatPreview;
+use crate::model::{short_id, DiffFile};
 use crate::sanitize::sanitize_display;
 use crate::theme::Theme;
 
@@ -112,10 +113,134 @@ pub(crate) fn build_log_detail_lines<'a>(app: &'a App, theme: &Theme) -> Vec<Lin
                 detail_lines.push(Line::from(sanitize_display(desc_line)));
             }
         }
+        append_log_stat_lines(&mut detail_lines, app, &rev.revision, theme);
     } else {
         detail_lines.push(Line::from("No revisions found."));
     }
     detail_lines
+}
+
+fn change_badge_and_color(change: &str, theme: &Theme) -> (String, ratatui::style::Color) {
+    match change {
+        "added" | "A" => ("A".to_owned(), theme.success),
+        "deleted" | "removed" | "D" => ("D".to_owned(), theme.error),
+        "modified" | "M" => ("M".to_owned(), theme.warning),
+        "renamed" | "R" => ("R".to_owned(), theme.accent),
+        other => (sanitize_display(other).into_owned(), theme.muted),
+    }
+}
+
+fn build_log_stat_file_line<'a>(file: &DiffFile, theme: &Theme) -> Line<'a> {
+    let (badge, badge_color) = change_badge_and_color(&file.change, theme);
+    let mut spans = vec![
+        Span::raw("  "),
+        Span::styled(
+            format!("[{badge}] "),
+            Style::default()
+                .fg(badge_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(sanitize_display(&file.path).into_owned()),
+    ];
+    if let Some(old_path) = file.old_path.as_deref().filter(|p| !p.is_empty()) {
+        spans.push(Span::styled(
+            format!(" (from {})", sanitize_display(old_path)),
+            Style::default().fg(theme.muted),
+        ));
+    }
+    if file.binary {
+        spans.push(Span::styled(" (binary)", Style::default().fg(theme.muted)));
+    } else {
+        spans.push(Span::styled(" (", Style::default().fg(theme.muted)));
+        spans.push(Span::styled(
+            format!("+{}", file.insertions.unwrap_or(0)),
+            Style::default().fg(theme.success),
+        ));
+        spans.push(Span::styled("/", Style::default().fg(theme.muted)));
+        spans.push(Span::styled(
+            format!("-{}", file.deletions.unwrap_or(0)),
+            Style::default().fg(theme.error),
+        ));
+        spans.push(Span::styled(")", Style::default().fg(theme.muted)));
+    }
+    Line::from(spans)
+}
+
+fn append_log_stat_lines<'a>(
+    detail_lines: &mut Vec<Line<'a>>,
+    app: &'a App,
+    selected_revision: &str,
+    theme: &Theme,
+) {
+    match &app.log_stat_preview {
+        LogStatPreview::Loaded { revision, data } if revision == selected_revision => {
+            detail_lines.push(Line::from(""));
+            let file_count = data.summary.files;
+            let file_word = if file_count == 1 { "file" } else { "files" };
+            detail_lines.push(Line::from(vec![
+                Span::styled(
+                    "Changed Files ",
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("({file_count} {file_word}, "),
+                    Style::default().fg(theme.muted),
+                ),
+                Span::styled(
+                    format!("+{}", data.summary.insertions),
+                    Style::default().fg(theme.success),
+                ),
+                Span::styled("/", Style::default().fg(theme.muted)),
+                Span::styled(
+                    format!("-{}", data.summary.deletions),
+                    Style::default().fg(theme.error),
+                ),
+                Span::styled("):", Style::default().fg(theme.muted)),
+            ]));
+            if data.files.is_empty() {
+                detail_lines.push(Line::from(Span::styled(
+                    "  (no file changes)",
+                    Style::default().fg(theme.muted),
+                )));
+            } else {
+                for file in &data.files {
+                    detail_lines.push(build_log_stat_file_line(file, theme));
+                }
+            }
+        }
+        LogStatPreview::Error { revision, message } if revision == selected_revision => {
+            detail_lines.push(Line::from(""));
+            detail_lines.push(Line::from(Span::styled(
+                "Changed Files:",
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            detail_lines.push(Line::from(Span::styled(
+                format!("  Error: {}", sanitize_display(message)),
+                Style::default().fg(theme.error),
+            )));
+        }
+        _ if matches!(
+            &app.log_stat_preview,
+            LogStatPreview::Loading { revision } if revision == selected_revision
+        ) || app.is_log_stat_loading() =>
+        {
+            detail_lines.push(Line::from(""));
+            detail_lines.push(Line::from(vec![
+                Span::styled(
+                    "Changed Files: ",
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("Loading...", Style::default().fg(theme.muted)),
+            ]));
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn build_agent_detail_lines<'a>(app: &'a App, theme: &Theme) -> Vec<Line<'a>> {

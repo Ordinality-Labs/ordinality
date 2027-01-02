@@ -314,6 +314,15 @@ pub(crate) fn build_op_diff_patch_args(from: &str, to: Option<&str>) -> Vec<Stri
     args
 }
 
+pub(crate) fn build_show_stat_args(revision: &str) -> Vec<String> {
+    vec![
+        "show".to_owned(),
+        "--stat".to_owned(),
+        "--".to_owned(),
+        revision.to_owned(),
+    ]
+}
+
 pub(crate) fn build_op_restore_args(op: &str, dry_run: bool) -> Vec<String> {
     let mut args = vec!["op".to_owned(), "restore".to_owned()];
     if dry_run {
