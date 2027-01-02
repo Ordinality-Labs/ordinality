@@ -1,12 +1,11 @@
 //! Pipelined chunk hashing, preparation, and bounded window batching for
 //! [`super::store_file`] and [`super::store_file_reader`].
 
-use std::collections::HashSet;
 use std::io;
 
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
-use crate::object::{chunk_header, CHUNK_HEADER_LEN};
+use crate::object::chunk_header;
 use crate::store::{ObjectStore, PreparedObject, StoreBatchPool};
 
 use super::cdc::{OwnedChunkWindow, ReaderCdc};
@@ -78,176 +77,67 @@ fn put_prepared_batch_reclaim_with(
 const PREPARED_WINDOW_MAX_BYTES: u64 = 8 << 20;
 
 mod buffer_pool;
-use buffer_pool::ChunkBufferPool;
+mod window_batcher;
+use window_batcher::PreparedWindowBatcher;
 
-/// Deduplicates hashed chunks against the store and current window before
-/// encoding, then flushes bounded windows on the calling thread.
-struct PreparedWindowBatcher<'a> {
-    store: &'a dyn ObjectStore,
-    alg: HashAlgorithm,
-    window_objects: Vec<PreparedObject>,
-    window_seen: HashSet<ObjectId>,
-    window_bytes: u64,
-    chunks: Vec<(ObjectId, u64)>,
-    pool: ChunkBufferPool,
-}
-
-impl<'a> PreparedWindowBatcher<'a> {
-    fn new(store: &'a dyn ObjectStore, alg: HashAlgorithm) -> Self {
-        Self {
-            store,
-            alg,
-            window_objects: Vec::with_capacity(MAX_BATCH_CHUNKS),
-            window_seen: HashSet::with_capacity(MAX_BATCH_CHUNKS),
-            window_bytes: 0,
-            chunks: Vec::new(),
-            pool: ChunkBufferPool::default(),
-        }
-    }
-
-    fn take_buffer(&mut self) -> Vec<u8> {
-        self.pool.take()
-    }
-
-    fn flush(&mut self) -> Result<(), KernelError> {
-        if self.window_objects.is_empty() {
-            return Ok(());
-        }
-        let objects = std::mem::replace(
-            &mut self.window_objects,
-            Vec::with_capacity(MAX_BATCH_CHUNKS),
-        );
-        let (_ids, reclaimed) = put_prepared_batch_reclaim_with(self.store, self.alg, objects)?;
-        self.pool.recycle_all(reclaimed);
-        self.window_seen.clear();
-        self.window_bytes = 0;
-        Ok(())
-    }
-
-    fn push(&mut self, id: ObjectId, content: &[u8], len: u64) -> Result<(), KernelError> {
-        self.push_inner(id, content, len, true)
-    }
-
-    fn push_deferred(&mut self, id: ObjectId, content: &[u8], len: u64) -> Result<(), KernelError> {
-        self.push_inner(id, content, len, false)
-    }
-
-    fn push_inner(
-        &mut self,
-        id: ObjectId,
-        content: &[u8],
-        len: u64,
-        auto_flush: bool,
-    ) -> Result<(), KernelError> {
-        let duplicate = self.window_seen.contains(&id) || self.store.contains(&id)?;
-        if !duplicate {
-            let over_count = self.window_objects.len() >= MAX_BATCH_CHUNKS;
-            let over_bytes =
-                auto_flush && self.window_bytes.saturating_add(len) > PREPARED_WINDOW_MAX_BYTES;
-            if !self.window_objects.is_empty() && (over_count || over_bytes) {
-                self.flush()?;
-            }
-            let header = chunk_header(content.len())?;
-            let needed = CHUNK_HEADER_LEN.saturating_add(content.len());
-            let mut bytes = self.pool.take();
-            if bytes.capacity() == 0 {
-                bytes.reserve_exact(needed);
-            } else {
-                bytes.reserve(needed);
-            }
-            bytes.extend_from_slice(&header);
-            bytes.extend_from_slice(content);
-            self.window_seen.insert(id.clone());
-            self.window_objects
-                .push(PreparedObject::new_validated(id.clone(), bytes));
-            self.window_bytes = self.window_bytes.saturating_add(len);
-        }
-        self.chunks.push((id, len));
-        if auto_flush && self.window_objects.len() >= MAX_BATCH_CHUNKS {
-            self.flush()?;
-        }
-        Ok(())
-    }
-
-    fn push_prepared(&mut self, prepared: PreparedObject, len: u64) -> Result<(), KernelError> {
-        let duplicate =
-            self.window_seen.contains(prepared.id()) || self.store.contains(prepared.id())?;
-        let id = if duplicate {
-            let (id, bytes) = prepared.into_parts();
-            self.pool.recycle(bytes);
-            id
-        } else {
-            let id = prepared.id().clone();
-            if !self.window_objects.is_empty()
-                && (self.window_objects.len() >= MAX_BATCH_CHUNKS
-                    || self.window_bytes.saturating_add(len) > PREPARED_WINDOW_MAX_BYTES)
-            {
-                self.flush()?;
-            }
-            self.window_seen.insert(id.clone());
-            self.window_objects.push(prepared);
-            self.window_bytes = self.window_bytes.saturating_add(len);
-            id
-        };
-        self.chunks.push((id, len));
-        if self.window_objects.len() >= MAX_BATCH_CHUNKS {
-            self.flush()?;
-        }
-        Ok(())
-    }
-
-    fn finish(mut self) -> Result<Vec<(ObjectId, u64)>, KernelError> {
-        self.flush()?;
-        Ok(self.chunks)
-    }
-}
-
-/// Streams chunks from `cdc` serially on the calling thread by hashing
-/// borrowed slices via [`hash_chunk`], avoiding duplicate chunk allocations
-/// while preserving direct `put` for single-chunk manifests.
+/// Streams chunks from `cdc` serially on the calling thread in bounded
+/// windows, hashing borrowed slices via [`hash_chunk`] and issuing one
+/// `contains_batch` probe per window while preserving direct `put` for
+/// single-chunk manifests.
 pub(super) fn store_reader_chunks_serial<R: io::Read>(
     store: &dyn ObjectStore,
     alg: HashAlgorithm,
     cdc: &mut ReaderCdc<R>,
 ) -> Result<Vec<(ObjectId, u64)>, KernelError> {
-    let buffered_before = cdc.buffered_len();
-    let Some(first_slice) = cdc.next_chunk_slice()? else {
-        return Ok(Vec::new());
-    };
-    let first_len = u64::try_from(first_slice.len())
-        .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
     let mut batcher = PreparedWindowBatcher::new(store, alg);
-    if first_slice.len() < buffered_before {
-        let first_id = hash_chunk(alg, first_slice)?;
-        batcher.push(first_id, first_slice, first_len)?;
-    } else {
-        let first_encoded = encode_chunk(first_slice)?;
-        match cdc.next_chunk_slice()? {
-            None => {
-                let id = store.put(&first_encoded)?;
-                if id.alg() != alg {
-                    return Err(KernelError::InvalidParams(
-                        "the store's hash algorithm differs from the one requested",
-                    ));
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(MAX_BATCH_CHUNKS);
+    let mut is_first_window = true;
+
+    while cdc.prepare_window(MAX_BATCH_CHUNKS, PREPARED_WINDOW_MAX_BYTES, &mut ranges)? {
+        if is_first_window {
+            is_first_window = false;
+            if let &[(offset, length)] = ranges.as_slice() {
+                let (content, len) = slice_chunk(cdc.active_slice(), offset, length)?;
+                if cdc.is_at_eof() {
+                    let encoded = encode_chunk(content)?;
+                    let id = store.put(&encoded)?;
+                    if id.alg() != alg {
+                        return Err(KernelError::InvalidParams(
+                            "the store's hash algorithm differs from the one requested",
+                        ));
+                    }
+                    return Ok(vec![(id, len)]);
                 }
-                return Ok(vec![(id, first_len)]);
-            }
-            Some(second_slice) => {
-                let second_len = u64::try_from(second_slice.len())
-                    .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
-                let second_id = hash_chunk(alg, second_slice)?;
-                let first_prepared = prepare_encoded_chunk(alg, first_encoded);
-                batcher.push_prepared(first_prepared, first_len)?;
-                batcher.push(second_id, second_slice, second_len)?;
+                if cdc.buffered_len() == 0 {
+                    let first_encoded = encode_chunk(content)?;
+                    cdc.fill_at_least(1)?;
+                    if cdc.buffered_len() == 0 {
+                        let id = store.put(&first_encoded)?;
+                        if id.alg() != alg {
+                            return Err(KernelError::InvalidParams(
+                                "the store's hash algorithm differs from the one requested",
+                            ));
+                        }
+                        return Ok(vec![(id, len)]);
+                    }
+                    let first_prepared = prepare_encoded_chunk(alg, first_encoded);
+                    batcher.push_prepared_window(vec![(first_prepared, len)])?;
+                    continue;
+                }
             }
         }
+
+        let buf = cdc.active_slice();
+        let mut hashed = Vec::with_capacity(ranges.len());
+        for &(offset, length) in &ranges {
+            let (content, len) = slice_chunk(buf, offset, length)?;
+            let id = hash_chunk(alg, content)?;
+            hashed.push((id, content, len));
+        }
+        batcher.push_slice_window(hashed, true)?;
+        batcher.flush()?;
     }
-    while let Some(slice) = cdc.next_chunk_slice()? {
-        let len = u64::try_from(slice.len())
-            .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
-        let id = hash_chunk(alg, slice)?;
-        batcher.push(id, slice, len)?;
-    }
+
     batcher.finish()
 }
 
@@ -301,7 +191,7 @@ pub(super) fn store_reader_chunks_parallel<R: io::Read>(
                         return Ok(vec![(id, len)]);
                     }
                     let first_prepared = prepare_encoded_chunk(alg, first_encoded);
-                    batcher.push_prepared(first_prepared, len)?;
+                    batcher.push_prepared_window(vec![(first_prepared, len)])?;
                     continue;
                 }
             }
@@ -323,9 +213,7 @@ pub(super) fn store_reader_chunks_parallel<R: io::Read>(
                     Ok((id, content, len))
                 },
             )?;
-            for (id, content, len) in hashed {
-                batcher.push(id, content, len)?;
-            }
+            batcher.push_slice_window(hashed, true)?;
             return batcher.finish();
         }
 
@@ -362,10 +250,12 @@ pub(super) fn store_reader_chunks_parallel<R: io::Read>(
         )?;
 
         let (prev_window, prev_ids) = handle.finish()?;
+        let mut items = Vec::with_capacity(prev_window.ranges.len());
         for (id, &(offset, length)) in prev_ids.into_iter().zip(&prev_window.ranges) {
             let (content, len) = slice_chunk(&prev_window.buffer, offset, length)?;
-            batcher.push_deferred(id, content, len)?;
+            items.push((id, content, len));
         }
+        batcher.push_slice_window(items, false)?;
 
         let OwnedChunkWindow {
             buffer: prev_buf,
@@ -395,15 +285,28 @@ pub(super) fn store_reader_chunks_parallel<R: io::Read>(
 pub fn store_chunks_serial<'a>(
     store: &dyn ObjectStore,
     alg: HashAlgorithm,
-    chunks_iter: impl Iterator<Item = Result<(&'a [u8], u64), KernelError>>,
+    mut chunks_iter: impl Iterator<Item = Result<(&'a [u8], u64), KernelError>>,
 ) -> Result<Vec<(ObjectId, u64)>, KernelError> {
     let mut batcher = PreparedWindowBatcher::new(store, alg);
-    for chunk_res in chunks_iter {
-        let (content, len) = chunk_res?;
-        let id = hash_chunk(alg, content)?;
-        batcher.push(id, content, len)?;
+    let mut window: Vec<(usize, &'a [u8], u64)> = Vec::with_capacity(MAX_BATCH_CHUNKS);
+    let mut next_idx: usize = 0;
+
+    loop {
+        let (_, iter_err) = fill_slice_window(&mut chunks_iter, &mut next_idx, &mut window);
+        if window.is_empty() {
+            return iter_err.map_or_else(|| batcher.finish(), Err);
+        }
+        let mut hashed = Vec::with_capacity(window.len());
+        for &(_, content, len) in &window {
+            let id = hash_chunk(alg, content)?;
+            hashed.push((id, content, len));
+        }
+        if let Some(err) = iter_err {
+            return Err(err);
+        }
+        batcher.push_slice_window(hashed, true)?;
+        batcher.flush()?;
     }
-    batcher.finish()
 }
 
 /// Hashes, deduplicates, and stores owned pre-encoded chunks serially without
@@ -412,14 +315,44 @@ pub fn store_chunks_serial<'a>(
 pub fn store_owned_chunks_serial(
     store: &dyn ObjectStore,
     alg: HashAlgorithm,
-    chunks_iter: impl Iterator<Item = Result<(Vec<u8>, u64), KernelError>>,
+    mut chunks_iter: impl Iterator<Item = Result<(Vec<u8>, u64), KernelError>>,
 ) -> Result<Vec<(ObjectId, u64)>, KernelError> {
     let mut batcher = PreparedWindowBatcher::new(store, alg);
-    for chunk_res in chunks_iter {
-        let (encoded, len) = chunk_res?;
-        let prepared = prepare_encoded_chunk(alg, encoded);
-        batcher.push_prepared(prepared, len)?;
+    let mut window: Vec<(PreparedObject, u64)> = Vec::with_capacity(MAX_BATCH_CHUNKS);
+
+    loop {
+        window.clear();
+        let mut window_bytes: u64 = 0;
+        let mut iter_err: Option<KernelError> = None;
+
+        while window.len() < MAX_BATCH_CHUNKS {
+            if !window.is_empty() && window_bytes >= PREPARED_WINDOW_MAX_BYTES {
+                break;
+            }
+            match chunks_iter.next() {
+                Some(Ok((encoded, len))) => {
+                    window_bytes = window_bytes.saturating_add(len);
+                    window.push((prepare_encoded_chunk(alg, encoded), len));
+                }
+                Some(Err(err)) => {
+                    iter_err = Some(err);
+                    break;
+                }
+                None => break,
+            }
+        }
+
+        if let Some(err) = iter_err {
+            return Err(err);
+        }
+        if window.is_empty() {
+            break;
+        }
+        let items = std::mem::replace(&mut window, Vec::with_capacity(MAX_BATCH_CHUNKS));
+        batcher.push_prepared_window(items)?;
+        batcher.flush()?;
     }
+
     batcher.finish()
 }
 
@@ -557,9 +490,7 @@ where
         if let Some(err) = iter_err {
             return Err(err);
         }
-        for (id, content, len) in hashed {
-            batcher.push(id, content, len)?;
-        }
+        batcher.push_slice_window(hashed, true)?;
         batcher.flush()
     };
 
@@ -622,9 +553,11 @@ where
             // Finish window N before checking any iterator error from window N+1
             // so lower-index worker errors always take precedence.
             let (prev_window, prev_ids) = handle.finish()?;
+            let mut items = Vec::with_capacity(prev_window.len());
             for (id, &(_, content, len)) in prev_ids.into_iter().zip(&prev_window) {
-                batcher.push_deferred(id, content, len)?;
+                items.push((id, content, len));
             }
+            batcher.push_slice_window(items, false)?;
 
             if !next_window.is_empty() {
                 let to_submit = std::mem::replace(&mut next_window, prev_window);
@@ -740,9 +673,7 @@ where
             if let Some(err) = iter_err {
                 return Err(err);
             }
-            for (prepared, len) in prepared_window {
-                batcher.push_prepared(prepared, len)?;
-            }
+            batcher.push_prepared_window(prepared_window)?;
             batcher.flush()?;
         } else if let Some(err) = iter_err {
             return Err(err);

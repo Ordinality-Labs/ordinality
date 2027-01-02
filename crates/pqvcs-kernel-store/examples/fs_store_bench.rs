@@ -365,8 +365,104 @@ fn bench_packed_miss_and_batch_ingest(runs: usize) -> Result<(), Box<dyn std::er
     Ok(())
 }
 
+fn bench_window_workloads(runs: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let params = ChunkerParams::default();
+    let files = make_large_files(8, 2 << 20);
+
+    let mut cold_times = Vec::with_capacity(runs);
+    let mut warm_times = Vec::with_capacity(runs);
+
+    for iter in 0..runs {
+        let dir = BenchDir::new("window-ingest", iter)?;
+        let store = FsStore::new(&dir.0, HashAlgorithm::Sha384);
+
+        let t_cold = Instant::now();
+        let cold_batch = store.batch();
+        for data in &files {
+            store_file(&cold_batch, HashAlgorithm::Sha384, data, &params)?;
+        }
+        cold_batch.finish()?;
+        cold_times.push(t_cold.elapsed());
+
+        let t_warm = Instant::now();
+        let warm_batch = store.batch();
+        for data in &files {
+            store_file(&warm_batch, HashAlgorithm::Sha384, data, &params)?;
+        }
+        warm_batch.finish()?;
+        warm_times.push(t_warm.elapsed());
+    }
+
+    let cold_med = median(cold_times);
+    let warm_med = median(warm_times);
+    println!(
+        "{:<34} | median: {:>8.2} ms",
+        "cold 8 x 2 MiB batch store_file",
+        cold_med.as_secs_f64() * 1_000.0
+    );
+    println!(
+        "{:<34} | median: {:>8.2} ms",
+        "warm 8 x 2 MiB batch store_file",
+        warm_med.as_secs_f64() * 1_000.0
+    );
+
+    for count in [256usize, 1_024usize] {
+        let dir = BenchDir::new("contains-batch", count)?;
+        let store = FsStore::new(&dir.0, HashAlgorithm::Sha384);
+        seed_packed_store(&store, 4, 64)?;
+
+        let loose_count = count / 4;
+        let mut ids = Vec::with_capacity(count);
+        for i in 0..loose_count {
+            let encoded = Blob {
+                content: format!("contains-batch-loose-{count}-{i}").into_bytes(),
+            }
+            .encode()?;
+            ids.push(store.put(&encoded)?);
+        }
+        for i in loose_count..count {
+            let encoded = Blob {
+                content: format!("contains-batch-miss-{count}-{i}").into_bytes(),
+            }
+            .encode()?;
+            ids.push(ObjectId::of_encoded(HashAlgorithm::Sha384, &encoded));
+        }
+        let id_refs: Vec<&ObjectId> = ids.iter().collect();
+
+        let mut fs_times = Vec::with_capacity(runs);
+        let mut batch_times = Vec::with_capacity(runs);
+        for _ in 0..runs {
+            let t_fs = Instant::now();
+            let fs_res = store.contains_batch(&id_refs)?;
+            fs_times.push(t_fs.elapsed());
+
+            let batch = store.batch();
+            let t_batch = Instant::now();
+            let batch_res = batch.contains_batch(&id_refs)?;
+            batch_times.push(t_batch.elapsed());
+            if fs_res != batch_res {
+                return Err("FsStoreBatch::contains_batch diverged from FsStore".into());
+            }
+        }
+        let fs_med = median(fs_times);
+        let batch_med = median(batch_times);
+        println!(
+            "{:<34} | FsStore: {:>7.2} ms | FsStoreBatch: {:>7.2} ms",
+            format!("contains_batch ({count} IDs)"),
+            fs_med.as_secs_f64() * 1_000.0,
+            batch_med.as_secs_f64() * 1_000.0
+        );
+    }
+
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runs = 3;
+    if env::args().any(|arg| arg == "--window-bench") {
+        println!("FsStore window & contains_batch benchmark (median of {runs} runs, SHA-384):");
+        return bench_window_workloads(runs);
+    }
     if env::args().any(|arg| arg == "--packed-miss") {
         println!("FsStore packed miss & batch ingest benchmark (median of {runs} runs, SHA-384):");
         return bench_packed_miss_and_batch_ingest(runs);
