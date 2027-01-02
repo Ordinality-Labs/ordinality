@@ -10,21 +10,48 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use super::VerifyAttestationArgs;
 use crate::bundle::{verify_bundle_rfc3161_timestamp, PqBundle};
 use crate::error::ToolError;
-use crate::json::{parse_json, JsonValue, JsonWriter};
+use crate::json::{JsonObject, JsonSink, JsonValue};
 use crate::oidc::{
     check_witnessed_time_within_oidc_window, verify_oidc_attestation_text_with_tsa_keys,
-    JwksResolver, VerifiedOidcAttestation,
+    verify_oidc_attestation_value_with_tsa_keys, JwksResolver, VerifiedOidcAttestation,
 };
-use crate::revocation::{load_revocation_manifest, parse_and_verify_manifest, RevocationManifest};
+use crate::revocation::{load_revocation_manifest, verify_manifest_value, RevocationManifest};
 use crate::rfc3161::TrustedTsaKeys;
-use crate::tlog::{verify_tlog_proof_json_for_statement, VerifiedTlogProof};
-use crate::verify::key_ids_from_args;
+use crate::tlog::{verify_tlog_proof_value_for_statement, VerifiedTlogProof};
+use crate::verify::{key_ids_from_args, parse_key_id};
+
+pub(super) fn provisional_dsse_signer_key_id(
+    envelope: &JsonValue,
+    pins: &[KeyId],
+) -> Option<KeyId> {
+    let sigs = envelope.as_object()?.get("signatures")?.as_array()?;
+    for entry in sigs {
+        let Some(keyid_str) = entry
+            .as_object()
+            .and_then(|o| o.get("keyid"))
+            .and_then(JsonValue::as_str)
+        else {
+            continue;
+        };
+        let Ok(key_id) = parse_key_id(keyid_str) else {
+            continue;
+        };
+        if pins.is_empty() || pins.contains(&key_id) {
+            return Some(key_id);
+        }
+    }
+    None
+}
+
+pub(super) enum DsseOidcInput<'a> {
+    Embedded(&'a JsonValue),
+    ExternalText { path: &'a Path, text: String },
+}
 
 pub(super) struct PreparedDsseOidc<'a> {
     pub(super) resolver: JwksResolver,
     pub(super) issuer: &'a str,
-    pub(super) att_text: String,
-    pub(super) att_label_path: &'a Path,
+    pub(super) input: DsseOidcInput<'a>,
 }
 
 pub(super) fn verify_dsse_oidc(
@@ -33,15 +60,25 @@ pub(super) fn verify_dsse_oidc(
     tsa_keys: Option<&Arc<TrustedTsaKeys>>,
     allow_parallel: bool,
 ) -> Result<VerifiedOidcAttestation, ToolError> {
-    let att = verify_oidc_attestation_text_with_tsa_keys(
-        prepared.att_label_path,
-        &prepared.att_text,
-        &prepared.resolver,
-        prepared.issuer,
-        args.oidc_repo.as_deref(),
-        tsa_keys,
-        allow_parallel,
-    )?;
+    let att = match &prepared.input {
+        DsseOidcInput::Embedded(value) => verify_oidc_attestation_value_with_tsa_keys(
+            value,
+            &prepared.resolver,
+            prepared.issuer,
+            args.oidc_repo.as_deref(),
+            tsa_keys,
+            allow_parallel,
+        )?,
+        DsseOidcInput::ExternalText { path, text } => verify_oidc_attestation_text_with_tsa_keys(
+            path,
+            text,
+            &prepared.resolver,
+            prepared.issuer,
+            args.oidc_repo.as_deref(),
+            tsa_keys,
+            allow_parallel,
+        )?,
+    };
     if let Some(want_sub) = args.oidc_subject.as_deref() {
         let matches_sub = att.subject.as_deref() == Some(want_sub);
         let matches_email = att.email.as_deref() == Some(want_sub);
@@ -59,33 +96,30 @@ pub(super) fn verify_dsse_oidc(
     Ok(att)
 }
 
-pub(super) fn build_default_slsa_predicate(
+pub(super) fn write_default_slsa_predicate<S: JsonSink>(
+    obj: &mut JsonObject<'_, S>,
     repo: Option<&str>,
     revision: Option<&str>,
     run: Option<&str>,
-) -> Result<JsonValue, ToolError> {
-    let mut w = JsonWriter::new();
-    w.object(|obj| {
-        obj.field_object("buildDefinition", |bd| {
-            bd.field_str(
-                "buildType",
-                "https://ordinality.dev/buildtypes/pqvcs-sign/v1",
-            );
-            bd.field_object("externalParameters", |ep| {
-                ep.field_opt_str("repository", repo);
-                ep.field_opt_str("revision", revision);
-            });
-        });
-        obj.field_object("runDetails", |rd| {
-            rd.field_object("builder", |b| {
-                b.field_str("id", "https://ordinality.dev/pqvcs-sign/v1");
-            });
-            rd.field_object("metadata", |m| {
-                m.field_opt_str("invocationId", run);
-            });
+) {
+    obj.field_object("buildDefinition", |bd| {
+        bd.field_str(
+            "buildType",
+            "https://ordinality.dev/buildtypes/pqvcs-sign/v1",
+        );
+        bd.field_object("externalParameters", |ep| {
+            ep.field_opt_str("repository", repo);
+            ep.field_opt_str("revision", revision);
         });
     });
-    parse_json(&w.into_string()).map_err(ToolError::Attestation)
+    obj.field_object("runDetails", |rd| {
+        rd.field_object("builder", |b| {
+            b.field_str("id", "https://ordinality.dev/pqvcs-sign/v1");
+        });
+        rd.field_object("metadata", |m| {
+            m.field_opt_str("invocationId", run);
+        });
+    });
 }
 
 pub(super) fn parse_tlog_root(raw: Option<&str>) -> Result<Option<String>, ToolError> {
@@ -107,10 +141,10 @@ pub(super) fn verify_embedded_revocation(
     bundle: &PqBundle,
     args: &VerifyAttestationArgs,
 ) -> Result<Option<RevocationManifest>, ToolError> {
-    match bundle.revocation_manifest_json() {
-        Some(rev_json) => {
+    match bundle.verification_material.revocation_manifest.as_ref() {
+        Some(rev_val) => {
             let authorities = key_ids_from_args(&args.revocation_authorities);
-            let rev = parse_and_verify_manifest(&rev_json, &authorities).map_err(|reason| {
+            let rev = verify_manifest_value(rev_val, &authorities).map_err(|reason| {
                 ToolError::RevocationManifest {
                     path: args.bundle.clone(),
                     reason,
@@ -157,11 +191,11 @@ pub(super) fn verify_dsse_tlog(
     tlog_root: Option<&str>,
 ) -> Result<Option<VerifiedTlogProof>, ToolError> {
     let require_tlog = tlog_key.is_some() || tlog_root.is_some();
-    match bundle.tlog_proof_json() {
-        Some(tlog_json) => {
+    match bundle.verification_material.tlog_proof.as_ref() {
+        Some(tlog_val) => {
             let statement_id = ObjectId::of_encoded(stmt_hash_alg, payload_bytes);
-            Ok(Some(verify_tlog_proof_json_for_statement(
-                &tlog_json,
+            Ok(Some(verify_tlog_proof_value_for_statement(
+                tlog_val,
                 payload_bytes,
                 &statement_id,
                 tlog_key,
