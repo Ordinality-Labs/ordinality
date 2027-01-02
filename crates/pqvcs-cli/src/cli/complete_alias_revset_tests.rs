@@ -483,3 +483,171 @@ fn revision_completer_emits_all_builtin_revset_functions_and_layered_revset_alia
     assert!(outside_all.contains(&"trunk()".to_owned()));
     assert!(outside_all.contains(&"diff_contains(".to_owned()));
 }
+
+#[test]
+fn lazy_alias_loading_preserves_exact_output_across_shells() {
+    let dir = TempDir::new("complete-lazy-aliases-shells");
+    let keys_dir = dir.path().join("keys");
+    let home_dir = dir.path().join("home");
+    let config_dir = dir.path().join("config");
+    let repo_dir = dir.path().join("repo");
+    fs::create_dir_all(&home_dir).unwrap();
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::create_dir_all(&repo_dir).unwrap();
+
+    let mut env = EnvGuard::new();
+    env.set("PQVCS_KEY_DIR", &keys_dir);
+    env.set("HOME", &home_dir);
+    env.set("ORD_CONFIG_HOME", &config_dir);
+
+    run_ok(&repo_dir, &["init", "--no-git"]);
+    fs::write(repo_dir.join("file.txt"), b"hello\n").unwrap();
+    run_ok(&repo_dir, &["save", "-m", "lazy alias commit"]);
+    run_ok(&repo_dir, &["branch", "create", "feature/lazy-branch"]);
+    run_ok(
+        &repo_dir,
+        &["config", "set", "--global", "alias.ll", "log -n 10"],
+    );
+    run_ok(
+        &repo_dir,
+        &[
+            "config",
+            "set",
+            "--local",
+            "alias.localonly",
+            "status --no-snapshot",
+        ],
+    );
+
+    let shells: [(&str, Option<usize>, Option<usize>); 4] = [
+        ("bash", Some(1), Some(2)),
+        ("zsh", Some(1), Some(2)),
+        ("fish", None, None),
+        ("powershell", None, None),
+    ];
+
+    for (shell, root_idx, arg_idx) in shells {
+        // 1. Root alias suggestions include both global and local aliases alongside built-ins.
+        let root_l = complete_in_process_shell(&repo_dir, shell, &["ord", "l"], root_idx);
+        assert!(
+            root_l.contains("ll"),
+            "expected global alias `ll` in {shell} root completion: {root_l}"
+        );
+        assert!(
+            root_l.contains("localonly"),
+            "expected local alias `localonly` in {shell} root completion: {root_l}"
+        );
+        assert!(
+            root_l.contains("log"),
+            "expected built-in `log` in {shell} root completion: {root_l}"
+        );
+        if matches!(shell, "fish" | "powershell") {
+            assert!(
+                root_l.contains("ll\talias: log -n 10"),
+                "expected formatted alias help for `ll` in {shell}: {root_l}"
+            );
+            assert!(
+                root_l.contains("localonly\talias: status --no-snapshot"),
+                "expected formatted alias help for `localonly` in {shell}: {root_l}"
+            );
+        } else if shell == "zsh" {
+            assert!(
+                root_l.contains("ll:alias: log -n 10"),
+                "expected zsh alias help for `ll`: {root_l}"
+            );
+        }
+
+        // 2. Multi-token alias expansion completes target flags and dynamic values.
+        let ll_flags =
+            complete_in_process_shell(&repo_dir, shell, &["ord", "ll", "--rev"], arg_idx);
+        assert!(
+            ll_flags.contains("--revision"),
+            "expected `--revision` from multi-token alias `ll` in {shell}: {ll_flags}"
+        );
+        let ll_rev_idx = arg_idx.map(|i| i.saturating_add(1));
+        let ll_rev = complete_in_process_shell(
+            &repo_dir,
+            shell,
+            &["ord", "ll", "-r", "feature/la"],
+            ll_rev_idx,
+        );
+        assert!(
+            ll_rev.contains("feature/lazy-branch"),
+            "expected dynamic branch completion from `ord ll -r` in {shell}: {ll_rev}"
+        );
+
+        // 3. Root global flag completion returns global flags without user aliases.
+        let root_flags = complete_in_process_shell(&repo_dir, shell, &["ord", "--"], root_idx);
+        assert!(
+            root_flags.contains("--json"),
+            "expected `--json` in {shell} root global flag completion: {root_flags}"
+        );
+        assert!(
+            root_flags.contains("--repository"),
+            "expected `--repository` in {shell} root global flag completion: {root_flags}"
+        );
+        assert!(
+            !root_flags.contains("localonly"),
+            "user aliases must not appear in {shell} root global flag completion: {root_flags}"
+        );
+
+        // 4. Built-in command completion returns subcommand flags cleanly across all shells.
+        let status_flags =
+            complete_in_process_shell(&repo_dir, shell, &["ord", "status", "--"], arg_idx);
+        assert!(
+            status_flags.contains("--no-snapshot"),
+            "expected `--no-snapshot` in {shell} built-in `status` completion: {status_flags}"
+        );
+        assert!(
+            !status_flags.contains("localonly"),
+            "user aliases must not appear in {shell} built-in `status` completion: {status_flags}"
+        );
+    }
+
+    // Holding `.ord/lock` must not impede built-in command flag completion.
+    let lock_path = repo_dir.join(".ord").join("lock");
+    let lock_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    lock_file.lock().unwrap();
+    for (shell, arg_idx) in [
+        ("bash", Some(2)),
+        ("zsh", Some(2)),
+        ("fish", None),
+        ("powershell", None),
+    ] {
+        let locked_status =
+            complete_in_process_shell(&repo_dir, shell, &["ord", "status", "--"], arg_idx);
+        assert!(
+            locked_status.contains("--no-snapshot"),
+            "expected `--no-snapshot` under active lock for {shell}: {locked_status}"
+        );
+    }
+    drop(lock_file);
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_leading_token_skips_alias_rewrite_without_panicking() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = TempDir::new("complete-non-utf8-leading");
+    let mut env = EnvGuard::new();
+    env.set("COMPLETE", "fish");
+    env.remove("_CLAP_COMPLETE_INDEX");
+
+    let bad_token = OsStr::from_bytes(b"\xffinvalid");
+    let raw_args = vec![
+        OsString::from("ord"),
+        OsString::from("--"),
+        OsString::from("ord"),
+        bad_token.to_os_string(),
+        OsString::from("--"),
+    ];
+    let mut stdout = Vec::new();
+    let handled =
+        super::complete::try_handle_env_completion_in_process(&raw_args, dir.path(), &mut stdout);
+    assert!(handled);
+}
