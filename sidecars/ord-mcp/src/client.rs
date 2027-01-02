@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 
 use serde_json::Value;
@@ -52,17 +52,33 @@ pub struct OrdSuccess {
     pub data: Value,
 }
 
-/// Cooperative and preemptive cancellation handle for a single spawned `ord` subprocess.
+/// Cooperative and preemptive cancellation handle for a single spawned `ord` subprocess,
+/// with optional child handles that inherit cancellation and termination.
 #[derive(Debug, Default)]
 pub struct ProcessHandle {
     cancelled: AtomicBool,
     child: Mutex<Option<Child>>,
+    children: Mutex<Vec<Weak<ProcessHandle>>>,
 }
 
 impl ProcessHandle {
     /// Creates a fresh uncancelled process handle.
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// Creates a child handle linked to this parent handle so `cancel` and
+    /// `terminate_and_reap` propagate to every active child handle.
+    pub(crate) fn child_handle(&self) -> Arc<Self> {
+        let child = Self::new();
+        let mut guard = self.children.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_cancelled() {
+            child.cancelled.store(true, Ordering::Release);
+            return child;
+        }
+        guard.retain(|weak| weak.strong_count() > 0);
+        guard.push(Arc::downgrade(&child));
+        child
     }
 
     /// Returns `true` if cancellation or shutdown has been requested.
@@ -84,10 +100,18 @@ impl ProcessHandle {
     }
 
     /// Marks the handle cancelled and immediately kills any attached child process
-    /// without blocking to reap it (the owning worker thread reaps it on unwind).
+    /// (and all registered child handles) without blocking to reap them.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
         self.kill_child();
+        let children: Vec<Arc<ProcessHandle>> = {
+            let mut guard = self.children.lock().unwrap_or_else(|e| e.into_inner());
+            guard.retain(|weak| weak.strong_count() > 0);
+            guard.iter().filter_map(Weak::upgrade).collect()
+        };
+        for child_handle in children {
+            child_handle.cancel();
+        }
     }
 
     /// Immediately kills any attached child process without marking the request
@@ -100,7 +124,8 @@ impl ProcessHandle {
     }
 
     /// Marks the handle cancelled and immediately kills and reaps any attached child
-    /// process. Used during cancellation and clean shutdown so no orphan process survives.
+    /// process and all registered child handles. Used during cancellation and clean
+    /// shutdown so no orphan process survives.
     pub fn terminate_and_reap(&self) {
         self.cancelled.store(true, Ordering::Release);
         let child = {
@@ -110,6 +135,15 @@ impl ProcessHandle {
         if let Some(mut child) = child {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        let children: Vec<Arc<ProcessHandle>> = {
+            let mut guard = self.children.lock().unwrap_or_else(|e| e.into_inner());
+            let live = guard.iter().filter_map(Weak::upgrade).collect();
+            guard.clear();
+            live
+        };
+        for child_handle in children {
+            child_handle.terminate_and_reap();
         }
     }
 
