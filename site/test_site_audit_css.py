@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import os
+import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -397,6 +400,59 @@ class SiteAuditCssTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(site_audit.audit_undefined_css_vars(site_copy), [])
+
+    def test_marketing_build_prunes_workbench_control_states_selectors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("ORD_BILLING_")}
+            env["ORD_ALLOW_SHALLOW_LASTMOD"] = "1"
+            env["ORD_SKIP_STANDALONE_WRITE"] = "1"
+            proc = subprocess.run(
+                ["node", str(site_copy / "build.mjs")],
+                cwd=tmp,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"build.mjs failed: {proc.stderr or proc.stdout}")
+
+            public_dir = site_copy / "dist" / "public"
+            marketing_files = [
+                public_dir / "index.html",
+                public_dir / "how-it-works" / "index.html",
+                public_dir / "try" / "index.html",
+                public_dir / "pricing" / "index.html",
+                public_dir / "portal" / "index.html",
+                public_dir / "docs" / "index.html",
+                public_dir / "status" / "index.html",
+                public_dir / "404.html",
+            ]
+            for html_path in marketing_files:
+                html = html_path.read_text(encoding="utf-8")
+                style_match = re.search(r"<style>([\s\S]*?)</style>", html)
+                self.assertIsNotNone(style_match, f"{html_path.name}: missing inline <style>")
+                inline_css = style_match.group(1) if style_match else ""
+                self.assertNotIn(".btn-hunk", inline_css, html_path.name)
+                self.assertNotIn("#view-action-log", inline_css, html_path.name)
+                self.assertIn("--control-hover-bg", inline_css, html_path.name)
+                self.assertIn("--control-disabled-bg", inline_css, html_path.name)
+                self.assertIn(
+                    "@layer control-primitives,site-base,control-states,site-overrides;",
+                    inline_css,
+                    html_path.name,
+                )
+
+            workbench_html = (public_dir / "workbench" / "index.html").read_text(encoding="utf-8")
+            self.assertIn(".btn-hunk", workbench_html)
+            self.assertIn("#view-action-log", workbench_html)
+            self.assertIn("--control-disabled-bg", workbench_html)
+
+            control_states_assets = list((public_dir / "assets").glob("control-states.*.css"))
+            self.assertEqual(len(control_states_assets), 1)
+            asset_css = control_states_assets[0].read_text(encoding="utf-8")
+            self.assertIn(".btn-hunk", asset_css)
+            self.assertIn("#view-action-log", asset_css)
 
 
 if __name__ == "__main__":
