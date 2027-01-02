@@ -14,7 +14,9 @@ use super::journal::{
     JournalRecord,
 };
 use super::portal_challenge::copy_ephemeral_rate_limits;
-use super::store_codec::{load_gcs_state, load_state_file, serialize_snapshot};
+use super::store_codec::{
+    load_gcs_state, load_gcs_state_if_changed, load_state_file, serialize_snapshot, GcsLoadOutcome,
+};
 use super::{
     BillingError, CustomerSubscriptionRecord, IssuedLicenseRecord, PortalChallengeRecord,
     DEFAULT_JOURNAL_COMPACT_BYTES, DEFAULT_JOURNAL_COMPACT_ENTRIES,
@@ -54,12 +56,14 @@ pub(super) struct BillingState {
     pub(super) next_seq: u64,
     /// Last observed GCS object generation (`0` means object does not exist yet).
     pub(super) gcs_generation: u64,
+    /// Last observed GCS object ETag for conditional `If-None-Match` reads.
+    pub(super) gcs_etag: Option<String>,
     /// Secondary index: `stripe_subscription_id` -> `tenant_id_hex`.
-    customers_by_subscription: HashMap<String, String>,
+    pub(super) customers_by_subscription: HashMap<String, String>,
     /// Secondary index: `stripe_customer_id` -> `tenant_id_hex`.
-    customers_by_stripe_id: HashMap<String, String>,
+    pub(super) customers_by_stripe_id: HashMap<String, String>,
     /// Secondary index: `tenant_id_hex` -> list of `license_id`s.
-    licenses_by_tenant: HashMap<String, Vec<String>>,
+    pub(super) licenses_by_tenant: HashMap<String, Vec<String>>,
 }
 
 /// Owned copy of persisted billing fields taken briefly under lock for
@@ -140,7 +144,12 @@ impl BillingState {
         }
     }
 
-    fn apply_pilot_issuance(&mut self, record: IssuedLicenseRecord, now_ms: u64, next_seq: u64) {
+    pub(super) fn apply_pilot_issuance(
+        &mut self,
+        record: IssuedLicenseRecord,
+        now_ms: u64,
+        next_seq: u64,
+    ) {
         self.next_seq = self
             .next_seq
             .max(next_seq)
@@ -256,7 +265,7 @@ impl BillingState {
         }
     }
 
-    fn apply_journal_record(&mut self, entry: JournalRecord) {
+    pub(super) fn apply_journal_record(&mut self, entry: JournalRecord) {
         match entry {
             JournalRecord::PilotIssuance {
                 next_seq,
@@ -311,7 +320,7 @@ pub(super) enum StoreBackend {
         state_file: PathBuf,
         journal_file: PathBuf,
     },
-    Gcs(GcsStateClient),
+    Gcs(Box<GcsStateClient>),
 }
 
 /// Thread-safe store for billing state backed by an append-only sibling
@@ -354,7 +363,7 @@ impl BillingStore {
         let (backend, mut state) = if let Some(gcs_cfg) = gcs_store {
             let client = GcsStateClient::new(gcs_cfg)?;
             let state = load_gcs_state(&client)?;
-            (StoreBackend::Gcs(client), state)
+            (StoreBackend::Gcs(Box::new(client)), state)
         } else if let Some(path) = state_file {
             let state = if path.is_file() {
                 load_state_file(&path)?
@@ -394,20 +403,44 @@ impl BillingStore {
     }
 
     pub(super) fn refresh_if_remote(&self) {
-        if let StoreBackend::Gcs(client) = &self.backend
-            && let Ok(mut remote) = load_gcs_state(client)
-        {
-            self.next_seq.fetch_max(remote.next_seq, Ordering::Relaxed);
-            let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
-            copy_ephemeral_rate_limits(&guard, &mut remote);
-            *guard = remote;
+        if let StoreBackend::Gcs(client) = &self.backend {
+            let current_etag = {
+                let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
+                guard.gcs_etag.clone()
+            };
+            if let Ok(GcsLoadOutcome::Loaded(mut remote)) =
+                load_gcs_state_if_changed(client, current_etag.as_deref())
+            {
+                self.next_seq.fetch_max(remote.next_seq, Ordering::Relaxed);
+                let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
+                copy_ephemeral_rate_limits(&guard, &mut remote);
+                *guard = *remote;
+            }
         }
     }
 
-    pub(super) fn lookup_processed_event(&self, event_id: &str) -> Option<String> {
-        self.refresh_if_remote();
-        let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
-        guard.processed_events.get(event_id).cloned()
+    pub(super) fn load_gcs_candidate(
+        &self,
+        client: &GcsStateClient,
+        use_conditional: bool,
+    ) -> Result<BillingState, BillingError> {
+        let if_none_match = if use_conditional {
+            let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
+            guard.gcs_etag.clone()
+        } else {
+            None
+        };
+        match load_gcs_state_if_changed(client, if_none_match.as_deref())? {
+            GcsLoadOutcome::NotModified => {
+                let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
+                Ok(guard.clone())
+            }
+            GcsLoadOutcome::Loaded(mut remote) => {
+                let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
+                copy_ephemeral_rate_limits(&guard, &mut remote);
+                Ok(*remote)
+            }
+        }
     }
 
     pub(super) fn check_pilot_rate_limit(
@@ -419,113 +452,7 @@ impl BillingStore {
     ) -> Result<(), BillingError> {
         self.refresh_if_remote();
         let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
-        if let Some(prev) = guard.pilot_by_email_ms.get(email)
-            && now_ms.saturating_sub(*prev) < cooldown_ms
-        {
-            return Err(BillingError::RateLimited(
-                "a 30-day Pilot license was already issued for this work email recently".to_owned(),
-            ));
-        }
-        if let Some(prev) = guard.pilot_by_tenant_ms.get(tenant_id_hex)
-            && now_ms.saturating_sub(*prev) < cooldown_ms
-        {
-            return Err(BillingError::RateLimited(
-                "a 30-day Pilot license was already issued for this tenant ID recently".to_owned(),
-            ));
-        }
-        if guard.customers.contains_key(tenant_id_hex) {
-            return Err(BillingError::Conflict(
-                "a billing record already exists for this tenant ID".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-
-    pub(super) fn next_license_id(&self, prefix: &str) -> String {
-        self.refresh_if_remote();
-        let seq = self
-            .next_seq
-            .fetch_add(1, Ordering::Relaxed)
-            .saturating_add(1);
-        format!("lic_{prefix}_{seq:06}")
-    }
-
-    pub(super) fn record_pilot_issuance(
-        &self,
-        record: IssuedLicenseRecord,
-        now_ms: u64,
-    ) -> Result<(), BillingError> {
-        let next_seq = self.next_seq.load(Ordering::Relaxed);
-        let entry = JournalRecord::PilotIssuance {
-            next_seq,
-            now_ms,
-            record,
-        };
-        self.persist_and_apply(entry)
-    }
-
-    pub(super) fn record_stripe_issuance(
-        &self,
-        event_id: String,
-        record: IssuedLicenseRecord,
-        stripe_customer_id: Option<String>,
-        stripe_subscription_id: Option<String>,
-        subscription_status: &str,
-    ) -> Result<(), BillingError> {
-        let next_seq = self.next_seq.load(Ordering::Relaxed);
-        let entry = JournalRecord::StripeIssuance {
-            next_seq,
-            event_id,
-            stripe_customer_id,
-            stripe_subscription_id,
-            subscription_status: subscription_status.to_owned(),
-            record,
-        };
-        self.persist_and_apply(entry)
-    }
-
-    pub(super) fn record_subscription_status(
-        &self,
-        event_id: String,
-        tenant_id_hex: &str,
-        stripe_customer_id: Option<String>,
-        stripe_subscription_id: Option<String>,
-        subscription_status: &str,
-    ) -> Result<(), BillingError> {
-        let entry = JournalRecord::SubscriptionStatus {
-            event_id,
-            tenant_id_hex: tenant_id_hex.to_owned(),
-            stripe_customer_id,
-            stripe_subscription_id,
-            subscription_status: subscription_status.to_owned(),
-        };
-        self.persist_and_apply(entry)
-    }
-
-    pub(super) fn revoke_customer_sessions(
-        &self,
-        tenant_id_hex: &str,
-        expected_email: &str,
-    ) -> Result<u64, BillingError> {
-        self.refresh_if_remote();
-        let next_version = {
-            let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
-            let customer = guard.customers.get(tenant_id_hex).ok_or_else(|| {
-                BillingError::Unauthorized("portal session has been revoked".to_owned())
-            })?;
-            if customer.billing_email != expected_email {
-                return Err(BillingError::Unauthorized(
-                    "portal session has been revoked".to_owned(),
-                ));
-            }
-            customer.session_version.saturating_add(1)
-        };
-        let entry = JournalRecord::SessionRevoked {
-            tenant_id_hex: tenant_id_hex.to_owned(),
-            session_version: next_version,
-        };
-        self.persist_and_apply(entry)?;
-        Ok(next_version)
+        check_pilot_rate_limit_in_state(&guard, email, tenant_id_hex, now_ms, cooldown_ms)
     }
 
     pub(super) fn find_customer_by_tenant(
@@ -537,59 +464,11 @@ impl BillingStore {
         guard.customers.get(tenant_id_hex).cloned()
     }
 
-    pub(super) fn find_customer_by_subscription(
+    pub(super) fn persist_and_apply(
         &self,
-        subscription_id: &str,
-    ) -> Option<CustomerSubscriptionRecord> {
-        self.refresh_if_remote();
-        let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
-        let tenant_id = guard.customers_by_subscription.get(subscription_id)?;
-        guard.customers.get(tenant_id).cloned()
-    }
-
-    pub(super) fn find_customer_by_stripe_id(
-        &self,
-        customer_id: &str,
-    ) -> Option<CustomerSubscriptionRecord> {
-        self.refresh_if_remote();
-        let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
-        let tenant_id = guard.customers_by_stripe_id.get(customer_id)?;
-        guard.customers.get(tenant_id).cloned()
-    }
-
-    pub(super) fn list_licenses_for_tenant(&self, tenant_id_hex: &str) -> Vec<IssuedLicenseRecord> {
-        self.refresh_if_remote();
-        let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
-        let Some(ids) = guard.licenses_by_tenant.get(tenant_id_hex) else {
-            return Vec::new();
-        };
-        let mut items: Vec<_> = ids
-            .iter()
-            .filter_map(|id| guard.licenses.get(id).cloned())
-            .collect();
-        items.sort_by(|a, b| {
-            b.issued_at_ms
-                .cmp(&a.issued_at_ms)
-                .then(b.license_id.cmp(&a.license_id))
-        });
-        items
-    }
-
-    pub(super) fn get_license_for_tenant(
-        &self,
-        tenant_id_hex: &str,
-        license_id: &str,
-    ) -> Option<IssuedLicenseRecord> {
-        self.refresh_if_remote();
-        let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
-        guard
-            .licenses
-            .get(license_id)
-            .filter(|rec| rec.tenant_id_hex == tenant_id_hex)
-            .cloned()
-    }
-
-    fn persist_and_apply(&self, entry: JournalRecord) -> Result<(), BillingError> {
+        entry: JournalRecord,
+        skip_initial_remote_refresh: bool,
+    ) -> Result<(), BillingError> {
         let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
 
         match &self.backend {
@@ -640,12 +519,13 @@ impl BillingStore {
                 Ok(())
             }
             StoreBackend::Gcs(client) => {
-                for _ in 0..MAX_GCS_CAS_ATTEMPTS {
-                    let mut candidate = load_gcs_state(client)?;
-                    {
+                for attempt in 0..MAX_GCS_CAS_ATTEMPTS {
+                    let mut candidate = if attempt == 0 && skip_initial_remote_refresh {
                         let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
-                        copy_ephemeral_rate_limits(&guard, &mut candidate);
-                    }
+                        guard.clone()
+                    } else {
+                        self.load_gcs_candidate(client, attempt == 0)?
+                    };
                     let expected_gen = candidate.gcs_generation;
                     check_pilot_conflict(&candidate, &entry)?;
                     candidate.apply_journal_record(entry.clone());
@@ -654,8 +534,9 @@ impl BillingStore {
                         BillingError::Upstream(format!("encode billing state: {err}"))
                     })?;
                     match client.write_state_cas(&bytes, expected_gen)? {
-                        GcsWriteOutcome::Written(new_gen) => {
-                            candidate.gcs_generation = new_gen;
+                        GcsWriteOutcome::Written { generation, etag } => {
+                            candidate.gcs_generation = generation;
+                            candidate.gcs_etag = etag;
                             self.next_seq
                                 .fetch_max(candidate.next_seq, Ordering::Relaxed);
                             let mut guard =
@@ -673,12 +554,41 @@ impl BillingStore {
         }
     }
 
-    fn should_compact(&self, writer: &JournalWriterState) -> bool {
+    pub(super) fn should_compact(&self, writer: &JournalWriterState) -> bool {
         let entries_hit =
             self.compact_max_entries > 0 && writer.entries >= self.compact_max_entries;
         let bytes_hit = self.compact_max_bytes > 0 && writer.bytes >= self.compact_max_bytes;
         entries_hit || bytes_hit
     }
+}
+
+pub(super) fn check_pilot_rate_limit_in_state(
+    state: &BillingState,
+    email: &str,
+    tenant_id_hex: &str,
+    now_ms: u64,
+    cooldown_ms: u64,
+) -> Result<(), BillingError> {
+    if let Some(prev) = state.pilot_by_email_ms.get(email)
+        && now_ms.saturating_sub(*prev) < cooldown_ms
+    {
+        return Err(BillingError::RateLimited(
+            "a 30-day Pilot license was already issued for this work email recently".to_owned(),
+        ));
+    }
+    if let Some(prev) = state.pilot_by_tenant_ms.get(tenant_id_hex)
+        && now_ms.saturating_sub(*prev) < cooldown_ms
+    {
+        return Err(BillingError::RateLimited(
+            "a 30-day Pilot license was already issued for this tenant ID recently".to_owned(),
+        ));
+    }
+    if state.customers.contains_key(tenant_id_hex) {
+        return Err(BillingError::Conflict(
+            "a billing record already exists for this tenant ID".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn check_pilot_conflict(state: &BillingState, entry: &JournalRecord) -> Result<(), BillingError> {
