@@ -35,13 +35,20 @@ except ModuleNotFoundError:
         parse_spannercg_json_excludes,
     )
 
-SCIP_INPUT_HASH_SCHEMA = "scip-input-hash-v1"
+SCIP_INPUT_HASH_SCHEMA = "scip-input-hash-v2"
 GLOBAL_HASH_INPUTS: tuple[str, ...] = (
     "spannercg.json",
-    ".github/npm-tools/package-lock.json",
-    "rust-toolchain.toml",
     "scripts/automation/scip_index_helper.py",
 )
+RUST_HASH_INPUTS: tuple[str, ...] = ("rust-toolchain.toml",)
+NPM_TOOLS_LOCKFILE_REL = ".github/npm-tools/package-lock.json"
+TARGET_NPM_INDEXER_PACKAGES: dict[str, str] = {
+    "python": "@sourcegraph/scip-python",
+    "ts-vscode": "@sourcegraph/scip-typescript",
+    "ts-pulumi": "@sourcegraph/scip-typescript",
+    "ts-pulumi-policy": "@sourcegraph/scip-typescript",
+    "js-repo": "@sourcegraph/scip-typescript",
+}
 SCIP_HASH_TARGETS: tuple[str, ...] = (
     "rust-root",
     "rust-ord-mcp",
@@ -295,7 +302,7 @@ def prepare_rust_root(repo_root: Path, ra_config_path: Path, backup_cargo_toml: 
     cargo_toml_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
 
     ra_config = {
-        "cargo": {"allTargets": False},
+        "cargo": {"allTargets": False, "features": "all"},
         "cfg": {"setTest": False},
         "files": {"excludeDirs": excluded},
     }
@@ -306,6 +313,16 @@ def prepare_rust_root(repo_root: Path, ra_config_path: Path, backup_cargo_toml: 
         "default_members": len(default_members),
         "excluded_members": len(excluded),
     }
+
+
+def prepare_rust_sidecar(ra_config_path: Path) -> dict[str, object]:
+    ra_config: dict[str, object] = {
+        "cargo": {"allTargets": False, "features": "all"},
+        "cfg": {"setTest": False},
+    }
+    ra_config_path.parent.mkdir(parents=True, exist_ok=True)
+    ra_config_path.write_text(json.dumps(ra_config, indent=2) + "\n", encoding="utf-8")
+    return ra_config
 
 
 def restore_rust_root(repo_root: Path, backup_cargo_toml: Path) -> None:
@@ -341,6 +358,32 @@ def list_tracked_files(repo_root: Path) -> set[str]:
     return {normalize_rel_path(line) for line in out.splitlines() if line}
 
 
+def _is_rust_or_cargo_source(rel: str) -> bool:
+    return rel.endswith(".rs") or rel.rsplit("/", 1)[-1] == "Cargo.toml"
+
+
+def _extract_npm_indexer_lock_bytes(repo_root: Path, package_name: str) -> bytes:
+    lock_path = repo_root / NPM_TOOLS_LOCKFILE_REL
+    if not lock_path.is_file():
+        return b""
+    try:
+        lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON in {NPM_TOOLS_LOCKFILE_REL}: {exc.msg}") from None
+    packages = lock_data.get("packages") if isinstance(lock_data, dict) else None
+    pkg_entry = None
+    root_spec = None
+    if isinstance(packages, dict):
+        pkg_entry = packages.get(f"node_modules/{package_name}")
+        root_pkg = packages.get("")
+        if isinstance(root_pkg, dict):
+            root_deps = root_pkg.get("dependencies")
+            if isinstance(root_deps, dict):
+                root_spec = root_deps.get(package_name)
+    payload = {"package": package_name, "spec": root_spec, "entry": pkg_entry}
+    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
 def collect_target_hash_inputs(
     target: str,
     repo_root: Path,
@@ -362,16 +405,31 @@ def collect_target_hash_inputs(
     if target == "rust-root":
         _, default_members, _ = read_workspace_crate_sets(repo_root)
         default_prefixes = tuple(f"{m.rstrip('/')}/" for m in default_members)
-        for rel in ("Cargo.toml", "Cargo.lock"):
+        for rel in (*RUST_HASH_INPUTS, "Cargo.toml", "Cargo.lock"):
             if (repo_root / rel).is_file():
                 inputs.add(rel)
         for rel in tracked:
-            if rel.startswith(".cargo/") or rel.startswith(default_prefixes):
+            if rel.startswith(".cargo/") and not is_ignored_by_patterns(rel, spannercg_pats):
+                inputs.add(rel)
+            elif (
+                rel.startswith(default_prefixes)
+                and _is_rust_or_cargo_source(rel)
+                and not is_ignored_by_patterns(rel, spannercg_pats)
+            ):
                 inputs.add(rel)
     elif target in {"rust-ord-mcp", "rust-ord-tui", "rust-sentry-telemetry"}:
         sidecar_prefix = f"sidecars/{target.removeprefix('rust-')}/"
+        for rel in (*RUST_HASH_INPUTS, f"{sidecar_prefix}Cargo.toml", f"{sidecar_prefix}Cargo.lock"):
+            if (repo_root / rel).is_file():
+                inputs.add(rel)
         for rel in tracked:
-            if rel.startswith(".cargo/") or rel.startswith(sidecar_prefix):
+            if rel.startswith(".cargo/") and not is_ignored_by_patterns(rel, spannercg_pats):
+                inputs.add(rel)
+            elif (
+                rel.startswith(sidecar_prefix)
+                and _is_rust_or_cargo_source(rel)
+                and not is_ignored_by_patterns(rel, spannercg_pats)
+            ):
                 inputs.add(rel)
     elif target == "python":
         if (repo_root / "pyproject.toml").is_file():
@@ -442,6 +500,16 @@ def compute_target_input_hash(
         hasher.update(b"\0")
         hasher.update(data)
         hasher.update(b"\0")
+    indexer_pkg = TARGET_NPM_INDEXER_PACKAGES.get(target)
+    if indexer_pkg is not None:
+        lock_bytes = _extract_npm_indexer_lock_bytes(repo_root, indexer_pkg)
+        if lock_bytes:
+            hasher.update(f"npm-indexer:{indexer_pkg}".encode("utf-8"))
+            hasher.update(b"\0")
+            hasher.update(str(len(lock_bytes)).encode("ascii"))
+            hasher.update(b"\0")
+            hasher.update(lock_bytes)
+            hasher.update(b"\0")
     return hasher.hexdigest()
 
 
@@ -520,6 +588,9 @@ def main(argv: list[str] | None = None) -> int:
     p_prep.add_argument("--ra-config", type=Path, required=True)
     p_prep.add_argument("--backup-cargo-toml", type=Path, required=True)
 
+    p_sidecar = sub.add_parser("prepare-rust-sidecar")
+    p_sidecar.add_argument("--ra-config", type=Path, required=True)
+
     p_rest = sub.add_parser("restore-rust-root")
     p_rest.add_argument("--repo", type=Path, default=Path("."))
     p_rest.add_argument("--backup-cargo-toml", type=Path, required=True)
@@ -541,6 +612,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "prepare-rust-root":
             stats = prepare_rust_root(args.repo, args.ra_config, args.backup_cargo_toml)
             print(json.dumps(stats, sort_keys=True))
+        elif args.command == "prepare-rust-sidecar":
+            cfg = prepare_rust_sidecar(args.ra_config)
+            print(json.dumps(cfg, sort_keys=True))
         elif args.command == "restore-rust-root":
             restore_rust_root(args.repo, args.backup_cargo_toml)
         elif args.command == "filter-rust-root":
