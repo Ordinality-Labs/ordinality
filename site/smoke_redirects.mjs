@@ -363,6 +363,7 @@ export function runStatusSandboxSmoke(doc) {
   assert.equal(probeBtns[4].dataset.probeCmd, 'pqvcs-sign', 'Row 5 must bind to dedicated pqvcs-sign fixture');
 
   const jsonDefaultCmds = new Set(['git-mapping', 'pqvcs-sign', 'ord-tui', 'ord-mcp', 'editors-vscode', 'editors-neovim']);
+  const validCliBinaryRe = /^(?:ord|ord-tui|ord-mcp|pqvcs-sign)\b/;
   for (const btn of probeBtns) {
     const cmdId = btn.dataset.probeCmd;
     const panel = doc.getElementById(btn.getAttribute('aria-controls'));
@@ -370,6 +371,20 @@ export function runStatusSandboxSmoke(doc) {
     assert.equal(panel.hidden, true);
     const copyBtn = panel.querySelector('.copy');
     assert.ok(copyBtn && copyBtn.hidden === false, `Probe ${cmdId} must expose a revealed Copy button`);
+    const cmdEl = panel.querySelector('.probe-cmd');
+    assert.ok(cmdEl, `Probe ${cmdId} must render a .probe-cmd element`);
+    const probeCli = (btn.dataset.probeCli || '').trim();
+    const renderedCmd = cmdEl.textContent.trim();
+    assert.equal(probeCli, renderedCmd, `Probe ${cmdId} data-probe-cli must match rendered .probe-cmd text`);
+    if (cmdId === 'docs-prototypes') {
+      assert.equal(renderedCmd, '/workbench/#working-copy', 'docs-prototypes probe must render /workbench/#working-copy');
+      assert.ok(!renderedCmd.startsWith('open '), 'docs-prototypes probe must not start with open ');
+      assert.ok(cmdEl.classList.contains('probe-cmd-route'), 'docs-prototypes probe must carry probe-cmd-route class');
+      assert.equal(copyBtn.getAttribute('aria-label'), 'Copy workbench route', 'docs-prototypes Copy button must use workbench route aria-label');
+    } else {
+      assert.ok(!cmdEl.classList.contains('probe-cmd-route'), `CLI probe ${cmdId} must not carry probe-cmd-route class`);
+      assert.match(renderedCmd, validCliBinaryRe, `CLI probe ${cmdId} must start with a valid CLI binary (got: ${renderedCmd})`);
+    }
     btn.click();
     assert.equal(panel.hidden, false, `Probe ${cmdId} should expand on click`);
     assert.equal(btn.getAttribute('aria-expanded'), 'true');
