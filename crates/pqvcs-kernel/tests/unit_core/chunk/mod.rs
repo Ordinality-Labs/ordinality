@@ -75,6 +75,70 @@ impl io::Read for ShortReader<'_> {
     }
 }
 
+/// Minimal `ObjectStore` wrapper around `MemoryStore` that counts prepared-batch
+/// flushes and stored objects without depending on `pqvcs-kernel-test-support`.
+struct CountingStore {
+    inner: MemoryStore,
+    put_prepared_batches: std::sync::atomic::AtomicUsize,
+    put_prepared_objects: std::sync::atomic::AtomicUsize,
+}
+
+impl CountingStore {
+    fn memory(alg: HashAlgorithm) -> Self {
+        Self {
+            inner: MemoryStore::new(alg),
+            put_prepared_batches: std::sync::atomic::AtomicUsize::new(0),
+            put_prepared_objects: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn put_prepared_batch_count(&self) -> usize {
+        self.put_prepared_batches
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn put_prepared_object_count(&self) -> usize {
+        self.put_prepared_objects
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl ObjectStore for CountingStore {
+    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+        self.inner.put(encoded)
+    }
+
+    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+        self.inner.get(id)
+    }
+
+    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        self.inner.contains(id)
+    }
+
+    fn put_prepared_batch(
+        &self,
+        objects: Vec<pqvcs_kernel::store::PreparedObject>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        self.put_prepared_batches
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.put_prepared_objects
+            .fetch_add(objects.len(), std::sync::atomic::Ordering::Relaxed);
+        self.inner.put_prepared_batch(objects)
+    }
+
+    fn put_prepared_batch_reclaim(
+        &self,
+        objects: Vec<pqvcs_kernel::store::PreparedObject>,
+    ) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), KernelError> {
+        self.put_prepared_batches
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.put_prepared_objects
+            .fetch_add(objects.len(), std::sync::atomic::Ordering::Relaxed);
+        self.inner.put_prepared_batch_reclaim(objects)
+    }
+}
+
 mod part_1;
 mod part_2;
 mod pipeline_tests;

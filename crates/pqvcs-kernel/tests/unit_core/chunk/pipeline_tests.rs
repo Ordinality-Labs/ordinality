@@ -625,7 +625,7 @@ fn reader_cdc_cursor_compaction_pre_prefixed_and_max_size_16mib() {
 
 #[test]
 fn run_pipelined_chunks_preserves_order_and_deduplicates_across_windows() {
-    use pqvcs_kernel_test_support::CountingStore;
+    use super::CountingStore;
 
     // 80 chunks (> MAX_BATCH_CHUNKS = 64) with intentional intra-window duplicates.
     let mut payloads: Vec<Vec<u8>> = (0..80usize)

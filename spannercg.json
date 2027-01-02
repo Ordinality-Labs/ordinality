@@ -55,6 +55,7 @@
     "scripts/qualify_common.py",
     "scripts/onramp-action-test.sh",
     "crates/pqvcs-server-sim/",
+    "crates/pqvcs-server-sim-fs/",
     "crates/pqvcs-server-sim-helper/",
     "crates/pqvcs-server-sim-test-support/",
     "crates/pqvcs-server-qualification/",

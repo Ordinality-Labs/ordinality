@@ -9,7 +9,7 @@ use pqvcs_server_hosted::prepare::{HeadPosition, PrepareScheduler, PreparedCandi
 use pqvcs_server_identity::metadata_admission::{
     Candidate, IssuedWorkload, Origin, PathChange, PreState, Use,
 };
-use pqvcs_server_sim::SimStorageFs;
+use pqvcs_server_sim_fs::SimStorageFs;
 
 use super::prepare::{fixture as prepare_fixture, input as prepare_input, position, Sha384};
 

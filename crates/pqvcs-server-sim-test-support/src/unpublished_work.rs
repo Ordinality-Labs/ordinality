@@ -6,7 +6,7 @@ use pqvcs_server_ops::unpublished_work::{
     HeadroomCharge, ObligationId, ObligationInput, ObligationKind, UnpublishedWorkLedger,
     UnpublishedWorkLimits, WorkCharge,
 };
-use pqvcs_server_sim::SimFs;
+use pqvcs_server_sim_fs::SimFs;
 
 use super::helpers::charge;
 

@@ -11,7 +11,7 @@ use pqvcs_server_governance::request_index::{RequestIntent, RequestScope, Reques
 use pqvcs_server_ops::envelope_v2::NativeHash;
 use pqvcs_server_ops::group_boundary::{crc32c, Descriptor, StorageRole, Tuple};
 use pqvcs_server_ops::log_bootstrap::{LogBootstrap, LogBootstrapPaths};
-use pqvcs_server_sim::SimFs;
+use pqvcs_server_sim_fs::SimFs;
 
 use super::helpers::root_of;
 

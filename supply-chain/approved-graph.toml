@@ -1173,6 +1173,13 @@ license = "Apache-2.0"
 features = []
 
 [[package]]
+name = "pqvcs-server-sim-fs"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-server-sim-helper"
 version = "0.1.0"
 kind = "workspace"

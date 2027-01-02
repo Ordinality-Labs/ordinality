@@ -1,5 +1,5 @@
+mod dev_cycles;
 mod feature_graph;
-
 use super::*;
 use crate::metadata::{Node, NodeDep, PackageDep, KIND_DEV};
 

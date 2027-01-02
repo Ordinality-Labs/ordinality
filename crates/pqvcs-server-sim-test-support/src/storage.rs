@@ -2,7 +2,7 @@
 
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::storage::{FenceToken, PublishReceipt, StorageFs, StoragePath};
-use pqvcs_server_sim::{SimFs, SimStorageCounts, SimStorageFs};
+use pqvcs_server_sim_fs::{SimFs, SimStorageCounts, SimStorageFs};
 
 pub fn read_all<S: StorageFs + ?Sized>(
     storage: &mut S,

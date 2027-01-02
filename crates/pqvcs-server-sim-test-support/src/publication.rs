@@ -17,7 +17,7 @@ use pqvcs_server_proofs::strict_heads::StrictWitnessSignatureVerifier;
 use pqvcs_server_proofs::witness_quorum::{
     WitnessQuorumInput, WitnessQuorumPaths, WitnessQuorumPins, WitnessQuorumVerifiers,
 };
-use pqvcs_server_sim::SimFs;
+use pqvcs_server_sim_fs::SimFs;
 use pqvcs_wire::signer_roster::{Operator, Roster};
 
 use super::b;

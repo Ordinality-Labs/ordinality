@@ -1,0 +1,21 @@
+[package]
+name = "pqvcs-server-sim-fs"
+description = "Dev-only deterministic in-memory and crash-aware filesystem simulators for pqvcs-server-sim"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+test = false
+bench = false
+doctest = false
+
+[dependencies]
+pqvcs-server-error.workspace = true
+pqvcs-server-foundation.workspace = true
+pqvcs-server-hosted.workspace = true
+pqvcs-server-proofs.workspace = true
+
+[lints]
+workspace = true
