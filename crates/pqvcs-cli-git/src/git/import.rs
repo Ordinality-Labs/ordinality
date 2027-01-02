@@ -840,10 +840,9 @@ pub fn prepare_import(
 
     if !roots.is_empty() {
         let shallow = shallow_commits(git, cfg.object_format)?;
-        let cat_file = reader.get_mut()?;
-        let sync_reachable = reachable_from_sync(cat_file, mapping, &shallow, sync)?;
+        let sync_reachable = reachable_from_sync(reader.get_mut()?, mapping, &shallow, sync)?;
         let walk = walk_commits(
-            cat_file,
+            reader.get_mut()?,
             mapping,
             &sync_reachable,
             &shallow,
@@ -852,8 +851,9 @@ pub fn prepare_import(
         )?;
 
         if !walk.order.is_empty() {
-            lazy::ensure_promisor_objects_batched(git, cfg, &walk.order)?;
             let caches = ImportCaches::get_or_init(&mut caches, repo, object_store, cfg)?;
+            reader.ensure_promisor_objects(object_store, mapping, &shallow, &walk, caches)?;
+            let cat_file = reader.get_mut()?;
             let needed = collect_needed_change_ids(&walk, &shallow, wc_first_git, old_working.id)?;
             let mut latest = latest_revisions_for_needed(object_store, idx, mapping, &needed)?;
             let mut used_working_change = false;
