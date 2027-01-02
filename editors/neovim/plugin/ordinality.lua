@@ -57,7 +57,7 @@ end, { nargs = "?", desc = "Switch to a branch or revision (ord switch)" })
 vim.api.nvim_create_user_command("OrdUndo", function(opts)
   local op = opts.args ~= "" and opts.args or nil
   if op then
-    ord().undo_async({ op = op })
+    ord().undo_async({ op = op, yes = true })
   else
     ord().undo_async({ interactive = true })
   end

@@ -59,6 +59,7 @@ mod cli_pr_trust;
 #[cfg(unix)]
 mod cli_rebase_resume_and_guards;
 mod cli_rebase_splice_interactive;
+mod cli_recovery_confirmation;
 mod cli_rehearse;
 mod cli_rehearse_out_and_dry_run;
 mod cli_rehearse_pairs;

@@ -676,10 +676,7 @@ export class OrdClient {
     op: string,
     options?: { dryRun?: boolean }
   ): Promise<OpRestoreData> {
-    const args = ["op", "restore"];
-    if (options?.dryRun) {
-      args.push("--dry-run");
-    }
+    const args = ["op", "restore", options?.dryRun ? "--dry-run" : "--yes"];
     args.push("--", op);
     return this.callJson<OpRestoreData>(args);
   }

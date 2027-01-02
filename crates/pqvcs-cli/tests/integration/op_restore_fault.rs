@@ -83,7 +83,7 @@ fn op_restore_pre_record_fault_preserves_after_snapshot_and_recovers() {
     let _guard = ClearFaultOnDrop;
     fault::set(|point| matches!(point, fault::Point::MarkerWritten));
 
-    let failed = ord.run_in_process(["op", "restore", &save_a_id]);
+    let failed = ord.run_in_process(["op", "restore", &save_a_id, "--yes"]);
     fault::clear();
 
     assert_ne!(
@@ -112,7 +112,7 @@ fn op_restore_pre_record_fault_preserves_after_snapshot_and_recovers() {
 
     // Follow-up restore clears the stale marker and completes cleanly.
     ok(
-        ord.run_in_process(["op", "restore", &save_a_id]),
+        ord.run_in_process(["op", "restore", &save_a_id, "--yes"]),
         "retry op restore",
     );
     assert_eq!(fs::read(ord.work().join("a.txt")).unwrap(), b"alpha v1\n");
@@ -130,7 +130,7 @@ fn op_restore_post_record_fault_reports_recorded_op_restore_and_resumes_checkout
     let _guard = ClearFaultOnDrop;
     fault::set(|point| matches!(point, fault::Point::Started));
 
-    let failed = ord.run_in_process(["op", "restore", &save_a_id]);
+    let failed = ord.run_in_process(["op", "restore", &save_a_id, "--yes"]);
     fault::clear();
 
     assert_ne!(

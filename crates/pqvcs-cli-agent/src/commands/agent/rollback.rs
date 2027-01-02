@@ -6,11 +6,16 @@
 use std::fmt::Write as _;
 
 use pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress;
+use pqvcs_cli_engine::commands::recovery_confirm::{
+    confirm_tree_transition, confirm_tree_transition_with_terminal, TreeTransitionConfirm,
+};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::record::op_type;
 
+use super::super::diff::PatchRenderMode;
 use super::super::dry_run::{
-    compute_wc_diff, render_dry_run_preview, run_dry_run, write_wc_diff_fields,
+    compute_wc_diff, render_dry_run_preview, render_tree_diff_preview, run_dry_run,
+    write_wc_diff_fields,
 };
 use super::super::integrate::after_snapshot;
 use super::super::save::{id_prefix, write_stdout};
@@ -31,7 +36,7 @@ use crate::wc::checkout::{self, CheckoutTx};
 use crate::wc::scan::{record_scan_returning_state, scan_revision_with_store_and_context};
 
 /// Arguments of `ord agent rollback`.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct AgentRollbackArgs {
     /// Named checkpoint to restore.
     pub name: Option<String>,
@@ -39,8 +44,14 @@ pub struct AgentRollbackArgs {
     pub to_start: bool,
     /// The agent run whose checkpoint to restore (a Run_ID hex prefix; defaults to the active run).
     pub run: Option<String>,
+    /// Apply the rollback without prompting for confirmation.
+    pub yes: bool,
     /// Show what rollback would change without modifying the repository or working copy.
     pub dry_run: bool,
+    /// Show per-file diffstat for the rollback preview or summary.
+    pub stat: bool,
+    /// Show unified patches for the rollback preview or summary.
+    pub patch: bool,
     /// Allow rollback during an active Git operation (overrides the Git-operation guard).
     pub force: bool,
 }
@@ -55,9 +66,32 @@ struct RollbackTarget {
 
 /// Executes `ord agent rollback`.
 pub(super) fn agent_rollback(args: &AgentRollbackArgs, ctx: &RunContext) -> Result<(), CliError> {
+    agent_rollback_with_confirm_io(args, ctx, None)
+}
+
+/// Test-only entrypoint allowing integration tests to drive interactive
+/// `ord agent rollback` confirmation deterministically without allocating a PTY.
+#[cfg(any(test, debug_assertions))]
+pub fn agent_rollback_with_terminal_and_input_for_test<R: std::io::BufRead>(
+    args: &AgentRollbackArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+    input: &mut R,
+) -> Result<(), CliError> {
+    agent_rollback_with_confirm_io(args, ctx, Some((is_terminal, input)))
+}
+
+fn agent_rollback_with_confirm_io(
+    args: &AgentRollbackArgs,
+    ctx: &RunContext,
+    confirm_io: Option<(bool, &mut dyn std::io::BufRead)>,
+) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
     if args.dry_run {
         return agent_rollback_dry_run(args, ctx);
+    }
+    if ctx.is_json() && !args.yes {
+        return Err(CliError::NeedsYes);
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -103,6 +137,32 @@ pub(super) fn agent_rollback(args: &AgentRollbackArgs, ctx: &RunContext) -> Resu
         working_copy_tree(&repo, repo.store(), &current_view)
     })()
     .map_err(|error| after_snapshot(snapshot_op.as_ref(), error))?;
+
+    let preview_header = rollback_preview_header(&resolved);
+    let req = TreeTransitionConfirm {
+        store: repo.store(),
+        header: &preview_header,
+        from: &from,
+        to: &to,
+        branches: &[],
+        show_branch_deltas: false,
+        show_stat: args.stat,
+        show_patch: args.patch,
+        yes: args.yes,
+        prompt: "Roll back these changes?",
+        decline_message: "not rolling back; no changes applied",
+    };
+    let confirmed = match confirm_io {
+        Some((is_terminal, input)) => {
+            let mut output = ctx.stdout_writer();
+            confirm_tree_transition_with_terminal(ctx, &req, is_terminal, input, &mut output)
+        }
+        None => confirm_tree_transition(ctx, &req),
+    }
+    .map_err(|error| after_snapshot(snapshot_op.as_ref(), error))?;
+    if !confirmed {
+        return Ok(());
+    }
 
     let pending_op = PendingOp {
         op_type: op_type::OP_RESTORE,
@@ -201,6 +261,22 @@ pub(super) fn agent_rollback(args: &AgentRollbackArgs, ctx: &RunContext) -> Resu
         );
     }
     write_checkout_notices(&mut out, &checkout_report, style);
+    if args.stat || args.patch {
+        let extra = render_tree_diff_preview(
+            repo.store(),
+            &from,
+            &to,
+            args.stat,
+            args.patch,
+            style,
+            PatchRenderMode::from_context(ctx),
+        )
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        })?;
+        out.push_str(&extra);
+    }
 
     ctx.print_human(&out)
         .and_then(|()| finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
@@ -242,27 +318,37 @@ fn agent_rollback_dry_run(args: &AgentRollbackArgs, ctx: &RunContext) -> Result<
             return write_stdout(ctx, &out);
         }
 
-        let header = if resolved.to_start {
-            format!(
-                "would roll back to run start ({})",
-                id_prefix(&resolved.target_op.op_id)
-            )
-        } else {
-            format!(
-                "would roll back to checkpoint {} ({})",
-                escape(resolved.label.as_bytes()),
-                id_prefix(&resolved.target_op.op_id)
-            )
-        };
-        let out = render_dry_run_preview(
-            state.overlay,
-            &header,
-            &from,
-            &to,
-            ctx.presentation().style(),
-        )?;
+        let header = rollback_preview_header(&resolved);
+        let style = ctx.presentation().style();
+        let mut out = render_dry_run_preview(state.overlay, &header, &from, &to, style)?;
+        if args.stat || args.patch {
+            out.push_str(&render_tree_diff_preview(
+                state.overlay,
+                &from,
+                &to,
+                args.stat,
+                args.patch,
+                style,
+                PatchRenderMode::from_context(ctx),
+            )?);
+        }
         ctx.print_human(&out)
     })
+}
+
+fn rollback_preview_header(resolved: &RollbackTarget) -> String {
+    if resolved.to_start {
+        format!(
+            "would roll back to run start ({})",
+            id_prefix(&resolved.target_op.op_id)
+        )
+    } else {
+        format!(
+            "would roll back to checkpoint {} ({})",
+            escape(resolved.label.as_bytes()),
+            id_prefix(&resolved.target_op.op_id)
+        )
+    }
 }
 
 /// Resolves and validates the target operation for `ord agent rollback`.
@@ -338,7 +424,24 @@ impl clap::Args for AgentRollbackArgs {
                 .help("Restore the working copy to the target run's `run start` state"),
         );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("run").long("run").value_name("PREFIX").help("The agent run whose checkpoint to restore (a Run_ID hex prefix; defaults to the active run)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("yes")
+                .short('y')
+                .long("yes")
+                .help("Apply the rollback without prompting for confirmation"),
+        );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Show what rollback would change without modifying the repository or working copy"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("stat")
+                .long("stat")
+                .help("Show per-file diffstat for the rollback preview or summary"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("patch")
+                .short('p')
+                .long("patch")
+                .help("Show unified patches for the rollback preview or summary"),
+        );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Allow rollback during an active Git operation (overrides the Git-operation guard)"));
         cmd
     }
@@ -358,7 +461,10 @@ impl clap::FromArgMatches for AgentRollbackArgs {
             name: pqvcs_cli_runtime::cli_args::take_opt(matches, "name")?,
             to_start: pqvcs_cli_runtime::cli_args::take_flag(matches, "to_start"),
             run: pqvcs_cli_runtime::cli_args::take_opt(matches, "run")?,
+            yes: pqvcs_cli_runtime::cli_args::take_flag(matches, "yes"),
             dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            stat: pqvcs_cli_runtime::cli_args::take_flag(matches, "stat"),
+            patch: pqvcs_cli_runtime::cli_args::take_flag(matches, "patch"),
             force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
         })
     }

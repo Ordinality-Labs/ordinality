@@ -54,6 +54,8 @@ pub fn build_agent_rollback_args(
     args.push(run_id.to_owned());
     if dry_run {
         args.push("--dry-run".to_owned());
+    } else {
+        args.push("--yes".to_owned());
     }
     args
 }

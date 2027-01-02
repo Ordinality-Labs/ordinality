@@ -16,7 +16,6 @@ fn usage_errors_exit_2() {
         &["undo", "--run", "a", "--revision", "b"],
         &["undo", "--parent", "1"],
         &["undo", "--run", "a", "--parent", "1"],
-        &["undo", "--yes"],
         &["agent", "--hours", "x", "--", "true"],
         &["agent", "--name", "a"],
         &["log", "--ops", "-r", "main"],

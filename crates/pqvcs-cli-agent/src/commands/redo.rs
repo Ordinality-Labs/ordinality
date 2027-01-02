@@ -35,6 +35,7 @@ pub fn redo(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     apply_undo_operation(
         UndoTargetKind::Redo,
+        false,
         args.force,
         args.stat,
         args.patch,

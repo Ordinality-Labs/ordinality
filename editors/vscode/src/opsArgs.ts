@@ -224,9 +224,7 @@ export function buildAgentRollbackArgs(
   if (options.runId) {
     args.push("--run", options.runId);
   }
-  if (options.dryRun) {
-    args.push("--dry-run");
-  }
+  args.push(options.dryRun ? "--dry-run" : "--yes");
   if (options.force) {
     args.push("--force");
   }

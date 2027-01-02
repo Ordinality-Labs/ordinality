@@ -97,7 +97,7 @@ test("multi-root AgentRunTreeItem, PrTreeItem, and LogTreeItem commands target o
       command: "agent rollback",
       data: { run_id: "run_b_123456", to_start: true, target_op_id: "op_start_1111", dry_run: true },
     },
-    "agent rollback --to-start --run run_b_123456": {
+    "agent rollback --to-start --run run_b_123456 --yes": {
       command: "agent rollback",
       data: { run_id: "run_b_123456", to_start: true, target_op_id: "op_start_1111", op_id: "op_rb_1111", dry_run: false },
     },
