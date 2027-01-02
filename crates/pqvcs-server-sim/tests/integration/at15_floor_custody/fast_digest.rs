@@ -1,4 +1,4 @@
-//! Fast deterministic `crc32c`-based `NativeDigest` for the 65,537-entry
+//! Fast deterministic inline `NativeDigest` for the 65,537-entry
 //! floor-chain boundary test.
 
 use pqvcs_server_foundation::rec_codec::HashAlg;
@@ -8,8 +8,8 @@ use pqvcs_server_proofs::floor_custody::{
 };
 use pqvcs_server_proofs::intake_fence::DenyEntry;
 
-/// Deterministic non-cryptographic `NativeDigest` backed by `crc32c`, scoped to
-/// the `MAX_FLOOR_CHAIN_ENTRIES + 1` boundary test so all other tests keep real
+/// Deterministic non-cryptographic inline `NativeDigest`, scoped to the
+/// `MAX_FLOOR_CHAIN_ENTRIES + 1` boundary test so all other tests keep real
 /// SHA-384 coverage via `AwsLcNativeDigest`.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct FastBoundaryNativeDigest;
@@ -24,13 +24,100 @@ impl FastBoundaryNativeDigest {
     }
 
     fn write_digest(bytes: &[u8], dest: &mut [u8]) {
-        let lo = crc32c::crc32c(bytes);
-        let hi = crc32c::crc32c_append(lo ^ 0xa5a5_5a5a, &(bytes.len() as u64).to_be_bytes());
-        let mut header = [0u8; 8];
-        header[..4].copy_from_slice(&lo.to_be_bytes());
-        header[4..].copy_from_slice(&hi.to_be_bytes());
-        dest.fill(0);
-        dest[..8].copy_from_slice(&header);
+        let mut h0: u128 = 0x243f_6a88_85a3_08d3_1319_8a2e_0370_7344 ^ (bytes.len() as u128);
+        let mut h1: u128 = 0xa409_3822_299f_31d0_082e_fa98_ec4e_6c89;
+        let mut h2: u128 = 0x4528_21e6_38d0_1377_be54_66cf_34e9_0c6c;
+        let mut h3: u128 = 0xc0ac_29b7_c97c_50dd_3f84_d5b5_b547_0917;
+
+        let (mut chunks, rem) = bytes.as_chunks::<16>();
+        while let [c0, c1, c2, c3, c4, c5, c6, c7, rest @ ..] = chunks {
+            h0 ^= u128::from_le_bytes(*c0);
+            h1 ^= u128::from_le_bytes(*c1);
+            h2 ^= u128::from_le_bytes(*c2);
+            h3 ^= u128::from_le_bytes(*c3);
+            h0 ^= h0 << 13;
+            h1 ^= h1 >> 7;
+            h2 ^= h2 << 17;
+            h3 ^= h3 >> 23;
+            h0 ^= u128::from_le_bytes(*c4);
+            h1 ^= u128::from_le_bytes(*c5);
+            h2 ^= u128::from_le_bytes(*c6);
+            h3 ^= u128::from_le_bytes(*c7);
+            chunks = rest;
+        }
+        match chunks {
+            [] => {}
+            [c0] => {
+                h0 ^= u128::from_le_bytes(*c0);
+            }
+            [c0, c1] => {
+                h0 ^= u128::from_le_bytes(*c0);
+                h1 ^= u128::from_le_bytes(*c1);
+            }
+            [c0, c1, c2] => {
+                h0 ^= u128::from_le_bytes(*c0);
+                h1 ^= u128::from_le_bytes(*c1);
+                h2 ^= u128::from_le_bytes(*c2);
+            }
+            mut rest => {
+                while let [c, next @ ..] = rest {
+                    h0 ^= u128::from_le_bytes(*c);
+                    h0 ^= h0 << 13;
+                    rest = next;
+                }
+            }
+        }
+        if !rem.is_empty() {
+            if bytes.len() >= 16 {
+                let start = bytes.len() - 16;
+                if let Some(tail_slice) = bytes.get(start..)
+                    && let Some(last) = tail_slice.first_chunk::<16>()
+                {
+                    h3 ^= u128::from_le_bytes(*last);
+                }
+            } else {
+                let mut tail = 0u128;
+                let mut shift = 0u32;
+                for &byte in rem {
+                    tail |= (byte as u128) << shift;
+                    shift += 8;
+                }
+                h3 ^= tail;
+            }
+        }
+
+        let mixed = (h0 ^ (h1 << 7)) ^ (h2 ^ (h3 >> 11));
+        let mut out = (mixed as u64) ^ ((mixed >> 64) as u64);
+        out = (out ^ (out >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        out = (out ^ (out >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        out ^= out >> 31;
+
+        let [b0, b1, b2, b3, b4, b5, b6, b7] = out.to_be_bytes();
+        if dest.len() == 48
+            && let Some([d0, d1, d2, d3, d4, d5, d6, d7, tail @ ..]) = dest.first_chunk_mut::<48>()
+        {
+            *d0 = b0;
+            *d1 = b1;
+            *d2 = b2;
+            *d3 = b3;
+            *d4 = b4;
+            *d5 = b5;
+            *d6 = b6;
+            *d7 = b7;
+            *tail = [0u8; 40];
+        } else if dest.len() == 64
+            && let Some([d0, d1, d2, d3, d4, d5, d6, d7, tail @ ..]) = dest.first_chunk_mut::<64>()
+        {
+            *d0 = b0;
+            *d1 = b1;
+            *d2 = b2;
+            *d3 = b3;
+            *d4 = b4;
+            *d5 = b5;
+            *d6 = b6;
+            *d7 = b7;
+            *tail = [0u8; 56];
+        }
     }
 }
 
@@ -116,12 +203,17 @@ fn fast_boundary_digest_matches_stack_and_rejects_invalid_inputs() {
             .expect("supported algorithm");
         assert_eq!(heap.len(), width);
 
-        let mut stack = [0u8; 64];
+        let mut stack = [0xeeu8; 64];
         let written = FastBoundaryNativeDigest
             .digest_into(alg, b"floor-entry", &mut stack)
             .expect("fits in 64-byte stack buffer");
         assert_eq!(written, width);
         assert_eq!(&stack[..written], heap.as_slice());
+
+        let other = FastBoundaryNativeDigest
+            .digest(alg, b"floor-entry-2")
+            .expect("supported algorithm");
+        assert_ne!(other, heap);
 
         let mut too_small = vec![0u8; width - 1];
         assert_eq!(
