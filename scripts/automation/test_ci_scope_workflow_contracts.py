@@ -28,6 +28,7 @@ from ci_scope_test_support import (
 from ci_scope_macos_contracts_test import CiScopeMacosContractsMixin
 from ci_scope_site_test import SiteCiScopeMixin
 from ci_scope_workflow_actions_test import CiScopeWorkflowActionsMixin
+from harness_helpers import check_workflow_suite_paths, read_check_workflow_suite_text
 
 
 class CiScopeWorkflowContractsTest(
@@ -73,7 +74,7 @@ class CiScopeWorkflowContractsTest(
         self.assertEqual(self.run_classify_stdin("", mode="check")["cache_pruning"], "true")
 
     def test_check_workflow_scoped_cache_pruning_dry_run_contract(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow_text = read_check_workflow_suite_text(ROOT)
 
         # Scope job must expose cache_pruning.
         scope_body = self._extract_check_workflow_job_body(workflow_text, "scope")
@@ -99,9 +100,10 @@ class CiScopeWorkflowContractsTest(
         ):
             with self.subTest(compile_job=job_name):
                 body = self._extract_check_workflow_job_body(workflow_text, job_name)
-                pr_clause = "(github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')"
+                scope_ref = "inputs" if job_name.startswith(("windows_", "macos_")) else "needs.scope.outputs"
+                pr_clause = f"(github.event_name == 'pull_request' && {scope_ref}.cache_pruning == 'true')"
                 cache_gate = static_drift_refresh_cache_clause(job_name) if job_name in DRIFT_REFRESH_JOBS else "steps.target_cache.outputs.cache-hit != 'true'"
-                static_full_scope_guard = "needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'" + (" && needs.scope.outputs.doctest == 'true'" if job_name == "windows_static" else "")
+                static_full_scope_guard = f"{scope_ref}.fault == 'true' && {scope_ref}.no_default == 'true'" + (f" && {scope_ref}.doctest == 'true'" if job_name == "windows_static" else "")
 
                 prep_match = re.search(
                     r"^      - name: Prepare target cache pruning\n(.*?)(?=^      - |\Z)",
@@ -158,7 +160,7 @@ class CiScopeWorkflowContractsTest(
                     "- name: Prepare target cache pruning",
                     "--prepare --skip-atime-rewind",
                     "- name: Prune stale target artifacts",
-                    "needs.scope.outputs.cache_pruning == 'true'",
+                    "inputs.cache_pruning == 'true'",
                     "--dry-run",
                 ):
                     self.assertIn(needle, ro_body)
@@ -462,7 +464,7 @@ class CiScopeWorkflowContractsTest(
                 )
 
     def test_static_jobs_check_preinstalled_cargo_deny_before_cache(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow_text = read_check_workflow_suite_text(ROOT)
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux_static")
         setup_step = re.search(
             r"^      - name: Setup CI tools\n(.*?)(?=^      - |\Z)",
@@ -483,7 +485,7 @@ class CiScopeWorkflowContractsTest(
         self.assertNotIn("cargo-deny", self._extract_check_workflow_job_body(workflow_text, "windows_static"))
 
     def test_static_jobs_cache_cargo_deny_advisory_db(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow_text = read_check_workflow_suite_text(ROOT)
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux_static")
         restore_pos = linux_body.find("- name: Restore cargo-deny advisory-db cache")
         run_pos = linux_body.find("- name: Run Linux static checks")
@@ -684,7 +686,7 @@ class CiScopeWorkflowContractsTest(
             "scripts/zstd-prefix.py", "scripts/zstd_prefix.py",
             "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
             "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py", "scripts/partition_nextest_archive_io.py",
-            "actions/batch-upload-artifacts/*", "actions/cargo-registry-cache/*",
+            "actions/batch-upload-artifacts/*", "actions/cargo-registry-cache/*", "actions/disable-windows-defender/*", "actions/download-artifact-retry/*",
             "actions/export-gha-cache-env/*",
             "actions/restore-aws-lc-prefix/*", "actions/restore-zstd-prefix/*",
             "actions/setup-ci-tools/*", "actions/setup-rust-toolchain/*",
@@ -776,7 +778,7 @@ class CiScopeWorkflowContractsTest(
             ".github/workflows/check.yml",
             "Cargo.lock",
             "Cargo.toml", *(f"actions/batch-upload-artifacts/{p}" for p in (".gitignore", "action.yml", "dist/index.cjs", "package-lock.json", "package.json", "src/build.mjs", "src/index.mjs", "src/uploader.mjs", "test/uploader.test.mjs")),
-            "actions/cargo-registry-cache/action.yml",
+            "actions/cargo-registry-cache/action.yml", "actions/download-artifact-retry/action.yml",
             "actions/export-gha-cache-env/action.yml",
             "actions/export-gha-cache-env/index.js",
             "actions/restore-aws-lc-prefix/action.yml", "actions/restore-zstd-prefix/action.yml",
@@ -865,7 +867,7 @@ class CiScopeWorkflowContractsTest(
                 if not axis_match:
                     continue
                 key, raw_val = axis_match.group(1), axis_match.group(2).strip()
-                scope_out_match = re.search(r"needs\.scope\.outputs\.([A-Za-z0-9_]+)", raw_val)
+                scope_out_match = re.search(r"(?:needs\.scope\.outputs|inputs)\.([A-Za-z0-9_]+)", raw_val)
                 if scope_out_match:
                     out_name = scope_out_match.group(1)
                     self.assertIn(out_name, dynamic_matrix_values, f"unknown dynamic matrix output {out_name}")
@@ -912,24 +914,17 @@ class CiScopeWorkflowContractsTest(
         return expanded, unmapped
 
     def test_check_workflow_jobs_map_in_ci_scope(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        expanded, unmapped = self._find_unmapped_check_workflow_jobs(workflow_text)
+        expanded, unmapped = [], []
+        for p in check_workflow_suite_paths(ROOT):
+            exp, unm = self._find_unmapped_check_workflow_jobs(p.read_text(encoding="utf-8"))
+            expanded.extend(exp); unmapped.extend(unm)
         self.assertGreaterEqual(len(expanded), 52)
-        for required_job in (
-            "check (macos build)",
-            "check (macos clippy)",
-            "check (macos shard 1)",
-            "check (macos FaultInjection)",
-            "check (macos NoDefaultBackend)",
-            "check (macos apple silicon)",
-            "check (windows NoDefaultTests build)",
-            "check (windows NoDefaultTests shard 1/2)",
-        ):
+        for required_job in ("check (macos build)", "check (macos clippy)", "check (macos shard 1)", "check (macos FaultInjection)", "check (macos NoDefaultBackend)", "check (macos apple silicon)", "check (windows NoDefaultTests build)", "check (windows NoDefaultTests shard 1/2)"):
             self.assertIn(required_job, expanded)
         self.assertEqual(unmapped, [], f"unmapped check.yml jobs in map_failed_job_to_flags: {unmapped}")
 
         synthetic_workflow = (
-            workflow_text
+            CHECK_WORKFLOW.read_text(encoding="utf-8")
             + "\n  synthetic_unmapped:\n"
             + "    name: check (synthetic unmapped lane)\n"
             + "    runs-on: ubuntu-latest\n"

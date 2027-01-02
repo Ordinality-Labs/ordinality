@@ -113,12 +113,13 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             workflow_text,
         )
 
-        windows_build = self._extract_check_workflow_job_body(workflow_text, "windows_build")
+        windows_text = (CHECK_WORKFLOW.parent / "windows-checks.yml").read_text(encoding="utf-8")
+        windows_build = self._extract_check_workflow_job_body(windows_text, "windows_build")
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "if: inputs.skip != 'true' && inputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             windows_build,
         )
-        self.assertNotIn("needs.scope.outputs.cache_pruning == 'true'\n", windows_build)
+        self.assertNotIn("inputs.cache_pruning == 'true'\n", windows_build)
         upload_archive_match = re.search(
             r"^      - name: Upload Windows build artifacts\n(.*?)(?=^      - |\Z)",
             windows_build,
@@ -138,34 +139,35 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         for job_name, expected_if, expected_needs in (
             (
                 "windows_secondary_fault_build",
-                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
-                "needs: [scope]",
+                "if: inputs.skip != 'true' && inputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+                None,
             ),
             (
                 "windows_secondary_fault_shard",
-                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
-                "needs: [scope, windows_secondary_fault_build]",
+                "if: inputs.skip != 'true' && inputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+                "needs: [windows_secondary_fault_build]",
             ),
             (
                 "windows_secondary_no_default_build",
-                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
-                "needs: [scope]",
+                "if: inputs.skip != 'true' && inputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+                None,
             ),
             (
                 "windows_secondary_no_default_shard",
-                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
-                "needs: [scope, windows_secondary_no_default_build]",
+                "if: inputs.skip != 'true' && inputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+                "needs: [windows_secondary_no_default_build]",
             ),
         ):
-            job_body = self._extract_check_workflow_job_body(workflow_text, job_name)
+            job_body = self._extract_check_workflow_job_body(windows_text, job_name)
             self.assertIn(expected_if, job_body)
-            self.assertIn(expected_needs, job_body)
-            self.assertNotIn("needs.scope.outputs.cache_pruning == 'true'\n", job_body)
+            if expected_needs is not None:
+                self.assertIn(expected_needs, job_body)
+            self.assertNotIn("inputs.cache_pruning == 'true'\n", job_body)
         for job_name, lane in (
             ("windows_secondary_fault_build", "FaultTests"),
             ("windows_secondary_no_default_build", "NoDefaultTests"),
         ):
-            build_body = self._extract_check_workflow_job_body(workflow_text, job_name)
+            build_body = self._extract_check_workflow_job_body(windows_text, job_name)
             upload_match = re.search(
                 rf"^      - name: Upload Windows {lane} nextest archive\n(.*?)(?=^      - |\Z)",
                 build_body,
@@ -178,19 +180,19 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                 upload_match.group(1),
             )
         windows_static = self._extract_check_workflow_job_body(
-            workflow_text, "windows_static"
+            windows_text, "windows_static"
         )
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_static == 'true'",
+            "if: inputs.skip != 'true' && inputs.windows_rust == 'true' && inputs.windows_static == 'true'",
             windows_static,
         )
         self.assertNotIn("-CiLane E5", windows_static)
         self.assertNotIn("cargo-nextest", windows_static)
         windows_build = self._extract_check_workflow_job_body(
-            workflow_text, "windows_build"
+            windows_text, "windows_build"
         )
         for expected in (
-            "SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}",
+            "SCOPE_E5: ${{ inputs.e5 == 'true' || inputs.binary_replay == 'true' }}",
             './scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5"',
             "- name: Upload Windows build artifacts",
             '"name": "windows-e5-test-adapter"',
@@ -209,7 +211,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             upload_windows_batch_match.group(1),
         )
         self.assertIn(
-            '"enabled": ${{ needs.scope.outputs.e5 == \'true\' || needs.scope.outputs.binary_replay == \'true\' }}',
+            '"enabled": ${{ inputs.e5 == \'true\' || inputs.binary_replay == \'true\' }}',
             upload_windows_batch_match.group(1),
         )
         linux_build = self._extract_check_workflow_job_body(
@@ -238,12 +240,12 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             linux_agg,
         )
         windows_e5 = self._extract_check_workflow_job_body(
-            workflow_text, "windows_e5"
+            windows_text, "windows_e5"
         )
         for expected in (
             "name: check (windows E5)",
-            "needs: [scope, windows_build]",
-            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
+            "needs: [windows_build]",
+            "if: \"!cancelled() && inputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((inputs.windows_rust == 'true' && inputs.e5 == 'true') || inputs.binary_replay == 'true')\"",
             "name: windows-nextest-helpers",
             "name: windows-e5-nextest-archive",
             "if: needs.windows_build.result == 'success'",
@@ -265,7 +267,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "ORD_M8_REPLAY_BIN=$replayBin",
             "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-",
             "      - name: Run Windows E5 checks (standalone)\n"
-            "        if: needs.windows_build.result != 'success' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'\n"
+            "        if: needs.windows_build.result != 'success' && inputs.windows_rust == 'true' && inputs.e5 == 'true'\n"
             "        shell: pwsh\n"
             '        run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
             "- name: Build ord binary (standalone binary replay)",
@@ -297,20 +299,11 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "windows_secondary_shard",
             "windows_secondary_no_default",
         ):
-            self.assertNotIn(f"\n  {removed_job}:\n", workflow_text)
+            self.assertNotIn(f"\n  {removed_job}:\n", workflow_text + "\n" + windows_text)
 
         # Exercise check (linux) gate script with per-lane combinations.
-        linux_gate_match = re.search(
-            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            self._extract_check_workflow_job_body(workflow_text, "linux"),
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(linux_gate_match)
-        assert linux_gate_match is not None
-        linux_gate_script = "\n".join(
-            line[10:] if line.startswith(" " * 10) else line
-            for line in linux_gate_match.group(1).splitlines()
-        )
+        self.assertIn("scripts/ci-gate-linux.sh", linux_agg)
+        linux_gate_script = (CHECK_WORKFLOW.parents[2] / "scripts" / "ci-gate-linux.sh").read_text(encoding="utf-8")
 
         base_linux_env = {
             "SCOPE_RESULT": "success",
@@ -689,22 +682,13 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         )
 
         # Exercise check (windows) gate script with per-lane combinations.
-        windows_gate_body = self._extract_check_workflow_job_body(workflow_text, "windows")
+        windows_gate_body = self._extract_check_workflow_job_body(windows_text, "windows_verify")
         self.assertIn(
-            "SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}",
+            "SCOPE_CACHE_PRUNING: ${{ inputs.cache_pruning }}",
             windows_gate_body,
         )
-        windows_gate_match = re.search(
-            r"^      - name: Require Windows checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            windows_gate_body,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(windows_gate_match)
-        assert windows_gate_match is not None
-        windows_gate_script = "\n".join(
-            line[10:] if line.startswith(" " * 10) else line
-            for line in windows_gate_match.group(1).splitlines()
-        )
+        self.assertIn("scripts/ci-gate-windows.sh", windows_gate_body)
+        windows_gate_script = (CHECK_WORKFLOW.parents[2] / "scripts" / "ci-gate-windows.sh").read_text(encoding="utf-8")
 
         pr_e5_windows_cases = (
             (

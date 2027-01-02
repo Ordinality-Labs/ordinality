@@ -274,9 +274,10 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
         )
         self.assertIn("run: scripts/check.sh --ci-doctests", linux_static)
 
-        windows_static = extract_workflow_job_body(workflow_text, "windows_static")
+        windows_text = (CHECK_WORKFLOW.parent / "windows-checks.yml").read_text(encoding="utf-8")
+        windows_static = extract_workflow_job_body(windows_text, "windows_static")
         self.assertIn(
-            "if: needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.doctest == 'true'",
+            "if: inputs.windows_rust == 'true' && inputs.doctest == 'true'",
             windows_static,
         )
         self.assertIn(
@@ -351,30 +352,8 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
             )
 
     def test_gates_validate_doctest_flag_and_allow_scoped_main_push(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-
-        def extract_gate(job_name: str, step_name: str) -> str:
-            job_match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(job_match)
-            assert job_match is not None
-            step_match = re.search(
-                rf"^      - name: {re.escape(step_name)}\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-                job_match.group(1),
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(step_match)
-            assert step_match is not None
-            return "\n".join(
-                line[10:] if line.startswith(" " * 10) else line
-                for line in step_match.group(1).splitlines()
-            )
-
-        linux_gate = extract_gate("linux", "Require Linux checks to pass")
-        windows_gate = extract_gate("windows", "Require Windows checks to pass")
+        linux_gate = (ROOT / "scripts" / "ci-gate-linux.sh").read_text(encoding="utf-8")
+        windows_gate = (ROOT / "scripts" / "ci-gate-windows.sh").read_text(encoding="utf-8")
 
         with tempfile.TemporaryDirectory() as td:
             # Scoped main push passes check (linux) gate with secondary skipped.

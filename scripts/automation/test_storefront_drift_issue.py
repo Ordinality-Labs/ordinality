@@ -74,6 +74,7 @@ class StorefrontDriftIssueTests(unittest.TestCase):
         self.assertIn(storefront_drift_issue.ISSUE_MARKER, payload["body"])
         self.assertIn("has_pages: expected True, got False", payload["body"])
         self.assertIn("actions/runs/999", payload["body"])
+        self.assertIn("storefront_sync.py --apply", payload["body"])
         self.assertIn("storefront-sync.yml", payload["body"])
 
     def test_updates_existing_tracking_issue_in_place_without_duplicates(self) -> None:
