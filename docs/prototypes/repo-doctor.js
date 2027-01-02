@@ -317,15 +317,10 @@
   }
 
   function syncDrawerTopOffset() {
-    var masthead = document.querySelector('header.masthead.sticky');
-    if (masthead && typeof global.matchMedia === 'function' && global.matchMedia('(max-width: 960px)').matches) {
+    var masthead = document.querySelector('header.masthead');
+    if (masthead) {
       var mastRect = masthead.getBoundingClientRect();
-      if (mastRect.height > 0) {
-        document.documentElement.style.setProperty(
-          '--shell-header-h',
-          Math.ceil(mastRect.height) + 'px'
-        );
-      }
+      document.documentElement.style.removeProperty('--shell-header-h');
       if (mastRect.bottom > 0) {
         document.documentElement.style.setProperty(
           '--doctor-drawer-top',
@@ -348,32 +343,6 @@
         document.documentElement.style.setProperty(
           '--doctor-drawer-top',
           Math.round(rect.bottom) + 'px'
-        );
-      }
-      return;
-    }
-
-    var masthead = document.querySelector('header.masthead');
-    var subbar = document.querySelector('.workbench-subbar');
-    if (masthead || subbar) {
-      var mastRect = masthead ? masthead.getBoundingClientRect() : null;
-      var subRect = subbar ? subbar.getBoundingClientRect() : null;
-      if (mastRect && mastRect.height > 0) {
-        document.documentElement.style.setProperty(
-          '--shell-header-h',
-          Math.ceil(mastRect.height) + 'px'
-        );
-      }
-      var isDesktop =
-        typeof global.matchMedia === 'function' &&
-        global.matchMedia('(min-width: 961px)').matches;
-      var mastBottom = mastRect ? Math.round(mastRect.bottom) : 0;
-      var subBottom = subRect ? Math.round(subRect.bottom) : 0;
-      var drawerTop = isDesktop ? mastBottom : Math.max(mastBottom, subBottom);
-      if (drawerTop > 0) {
-        document.documentElement.style.setProperty(
-          '--doctor-drawer-top',
-          drawerTop + 'px'
         );
       }
     }
