@@ -16,9 +16,9 @@ use super::store::BillingStore;
 use super::store_atomic::{AtomicStripeIssuanceParams, StripeIssuanceOutcome};
 use super::stripe::{verify_stripe_webhook_signature, StripeCheckoutParams, StripeClient};
 use super::{
-    parse_tenant_id_hex, validate_email, BillingConfig, BillingError, CheckoutRequest,
-    CheckoutSessionResult, SubscriptionStatus, WebhookOutcome, TEAM_MAX_REPOS, TEAM_MAX_SEATS,
-    TEAM_PRICE_PER_SEAT_MONTHLY_USD, TEAM_VALIDITY_MS,
+    parse_tenant_id_hex, validate_email, validate_public_redirect_url, BillingConfig, BillingError,
+    CheckoutRequest, CheckoutSessionResult, SubscriptionStatus, WebhookOutcome, TEAM_MAX_REPOS,
+    TEAM_MAX_SEATS, TEAM_PRICE_PER_SEAT_MONTHLY_USD, TEAM_VALIDITY_MS,
 };
 
 /// Isolated billing and ML-DSA-87 license-signing service.
@@ -91,12 +91,16 @@ impl<S: StripeClient> BillingService<S> {
             )));
         }
         let origin = self.config.public_site_origin.trim_end_matches('/');
-        let success_url = req
-            .success_url
-            .unwrap_or_else(|| format!("{origin}/portal/?checkout=success"));
-        let cancel_url = req
-            .cancel_url
-            .unwrap_or_else(|| format!("{origin}/pricing/?checkout=cancelled"));
+        let default_success = format!("{origin}/portal/?checkout=success");
+        let default_cancel = format!("{origin}/pricing/?checkout=cancelled");
+        let success_url = validate_public_redirect_url(
+            req.success_url.as_deref().unwrap_or(&default_success),
+            &self.config.public_site_origin,
+        )?;
+        let cancel_url = validate_public_redirect_url(
+            req.cancel_url.as_deref().unwrap_or(&default_cancel),
+            &self.config.public_site_origin,
+        )?;
         let params = StripeCheckoutParams {
             customer_email: email,
             price_id: self.config.stripe_team_price_id.clone(),

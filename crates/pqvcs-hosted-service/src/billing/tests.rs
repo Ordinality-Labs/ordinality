@@ -2,7 +2,7 @@ use aws_lc_rs::hmac;
 use serde_json::{json, Value};
 
 use super::portal_token::{sign_portal_token, verify_portal_token};
-use super::{validate_email, BillingError};
+use super::{validate_email, validate_public_redirect_url, BillingError};
 
 const SECRET: &str = "portal_test_hmac_secret";
 const TENANT_A: &str = "4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a";
@@ -278,4 +278,96 @@ fn portal_token_rejects_unknown_missing_duplicate_or_malformed_claims() {
         verify_portal_token(SECRET, &sign_raw_payload(SECRET, &empty_email), 1_000),
         Err(BillingError::Unauthorized(_))
     ));
+}
+
+#[test]
+fn validate_public_redirect_url_accepts_same_origin_and_relative_paths() {
+    assert_eq!(
+        validate_public_redirect_url(
+            "https://ordinality.dev/portal/?checkout=success",
+            "https://ordinality.dev",
+        ),
+        Ok("https://ordinality.dev/portal/?checkout=success".to_owned())
+    );
+    assert_eq!(
+        validate_public_redirect_url(
+            "  HTTPS://ORDINALITY.DEV:443/pricing/?checkout=cancelled#top  ",
+            "https://ordinality.dev/",
+        ),
+        Ok("https://ordinality.dev/pricing/?checkout=cancelled#top".to_owned())
+    );
+    assert_eq!(
+        validate_public_redirect_url("/portal/?checkout=success", "https://ordinality.dev"),
+        Ok("https://ordinality.dev/portal/?checkout=success".to_owned())
+    );
+    assert_eq!(
+        validate_public_redirect_url("http://localhost:8788/portal/", "http://localhost:8788"),
+        Ok("http://localhost:8788/portal/".to_owned())
+    );
+    assert_eq!(
+        validate_public_redirect_url("http://localhost:80/portal/", "http://localhost"),
+        Ok("http://localhost/portal/".to_owned())
+    );
+    assert_eq!(
+        validate_public_redirect_url("http://[::1]:8080/portal/", "http://[::1]:8080"),
+        Ok("http://[::1]:8080/portal/".to_owned())
+    );
+}
+
+#[test]
+fn validate_public_redirect_url_rejects_untrusted_and_malformed_urls() {
+    let invalid = [
+        "",
+        "   ",
+        "https://example.invalid/after-checkout",
+        "https://ordinality.dev.example.invalid/portal/",
+        "https://ordinality.dev@example.invalid/portal/",
+        "https://user:pass@ordinality.dev/portal/",
+        r"https://ordinality.dev\@example.invalid/portal/",
+        r"https://ordinality.dev/portal\next",
+        "https://ordinality.dev:8443/portal/",
+        "https://ordinality.dev:0/portal/",
+        "https://ordinality.dev:/portal/",
+        "http://ordinality.dev/portal/",
+        "ftp://ordinality.dev/portal/",
+        "javascript:alert(1)",
+        "javascript://ordinality.dev/%0aalert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "//example.invalid/portal/",
+        "///example.invalid/portal/",
+        "portal/relative-without-slash",
+        "https://ordinality.dev",
+        "https://ordinality.dev?checkout=success",
+        "https://ordinality.dev#section",
+        "https://ordinality.dev/portal/ with space",
+        "https://ordinality.dev/portal/\r\nX-Injected: 1",
+        "\thttps://ordinality.dev/portal/",
+        "https://ordinality.dev/portal/\0",
+    ];
+    for candidate in invalid {
+        assert!(
+            matches!(
+                validate_public_redirect_url(candidate, "https://ordinality.dev"),
+                Err(BillingError::InvalidRequest(_))
+            ),
+            "expected `{candidate:?}` to be rejected"
+        );
+    }
+
+    // Misconfigured allowed_origin fails closed.
+    for bad_origin in [
+        "",
+        "*",
+        "ftp://ordinality.dev",
+        "https://ordinality.dev/subpath",
+        "https://user@ordinality.dev",
+    ] {
+        assert!(
+            matches!(
+                validate_public_redirect_url("https://ordinality.dev/portal/", bad_origin),
+                Err(BillingError::InvalidRequest(_))
+            ),
+            "expected bad allowed_origin `{bad_origin:?}` to be rejected"
+        );
+    }
 }
