@@ -20,6 +20,63 @@ if (byId('try-sandbox')) {
     document.querySelector('.copy[data-copy-target="cmd-diff-output"]'),
     document.querySelector('.copy[data-copy-target="cmd-json-output"]')
   ].filter(Boolean);
+  const outputCmdLabels = [...document.querySelectorAll('[data-output-cmd]')];
+
+  let lastExecutedCmd = 'ord init';
+  let lastExecutedState = {
+    statusText: statusPill?.textContent || '',
+    statusOk: statusPill ? statusPill.classList.contains('is-ok') : true,
+    jsonPillText: jsonPill?.textContent || '',
+    jsonPillOk: jsonPill ? jsonPill.classList.contains('is-ok') : true,
+    runStatusText: runStatus?.textContent || ''
+  };
+
+  function setOutputSource(cmdText) {
+    const label = `Output from: ${cmdText || 'ord init'}`;
+    for (const el of outputCmdLabels) {
+      el.textContent = label;
+    }
+  }
+
+  function syncPendingState() {
+    const currentCmd = (exampleInput?.value || '').trim();
+    const isPending = currentCmd !== lastExecutedCmd;
+    if (outputContainer) outputContainer.classList.toggle('is-ready', isPending);
+    for (const copyBtn of outputCopyBtns) {
+      copyBtn.disabled = isPending;
+    }
+    if (isPending) {
+      if (statusPill) {
+        statusPill.textContent = 'pending run';
+        statusPill.classList.remove('is-ok');
+        statusPill.classList.add('is-pending');
+      }
+      if (jsonPill) {
+        jsonPill.textContent = 'pending run';
+        jsonPill.classList.remove('is-ok');
+        jsonPill.classList.add('is-pending');
+      }
+      if (runStatus) {
+        runStatus.textContent = currentCmd
+          ? `Selected ${currentCmd}. Click Run command or press Enter to update output.`
+          : 'Enter a command and click Run command or press Enter to update output.';
+      }
+    } else {
+      if (statusPill) {
+        statusPill.textContent = lastExecutedState.statusText;
+        statusPill.classList.remove('is-pending');
+        statusPill.classList.toggle('is-ok', lastExecutedState.statusOk);
+      }
+      if (jsonPill) {
+        jsonPill.textContent = lastExecutedState.jsonPillText;
+        jsonPill.classList.remove('is-pending');
+        jsonPill.classList.toggle('is-ok', lastExecutedState.jsonPillOk);
+      }
+      if (runStatus) {
+        runStatus.textContent = lastExecutedState.runStatusText;
+      }
+    }
+  }
 
   const GUIDED_SEQUENCE = [
     { key: 'init', cmd: 'ord init' },
@@ -96,13 +153,18 @@ if (byId('try-sandbox')) {
 
   function applyResult(result, commandText, announce = true) {
     const repo = engine.getState();
+    const executedCmd = (commandText || '').trim();
+    lastExecutedCmd = executedCmd;
+    setOutputSource(executedCmd);
     if (outputContainer) outputContainer.classList.remove('is-ready');
     for (const copyBtn of outputCopyBtns) {
       copyBtn.disabled = false;
     }
+    const statusOk = Boolean(result.statusOk);
     if (statusPill) {
       statusPill.textContent = result.status;
-      statusPill.classList.toggle('is-ok', Boolean(result.statusOk));
+      statusPill.classList.remove('is-pending');
+      statusPill.classList.toggle('is-ok', statusOk);
     }
     if (diffOutput) diffOutput.textContent = result.diff;
     const hasJson = result.json !== null && result.json !== undefined;
@@ -111,14 +173,24 @@ if (byId('try-sandbox')) {
         ? JSON.stringify(result.json, null, 2)
         : (result.json_text || 'Plain-text output (no JSON envelope).');
     }
+    const jsonOk = hasJson && Boolean(result.json.ok);
+    const jsonPillText = result.json_pill || (hasJson ? (jsonOk ? 'ok: true' : 'ok: false') : 'plain text');
     if (jsonPill) {
-      const ok = hasJson && Boolean(result.json.ok);
-      jsonPill.textContent = result.json_pill || (hasJson ? (ok ? 'ok: true' : 'ok: false') : 'plain text');
-      jsonPill.classList.toggle('is-ok', ok);
+      jsonPill.textContent = jsonPillText;
+      jsonPill.classList.remove('is-pending');
+      jsonPill.classList.toggle('is-ok', jsonOk);
     }
+    const runStatusText = announce ? `Ran ${executedCmd} · command #${repo.runCount}` : '';
     if (runStatus) {
-      runStatus.textContent = announce ? `Ran ${commandText} · command #${repo.runCount}` : '';
+      runStatus.textContent = runStatusText;
     }
+    lastExecutedState = {
+      statusText: result.status,
+      statusOk,
+      jsonPillText,
+      jsonPillOk: jsonOk,
+      runStatusText
+    };
     renderRepoStateBar();
     renderGuidedSteps();
     renderStepLists();
@@ -163,12 +235,29 @@ if (byId('try-sandbox')) {
     if (noteEl) noteEl.textContent = button.dataset.note || '';
     if (initial) {
       // Preserve SSR ord init output & keep both Copy buttons enabled on load.
+      lastExecutedCmd = (button.dataset.example || 'ord init').trim();
+      setOutputSource(lastExecutedCmd);
       if (outputContainer) outputContainer.classList.remove('is-ready');
       for (const copyBtn of outputCopyBtns) copyBtn.disabled = false;
-      if (statusPill) statusPill.classList.add('is-ok');
+      if (statusPill) {
+        statusPill.classList.remove('is-pending');
+        statusPill.classList.add('is-ok');
+      }
+      if (jsonPill) {
+        jsonPill.classList.remove('is-pending');
+      }
+      lastExecutedState = {
+        statusText: statusPill?.textContent || '',
+        statusOk: statusPill ? statusPill.classList.contains('is-ok') : true,
+        jsonPillText: jsonPill?.textContent || '',
+        jsonPillOk: jsonPill ? jsonPill.classList.contains('is-ok') : true,
+        runStatusText: runStatus?.textContent || ''
+      };
       renderRepoStateBar();
       renderGuidedSteps();
       renderStepLists();
+    } else {
+      syncPendingState();
     }
   }
 
@@ -186,6 +275,9 @@ if (byId('try-sandbox')) {
   });
 
   if (exampleInput) {
+    exampleInput.addEventListener('input', () => {
+      syncPendingState();
+    });
     exampleInput.addEventListener('keydown', event => {
       if (event.key === 'Enter') {
         event.preventDefault();
@@ -214,7 +306,10 @@ if (byId('try-sandbox')) {
       if (initFx) {
         applyResult({ ...initFx, statusOk: true }, 'ord init', false);
       }
-      if (runStatus) runStatus.textContent = 'Sandbox reset to initial ord init snapshot.';
+      if (runStatus) {
+        runStatus.textContent = 'Sandbox reset to initial ord init snapshot.';
+        lastExecutedState.runStatusText = runStatus.textContent;
+      }
     });
   }
 
