@@ -33,8 +33,20 @@ class CheckPs1PartitionerModelingMixin:
         self.assertIn("$shardGlobalSlots[$bestShard] = $bestSimGlobal", text)
         self.assertIn("$grpArr[$minGroupIdx] = $finishTime", text)
         self.assertIn(
-            "$(if ($simM7) { $m7ProbeOverheadMs } else { [long]0 })",
+            "$candOverheadMs = $shardOverheads[$s] + $(if ($simM7) { $m7ProbeOverheadMs } else { [long]0 })",
             text,
+        )
+        self.assertIn(
+            "$candTotalWork = $shardTotalWork[$s] + $unit.WeightMs + ($candOverheadMs * [long]$effectiveRunnerThreads)",
+            text,
+        )
+        sort_idx = text.index("$scheduleUnits.Sort(")
+        aff_idx = text.index("$a.AffinityShards.Count.CompareTo($b.AffinityShards.Count)", sort_idx)
+        weight_idx = text.index("$b.WeightMs.CompareTo($a.WeightMs)", sort_idx)
+        self.assertLess(
+            aff_idx,
+            weight_idx,
+            "expected AffinityShards.Count ascending to precede WeightMs descending in $scheduleUnits.Sort",
         )
 
         # All Resolve-WindowsShardPartition call sites (shard runs + -CiBuild -ShardPlanJson) must pass -runnerThreads.
@@ -412,3 +424,136 @@ class CheckPs1PartitionerModelingMixin:
             )
             self.assertEqual(ord_prop_count, 3, f"shard {shard} ord-prop count: {ord_prop_count}")
             self.assertEqual(ungrouped_count, 1, f"shard {shard} ungrouped count: {ungrouped_count}")
+
+    @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
+    def test_affinity_first_sort_balances_restricted_binaries_across_eight_shards(self) -> None:
+        # 3 split binaries (160s each, 32 x 5s tests -> k=4 affinity shards) + 28 wide-affinity
+        # atomic binaries (40s each -> k=1, AffinityShards=[1..8]): sorting by AffinityShards.Count
+        # ascending places restricted tests first so atomic binaries backfill evenly (200s, spread 0s).
+        m = {"ignored": False, "filter-match": {"status": "matches"}}
+        suites: dict[str, object] = {
+            f"pqvcs-cli::split_{label}": {
+                "package-name": "pqvcs-cli",
+                "binary-id": f"pqvcs-cli::split_{label}",
+                "status": "listed",
+                "testcases": {f"mod_{label}::case_{i}": m for i in range(32)},
+            }
+            for label in ("a", "b", "c")
+        }
+        for i in range(28):
+            suites[f"pqvcs-atom::atom_{i:02d}"] = {
+                "package-name": "pqvcs-atom",
+                "binary-id": f"pqvcs-atom::atom_{i:02d}",
+                "status": "listed",
+                "testcases": {"unit::case_0": m},
+            }
+        weights_path = self.tmp_root / "affinity-weights.json"
+        weights_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "default_weight_secs": 0.25,
+                    "m7_probe_overhead_secs": 0.0,
+                    "shard_overhead_secs": {"1": 0.0},
+                    "module_weights_secs": {
+                        "pqvcs-cli::mod_a": 5.0,
+                        "pqvcs-cli::mod_b": 5.0,
+                        "pqvcs-cli::mod_c": 5.0,
+                        "pqvcs-atom::unit": 40.0,
+                    },
+                    "test_weights_secs": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        bin_dir, _log_path, capture_dir = self._install_shard_stubs({"rust-suites": suites})
+        archive_path = self.tmp_root / "affinity-archive.tar.zst"
+        archive_path.write_bytes(b"stub-archive")
+
+        for shard in range(1, 9):
+            proc = self._run_shard(
+                bin_dir,
+                self.tmp_root / f"affinity-shard-{shard}.jsonl",
+                capture_dir / f"affinity-shard-{shard}.toml",
+                shard,
+                archive_path=archive_path,
+                weights_file=weights_path,
+                runner_threads=1,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("est. 200s; spread est. 0s across 8 shards", proc.stdout)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
+    def test_m7_overhead_included_in_total_work_tie_breaker(self) -> None:
+        # 1 M7-triggering test (20s + 10s probe = 30s makespan; 20s + 4*10s = 60s total work) +
+        # 7 heavy non-M7 binaries (30s each) + 7 small atomic binaries (5s each) on 4 threads:
+        # all 8 shards tie on candPeak=30s, so overhead-aware candTotalWork sends the 7 small
+        # atomic binaries to the 7 non-M7 shards instead of piling onto the M7 shard.
+        m = {"ignored": False, "filter-match": {"status": "matches"}}
+        suites: dict[str, object] = {
+            "pqvcs-server-sim::sim_kernel": {
+                "package-name": "pqvcs-server-sim",
+                "binary-id": "pqvcs-server-sim::sim_kernel",
+                "status": "listed",
+                "testcases": {"m6_export::case_0": m},
+            }
+        }
+        for i in range(7):
+            suites[f"pqvcs-heavy::heavy_{i}"] = {
+                "package-name": "pqvcs-heavy",
+                "binary-id": f"pqvcs-heavy::heavy_{i}",
+                "status": "listed",
+                "testcases": {f"unit::h_{i}": m},
+            }
+            suites[f"pqvcs-small::small_{i}"] = {
+                "package-name": "pqvcs-small",
+                "binary-id": f"pqvcs-small::small_{i}",
+                "status": "listed",
+                "testcases": {f"unit::s_{i}": m},
+            }
+        weights_path = self.tmp_root / "m7-tie-weights.json"
+        weights_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "default_weight_secs": 0.25,
+                    "m7_probe_overhead_secs": 10.0,
+                    "shard_overhead_secs": {"1": 0.0},
+                    "module_weights_secs": {
+                        "pqvcs-server-sim::m6_export": 20.0,
+                        "pqvcs-heavy::unit": 30.0,
+                        "pqvcs-small::unit": 5.0,
+                    },
+                    "test_weights_secs": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        bin_dir, _log_path, capture_dir = self._install_shard_stubs({"rust-suites": suites})
+        archive_path = self.tmp_root / "m7-tie-archive.tar.zst"
+        archive_path.write_bytes(b"stub-archive")
+
+        m7_shards: list[int] = []
+        for shard in range(1, 9):
+            cfg_out = capture_dir / f"m7-tie-shard-{shard}.toml"
+            proc = self._run_shard(
+                bin_dir,
+                self.tmp_root / f"m7-tie-shard-{shard}.jsonl",
+                cfg_out,
+                shard,
+                archive_path=archive_path,
+                weights_file=weights_path,
+                runner_threads=4,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("est. 30s; spread est. 0s across 8 shards", proc.stdout)
+            cfg_text = cfg_out.read_text(encoding="utf-8")
+            if "m6_export::case_0" in cfg_text:
+                m7_shards.append(shard)
+                small_on_m7 = [i for i in range(7) if f"pqvcs-small::small_{i}" in cfg_text]
+                self.assertEqual(
+                    small_on_m7,
+                    [],
+                    f"expected M7 shard {shard} to absorb 0 small atomic binaries, got {small_on_m7}",
+                )
+        self.assertEqual(len(m7_shards), 1, f"expected 1 M7 shard, got {m7_shards}")
