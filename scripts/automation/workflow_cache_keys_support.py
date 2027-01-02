@@ -692,10 +692,8 @@ def assert_visual_tools_cache_and_ci_tools_contract(
         tui_save[0].with_inputs.get("key"),
         "${{ steps.ord_tui_target_cache.outputs.cache-primary-key }}",
     )
-    test_case.assertIn("if: steps.ord_tui_target_cache.outputs.cache-matched-key != ''", ord_tui_body)
-    test_case.assertIn("--restore-mtimes --target sidecars/ord-tui/target --repo .", ord_tui_body)
-    test_case.assertIn("--prepare --target sidecars/ord-tui/target --marker", ord_tui_body)
-    test_case.assertIn("--target sidecars/ord-tui/target --repo . --marker", ord_tui_body)
+    for tok in ("if: steps.ord_tui_target_cache.outputs.cache-matched-key != ''", "--restore-mtimes --target sidecars/ord-tui/target --repo .", "--prepare --skip-atime-rewind --target sidecars/ord-tui/target --marker", "--target sidecars/ord-tui/target --repo . --marker", "--active-units", "--strip-test-artifacts"):
+        test_case.assertIn(tok, ord_tui_body)
     test_case.assertIn(
         "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'",
         ord_tui_body,

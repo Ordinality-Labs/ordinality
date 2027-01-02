@@ -780,34 +780,32 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             workflow_text, "linux_appliance_container"
         )
         for snippet in (
-            "name: check (linux appliance container)",
-            "runs-on: ubuntu-latest",
+            "name: check (linux appliance container)", "runs-on: ubuntu-latest",
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'",
-            "docker compose -f deploy/appliance/docker-compose.yml config --quiet",
-            "uses: ./actions/cargo-registry-cache",
-            "key: rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-",
+            "packages: write", "docker compose -f deploy/appliance/docker-compose.yml config --quiet",
+            "uses: ./actions/cargo-registry-cache", "key: rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-",
             "python3 scripts/prune-target-cache.py --restore-mtimes --target target-appliance",
-            "id: appliance_builder_base_cache",
-            "key: appliance-builder-base-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/appliance/Dockerfile') }}",
-            "zstd -dc \"$cache_tar\" | docker load",
-            "--target builder-base",
-            "ordinality-appliance-builder:ci",
-            "bash /src/scripts/build-appliance-binaries.sh",
+            "name: Pull or build Bookworm builder-base image",
+            "PUSH_BUILDER_BASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+            "bash scripts/ci-appliance-builder-image.sh", "bash /src/scripts/build-appliance-binaries.sh",
             "docker build -f deploy/appliance/Dockerfile --target runtime-prebuilt --build-context prebuilt=dist-appliance-ci -t ordinality-appliance:ci-smoke .",
-            "/usr/local/bin/pqvcs-m8-production-service",
-            "/usr/local/bin/pqvcs-hosted-service",
-            "/usr/local/bin/pqvcs-appliance",
-            "LicenseRef-Ordinality-Commercial",
-            "org.opencontainers.image.licenses",
-            "license.existingSecret=ci-vendor-license",
-            "license.localEvaluationPilot=true",
-            "ERR_LICENSE_MISSING",
-            "--local-evaluation-pilot",
-            "actions/cache/save@",
-            "key: ${{ steps.appliance_builder_base_cache.outputs.cache-primary-key }}",
+            "/usr/local/bin/pqvcs-m8-production-service", "/usr/local/bin/pqvcs-hosted-service", "/usr/local/bin/pqvcs-appliance",
+            "LicenseRef-Ordinality-Commercial", "org.opencontainers.image.licenses",
+            "license.existingSecret=ci-vendor-license", "license.localEvaluationPilot=true",
+            "ERR_LICENSE_MISSING", "--local-evaluation-pilot", "actions/cache/save@",
         ):
             self.assertIn(snippet, appliance_body)
-        for forbidden in ("docker/setup-buildx-action", "docker/build-push-action", "type=gha", "apt-get"):
+        builder_script = (CHECK_WORKFLOW.parents[2] / "scripts" / "ci-appliance-builder-image.sh").read_text(encoding="utf-8")
+        for s_snip in (
+            "sha256sum deploy/appliance/Dockerfile",
+            "ghcr.io/${owner}/ordinality-appliance-builder:linux-${arch}-${dockerfile_sha256}",
+            'docker pull "$ghcr_ref"', "--target builder-base", "ordinality-appliance-builder:ci", 'docker push "$ghcr_ref"',
+        ):
+            self.assertIn(s_snip, builder_script)
+        for forbidden in (
+            "docker/setup-buildx-action", "docker/build-push-action", "type=gha", "apt-get",
+            "appliance-builder-base", "appliance_builder_base_cache", "docker save", "zstd -T0 -3",
+        ):
             self.assertNotIn(forbidden, appliance_body)
 
         dockerfile_text = (CHECK_WORKFLOW.parents[2] / "deploy" / "appliance" / "Dockerfile").read_text(

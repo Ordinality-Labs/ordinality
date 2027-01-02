@@ -47,6 +47,7 @@ ActiveCargoUnits = _units.ActiveCargoUnits
 extract_unit_hashes_from_path = _units.extract_unit_hashes_from_path
 _is_dir_unit_retained = _units.is_dir_unit_retained
 _is_file_unit_retained = _units.is_file_unit_retained
+_is_strippable_deps_artifact = _units.is_strippable_deps_artifact
 load_active_unit_hashes = _units.load_active_unit_hashes
 load_active_units = _units.load_active_units
 parse_package_name_from_id = _units.parse_package_name_from_id
@@ -322,6 +323,7 @@ def prune_classic_units(
     build_start: float | None,
     mtime_cutoff: float,
     stats: PruneStats,
+    strip_test_artifacts: bool = False,
     dry_run: bool = False,
 ) -> None:
     """Prune classic `<profile>/.fingerprint/<pkg>-<16hex>/`, `deps/`, and `build/`."""
@@ -406,6 +408,17 @@ def prune_classic_units(
                 remove_tree(entry_path, stats, dry_run=dry_run)
 
     if deps_dir.is_dir():
+        def _remove_deps_entry(dep_entry: os.DirEntry[str], dep_is_dir: bool) -> None:
+            dep_path = Path(dep_entry.path)
+            if dep_is_dir:
+                remove_tree(dep_path, stats, dry_run=dry_run)
+                return
+            try:
+                st = dep_entry.stat(follow_symlinks=False)
+            except OSError:
+                st = None
+            remove_file(dep_path, stats, dry_run=dry_run, stat_result=st)
+
         for entry in _scandir_sorted(deps_dir):
             try:
                 if entry.is_symlink():
@@ -417,26 +430,21 @@ def prune_classic_units(
                     continue
             except OSError:
                 continue
+            if strip_test_artifacts and _is_strippable_deps_artifact(entry, is_dir=is_dir):
+                _remove_deps_entry(entry, is_dir)
+                continue
             match = CLASSIC_HASH_SUFFIX_RE.search(entry.name.lower())
             if not match:
                 continue
             unit_hash = match.group(1)
             if unit_hash in active_hashes:
                 continue
-            entry_path = Path(entry.path)
             if not use_cargo_units and unit_hash in stale_hashes:
-                if is_dir:
-                    remove_tree(entry_path, stats, dry_run=dry_run)
-                else:
-                    try:
-                        st = entry.stat(follow_symlinks=False)
-                    except OSError:
-                        st = None
-                    remove_file(entry_path, stats, dry_run=dry_run, stat_result=st)
+                _remove_deps_entry(entry, is_dir)
                 continue
             if is_dir:
                 retained = _is_dir_unit_retained(
-                    entry_path, unit_hash, active_unit_hashes=active_unit_hashes,
+                    Path(entry.path), unit_hash, active_unit_hashes=active_unit_hashes,
                     use_cargo_units=use_cargo_units, use_atime=use_atime,
                     build_start=build_start, mtime_cutoff=mtime_cutoff,
                 )
@@ -450,14 +458,8 @@ def prune_classic_units(
                 if use_cargo_units:
                     active_hashes.add(unit_hash)
                     stats.units_retained += 1
-            elif is_dir:
-                remove_tree(entry_path, stats, dry_run=dry_run)
             else:
-                try:
-                    st = entry.stat(follow_symlinks=False)
-                except OSError:
-                    st = None
-                remove_file(entry_path, stats, dry_run=dry_run, stat_result=st)
+                _remove_deps_entry(entry, is_dir)
 
 
 def remove_empty_dirs(
@@ -758,21 +760,10 @@ def restore_source_mtimes(
             print(f"prune-target-cache: warning: failed to restore mtime for {rel_str}: {err_msg}", file=sys.stderr)
 
     elapsed = time.monotonic() - start
-    details = [
-        f"{count} {label}"
-        for count, label in (
-            (counts["mismatched"], "hash-mismatch"),
-            (uncached, "uncached"),
-            (counts["skipped"], "skipped"),
-            (counts["error"], "errors"),
-        )
-        if count
-    ]
+    labels = ((counts["mismatched"], "hash-mismatch"), (uncached, "uncached"), (counts["skipped"], "skipped"), (counts["error"], "errors"))
+    details = [f"{count} {label}" for count, label in labels if count]
     suffix = f" ({', '.join(details)})" if details else ""
-    print(
-        f"prune-target-cache: restored mtimes for {counts['restored']}/{total_tracked} tracked files "
-        f"in {elapsed:.2f}s{suffix}"
-    )
+    print(f"prune-target-cache: restored mtimes for {counts['restored']}/{total_tracked} tracked files in {elapsed:.2f}s{suffix}")
     _emit_output(counts["mismatched"], uncached)
     return 0
 
@@ -783,6 +774,7 @@ def prune(
     max_age_days: float,
     repo: Path | None = None,
     active_units_paths: list[Path] | None = None,
+    strip_test_artifacts: bool = False,
     dry_run: bool = False,
     *,
     input_pathspecs: Sequence[str] | None = CARGO_INPUT_PATHSPECS,
@@ -837,12 +829,14 @@ def prune(
         prune_classic_units(
             profile_dir, active_unit_hashes=active_unit_hashes,
             active_unhashed_targets=active_unhashed_targets, use_atime=use_atime,
-            build_start=build_start, mtime_cutoff=mtime_cutoff, stats=stats, dry_run=dry_run,
+            build_start=build_start, mtime_cutoff=mtime_cutoff, stats=stats,
+            strip_test_artifacts=strip_test_artifacts, dry_run=dry_run,
         )
         _prune_profile_top_level_artifacts(
             profile_dir, active_units=loaded_units, use_atime=use_atime,
             build_start=build_start, mtime_cutoff=mtime_cutoff, stats=stats,
-            remove_file_fn=remove_file, remove_tree_fn=remove_tree, dry_run=dry_run,
+            remove_file_fn=remove_file, remove_tree_fn=remove_tree,
+            strip_test_artifacts=strip_test_artifacts, dry_run=dry_run,
         )
 
     # 3. Clean up empty directories left behind.
@@ -893,6 +887,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--marker", type=Path, default=None, help="Path to the JSON build-start marker file.")
     parser.add_argument("--active-units", action="append", type=Path, default=[], help="Path to a Cargo JSON message stream or newline-delimited active-unit manifest (may be passed multiple times).")
     parser.add_argument("--max-age-days", type=float, default=7.0, help="Fallback age threshold in days when atime tracking is unavailable (default: 7).")
+    parser.add_argument("--strip-test-artifacts", action="store_true", help="Strip non-reusable linked test/bin executables and .pdb/.dwp/.dSYM debug artifacts from <profile>/deps/ (and top-level debug artifacts) while retaining .rlib, .rmeta, proc-macro libraries, .fingerprint, and build/ outputs.")
     parser.add_argument("--dry-run", action="store_true", help="Compute and print pruning statistics without deleting files or writing target/.ci-source-mtimes.json; falls back to atime/mtime if all --active-units files are empty, but fails if no units could be loaded from other inputs.")
     args = parser.parse_args(argv)
 
@@ -916,7 +911,8 @@ def main(argv: list[str]) -> int:
 
     return prune(
         args.target, args.marker, args.max_age_days, repo=args.repo,
-        active_units_paths=args.active_units or None, dry_run=args.dry_run,
+        active_units_paths=args.active_units or None,
+        strip_test_artifacts=args.strip_test_artifacts, dry_run=args.dry_run,
         input_pathspecs=input_pathspecs, github_output=args.github_output,
         require_rebuilt_to_save=args.require_rebuilt_to_save,
     )

@@ -549,6 +549,9 @@ jobs:
     if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -632,42 +635,12 @@ jobs:
           mkdir -p target-appliance
           rm -f "${RUNNER_TEMP}/appliance-active-units.jsonl"
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target-appliance --marker "${RUNNER_TEMP}/appliance-target-cache-marker.json"
-      - name: Restore Bookworm builder-base image cache
-        id: appliance_builder_base_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/appliance-builder-base.tar.zst
-          key: appliance-builder-base-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/appliance/Dockerfile') }}
-      - name: Load or build Bookworm builder-base image
+      - name: Pull or build Bookworm builder-base image
         env:
-          CACHE_HIT: ${{ steps.appliance_builder_base_cache.outputs.cache-hit }}
-          PREPARE_CACHE_SAVE: ${{ runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.appliance_builder_base_cache.outputs.cache-hit != 'true' }}
-        run: |
-          set -euo pipefail
-          cache_tar="${RUNNER_TEMP}/appliance-builder-base.tar.zst"
-          loaded=false
-          if [[ "${CACHE_HIT}" == "true" && -s "$cache_tar" ]]; then
-            echo "Loading cached Bookworm builder-base image from ${cache_tar}"
-            if zstd -dc "$cache_tar" | docker load && docker image inspect ordinality-appliance-builder:ci >/dev/null 2>&1; then
-              loaded=true
-            else
-              echo "::warning::Failed to load cached Bookworm builder-base image; rebuilding from Dockerfile"
-            fi
-          fi
-          if [[ "$loaded" != "true" ]]; then
-            echo "Building Bookworm builder-base image from deploy/appliance/Dockerfile"
-            docker build \
-              -f deploy/appliance/Dockerfile \
-              --target builder-base \
-              -t ordinality-appliance-builder:ci \
-              .
-            if [[ "${PREPARE_CACHE_SAVE}" == "true" ]]; then
-              echo "Compressing Bookworm builder-base image to ${cache_tar}"
-              rm -f "$cache_tar"
-              docker save ordinality-appliance-builder:ci | zstd -T0 -3 -o "$cache_tar"
-            fi
-          fi
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_ACTOR: ${{ github.actor }}
+          PUSH_BUILDER_BASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: bash scripts/ci-appliance-builder-image.sh
       - name: Build appliance binaries in Bookworm container
         run: |
           set -euo pipefail
@@ -773,13 +746,6 @@ jobs:
         with:
           path: target-appliance
           key: ${{ steps.appliance_target_cache.outputs.cache-primary-key }}
-      - name: Save Bookworm builder-base image cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.appliance_builder_base_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/appliance-builder-base.tar.zst
-          key: ${{ steps.appliance_builder_base_cache.outputs.cache-primary-key }}
 
   linux_build:
     name: check (linux build)
@@ -998,7 +964,7 @@ jobs:
           CACHE_KEY_PREFIX: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
         run: |
           marker_path="${RUNNER_TEMP}/target-cache-marker.json"
-          prune_args=(--target target --marker "$marker_path" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl" --github-output "$GITHUB_OUTPUT")
+          prune_args=(--target target --marker "$marker_path" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl" --strip-test-artifacts --github-output "$GITHUB_OUTPUT")
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             prune_args+=(--dry-run)
           fi
@@ -1253,7 +1219,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl" --strip-test-artifacts)
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             prune_args+=(--dry-run)
           fi
@@ -3100,9 +3066,12 @@ jobs:
         shell: bash
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target sidecars/sentry-telemetry/target --repo . --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/sentry-telemetry
       - name: Prepare sidecar target cache pruning
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: bash
-        run: python3 scripts/prune-target-cache.py --prepare --target sidecars/sentry-telemetry/target --marker "${RUNNER_TEMP}/sidecar-target-cache-marker.json"
+        run: |
+          : > "${RUNNER_TEMP}/sidecar-active-units.jsonl"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target sidecars/sentry-telemetry/target --marker "${RUNNER_TEMP}/sidecar-target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${RUNNER_TEMP}/sidecar-active-units.jsonl" >> "$GITHUB_ENV"
       - name: Restore cargo-deny advisory-db cache
         id: cargo_deny_advisory_db_cache
         if: runner.environment == 'github-hosted'
@@ -3117,9 +3086,9 @@ jobs:
         run: |
           set -euo pipefail
           cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
-          cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+          python3 scripts/run-active-units.py -- cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
           python3 scripts/check-sidecar-deny.py --sidecar sentry-telemetry
-          cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+          python3 scripts/run-active-units.py -- cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
       - name: Extract sidecar AWS-LC static prefix
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
         run: python3 scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix --target-dir sidecars/sentry-telemetry/target --cargo-lock sidecars/sentry-telemetry/Cargo.lock --repo-root sidecars/sentry-telemetry --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
@@ -3131,9 +3100,11 @@ jobs:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_prefix.outputs.key }}
       - name: Prune stale sidecar target artifacts
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: bash
-        run: python3 scripts/prune-target-cache.py --target sidecars/sentry-telemetry/target --repo . --marker "${RUNNER_TEMP}/sidecar-target-cache-marker.json" --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/sentry-telemetry
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/prune-target-cache.py --target sidecars/sentry-telemetry/target --repo . --marker "${RUNNER_TEMP}/sidecar-target-cache-marker.json" --active-units "${RUNNER_TEMP}/sidecar-active-units.jsonl" --strip-test-artifacts --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/sentry-telemetry $([[ "$EVENT_NAME" == "pull_request" ]] && echo --dry-run)
       - name: Save sidecar target cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3259,9 +3230,12 @@ jobs:
         shell: bash
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target sidecars/ord-tui/target --repo . --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-tui
       - name: Prepare ord-tui target cache pruning
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: bash
-        run: python3 scripts/prune-target-cache.py --prepare --target sidecars/ord-tui/target --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json"
+        run: |
+          : > "${RUNNER_TEMP}/ord-tui-active-units.jsonl"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target sidecars/ord-tui/target --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${RUNNER_TEMP}/ord-tui-active-units.jsonl" >> "$GITHUB_ENV"
       - name: Restore cargo-deny advisory-db cache
         id: cargo_deny_advisory_db_cache
         if: runner.environment == 'github-hosted'
@@ -3276,13 +3250,15 @@ jobs:
         run: |
           set -euo pipefail
           cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
-          cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+          python3 scripts/run-active-units.py -- cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
           python3 scripts/check-sidecar-deny.py --sidecar ord-tui
-          cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
+          python3 scripts/run-active-units.py -- cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
       - name: Prune stale ord-tui target artifacts
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: bash
-        run: python3 scripts/prune-target-cache.py --target sidecars/ord-tui/target --repo . --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json" --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-tui
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/prune-target-cache.py --target sidecars/ord-tui/target --repo . --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json" --active-units "${RUNNER_TEMP}/ord-tui-active-units.jsonl" --strip-test-artifacts --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-tui $([[ "$EVENT_NAME" == "pull_request" ]] && echo --dry-run)
       - name: Save ord-tui target cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3408,9 +3384,12 @@ jobs:
         shell: bash
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target sidecars/ord-mcp/target --repo . --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-mcp
       - name: Prepare ord-mcp target cache pruning
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_mcp_target_cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_mcp_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: bash
-        run: python3 scripts/prune-target-cache.py --prepare --target sidecars/ord-mcp/target --marker "${RUNNER_TEMP}/ord-mcp-target-cache-marker.json"
+        run: |
+          : > "${RUNNER_TEMP}/ord-mcp-active-units.jsonl"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target sidecars/ord-mcp/target --marker "${RUNNER_TEMP}/ord-mcp-target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${RUNNER_TEMP}/ord-mcp-active-units.jsonl" >> "$GITHUB_ENV"
       - name: Restore cargo-deny advisory-db cache
         id: cargo_deny_advisory_db_cache
         if: runner.environment == 'github-hosted'
@@ -3425,13 +3404,15 @@ jobs:
         run: |
           set -euo pipefail
           cargo fmt --manifest-path sidecars/ord-mcp/Cargo.toml -- --check
-          cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
+          python3 scripts/run-active-units.py -- cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
           python3 scripts/check-sidecar-deny.py --sidecar ord-mcp
-          cargo nextest run --locked --manifest-path sidecars/ord-mcp/Cargo.toml
+          python3 scripts/run-active-units.py -- cargo nextest run --locked --manifest-path sidecars/ord-mcp/Cargo.toml
       - name: Prune stale ord-mcp target artifacts
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_mcp_target_cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_mcp_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: bash
-        run: python3 scripts/prune-target-cache.py --target sidecars/ord-mcp/target --repo . --marker "${RUNNER_TEMP}/ord-mcp-target-cache-marker.json" --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-mcp
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/prune-target-cache.py --target sidecars/ord-mcp/target --repo . --marker "${RUNNER_TEMP}/ord-mcp-target-cache-marker.json" --active-units "${RUNNER_TEMP}/ord-mcp-active-units.jsonl" --strip-test-artifacts --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-mcp $([[ "$EVENT_NAME" == "pull_request" ]] && echo --dry-run)
       - name: Save ord-mcp target cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_mcp_target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -4102,7 +4083,7 @@ jobs:
           CACHE_KEY_PREFIX: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.windows_linker.outputs.rustflags_hash }}-
         run: |
           $markerPath = "$env:RUNNER_TEMP\target-cache-marker.json"
-          $pruneArgs = @("--target", "target", "--marker", $markerPath, "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl", "--max-age-days", "1", "--github-output", $env:GITHUB_OUTPUT)
+          $pruneArgs = @("--target", "target", "--marker", $markerPath, "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl", "--max-age-days", "1", "--strip-test-artifacts", "--github-output", $env:GITHUB_OUTPUT)
           if ($env:EVENT_NAME -eq "pull_request") {
             $pruneArgs += "--dry-run"
           }
@@ -4681,7 +4662,7 @@ jobs:
           CACHE_KEY_PREFIX: rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.windows_linker.outputs.rustflags_hash }}-
         run: |
           $markerPath = "$env:RUNNER_TEMP\target-cache-marker.json"
-          $pruneArgs = @("--target", "target", "--marker", $markerPath, "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl", "--github-output", $env:GITHUB_OUTPUT)
+          $pruneArgs = @("--target", "target", "--marker", $markerPath, "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl", "--strip-test-artifacts", "--github-output", $env:GITHUB_OUTPUT)
           if ($env:EVENT_NAME -eq "pull_request") {
             $pruneArgs += "--dry-run"
           }
@@ -4921,7 +4902,7 @@ jobs:
           CACHE_KEY_PREFIX: rust-target-NoDefaultTests-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.windows_linker.outputs.rustflags_hash }}-
         run: |
           $markerPath = "$env:RUNNER_TEMP\target-cache-marker.json"
-          $pruneArgs = @("--target", "target", "--marker", $markerPath, "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl", "--github-output", $env:GITHUB_OUTPUT)
+          $pruneArgs = @("--target", "target", "--marker", $markerPath, "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl", "--strip-test-artifacts", "--github-output", $env:GITHUB_OUTPUT)
           if ($env:EVENT_NAME -eq "pull_request") {
             $pruneArgs += "--dry-run"
           }
@@ -5200,16 +5181,19 @@ jobs:
         shell: cmd
         run: python scripts/prune-target-cache.py --restore-mtimes --target sidecars/sentry-telemetry/target --repo . --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/sentry-telemetry
       - name: Prepare sidecar target cache pruning
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: cmd
-        run: python scripts/prune-target-cache.py --prepare --target sidecars/sentry-telemetry/target --marker "%RUNNER_TEMP%\sidecar-target-cache-marker.json"
+        run: |
+          type nul > "%RUNNER_TEMP%\sidecar-active-units.jsonl"
+          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target sidecars/sentry-telemetry/target --marker "%RUNNER_TEMP%\sidecar-target-cache-marker.json" || exit /b 1
+          echo CARGO_ACTIVE_UNITS_FILE=%RUNNER_TEMP%\sidecar-active-units.jsonl>>"%GITHUB_ENV%"
       - name: Validate Sentry telemetry sidecar
         shell: bash
         run: |
           set -euo pipefail
           cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
-          cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
-          cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+          python scripts/run-active-units.py -- cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+          python scripts/run-active-units.py -- cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
       - name: Extract sidecar AWS-LC static prefix
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
         shell: pwsh
@@ -5222,9 +5206,11 @@ jobs:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_prefix.outputs.key }}
       - name: Prune stale sidecar target artifacts
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: pwsh
-        run: python scripts/prune-target-cache.py --target sidecars/sentry-telemetry/target --repo . --marker "$env:RUNNER_TEMP\sidecar-target-cache-marker.json" --max-age-days 1 --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/sentry-telemetry
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python scripts/prune-target-cache.py --target sidecars/sentry-telemetry/target --repo . --marker "$env:RUNNER_TEMP\sidecar-target-cache-marker.json" --active-units "$env:RUNNER_TEMP\sidecar-active-units.jsonl" --max-age-days 1 --strip-test-artifacts --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/sentry-telemetry $(if ($env:EVENT_NAME -eq "pull_request") { "--dry-run" })
       - name: Save sidecar target cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -5387,7 +5373,7 @@ jobs:
         if: runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: pwsh
         run: |
-          python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl" --max-age-days 1 --dry-run
+          python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl" --max-age-days 1 --strip-test-artifacts --dry-run
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -5610,22 +5596,28 @@ jobs:
         shell: pwsh
         run: python scripts/prune-target-cache.py --restore-mtimes --target sidecars/ord-tui/target --repo . --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-tui
       - name: Prepare ord-tui target cache pruning
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: pwsh
-        run: python scripts/prune-target-cache.py --prepare --target sidecars/ord-tui/target --marker "$env:RUNNER_TEMP\ord-tui-target-cache-marker.json"
+        run: |
+          Set-Content -LiteralPath "$env:RUNNER_TEMP\ord-tui-active-units.jsonl" -Value "" -NoNewline
+          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target sidecars/ord-tui/target --marker "$env:RUNNER_TEMP\ord-tui-target-cache-marker.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "CARGO_ACTIVE_UNITS_FILE=$env:RUNNER_TEMP\ord-tui-active-units.jsonl" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Validate ord-tui sidecar
         shell: pwsh
         run: |
           cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+          python scripts/run-active-units.py -- cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
+          python scripts/run-active-units.py -- cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Prune stale ord-tui target artifacts
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: pwsh
-        run: python scripts/prune-target-cache.py --target sidecars/ord-tui/target --repo . --marker "$env:RUNNER_TEMP\ord-tui-target-cache-marker.json" --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-tui
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python scripts/prune-target-cache.py --target sidecars/ord-tui/target --repo . --marker "$env:RUNNER_TEMP\ord-tui-target-cache-marker.json" --active-units "$env:RUNNER_TEMP\ord-tui-active-units.jsonl" --strip-test-artifacts --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-tui $(if ($env:EVENT_NAME -eq "pull_request") { "--dry-run" })
       - name: Save ord-tui target cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -6121,7 +6113,7 @@ jobs:
           CACHE_KEY_PREFIX: rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
         run: |
           marker_path="${RUNNER_TEMP}/target-cache-marker.json"
-          prune_args=(--target target --marker "$marker_path" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl" --github-output "$GITHUB_OUTPUT")
+          prune_args=(--target target --marker "$marker_path" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl" --strip-test-artifacts --github-output "$GITHUB_OUTPUT")
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             prune_args+=(--dry-run)
           fi
@@ -6396,7 +6388,7 @@ jobs:
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         run: |
-          python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl" --max-age-days 1 --dry-run
+          python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl" --max-age-days 1 --strip-test-artifacts --dry-run
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -6576,7 +6568,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl" --strip-test-artifacts)
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             prune_args+=(--dry-run)
           fi
@@ -7037,20 +7029,25 @@ jobs:
         shell: bash
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target sidecars/ord-tui/target --repo . --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-tui
       - name: Prepare ord-tui target cache pruning
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: bash
-        run: python3 scripts/prune-target-cache.py --prepare --target sidecars/ord-tui/target --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json"
+        run: |
+          : > "${RUNNER_TEMP}/ord-tui-active-units.jsonl"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target sidecars/ord-tui/target --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${RUNNER_TEMP}/ord-tui-active-units.jsonl" >> "$GITHUB_ENV"
       - name: Validate ord-tui sidecar
         shell: bash
         run: |
           set -euo pipefail
           cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
-          cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
-          cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
+          python3 scripts/run-active-units.py -- cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+          python3 scripts/run-active-units.py -- cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
       - name: Prune stale ord-tui target artifacts
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: bash
-        run: python3 scripts/prune-target-cache.py --target sidecars/ord-tui/target --repo . --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json" --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-tui
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/prune-target-cache.py --target sidecars/ord-tui/target --repo . --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json" --active-units "${RUNNER_TEMP}/ord-tui-active-units.jsonl" --strip-test-artifacts --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-tui $([[ "$EVENT_NAME" == "pull_request" ]] && echo --dry-run)
       - name: Save ord-tui target cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
