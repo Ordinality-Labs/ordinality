@@ -14,7 +14,11 @@ import unittest
 from pathlib import Path
 
 from scripts import ci_scope_graph
-from scripts.ci_scope_graph_cache import compute_linux_shard_count, format_shard_matrix
+from scripts.ci_scope_graph_cache import (
+    compute_linux_shard_count,
+    format_shard_matrix,
+    load_linux_shard_package_weights,
+)
 
 try:
     from scripts.automation.ci_scope_test_support import CiScopeTestBase
@@ -107,28 +111,94 @@ class LinuxPrScopeGraphTest(unittest.TestCase):
                 json.dumps(
                     {
                         "schema_version": 1,
+                        "test_weights_secs": {
+                            "crate-a::unit::t1": 4.5,
+                            "crate-a::unit::t2": 4.8,
+                            "crate-b::unit::t1": 12.0,
+                            "crate-b::unit::t2": 8.0,
+                            "crate-c::integration::t1": 35.0,
+                            "crate-c::integration::t2": 20.0,
+                            "crate-d::integration::t1": 65.0,
+                            "crate-a::unit::ignored_bool": True,
+                            "crate-a::unit::ignored_zero": 0.0,
+                            "crate-a::unit::ignored_neg": -10.0,
+                            "crate-a::unit::ignored_str": "99.0",
+                        },
                         "module_weights_secs": {
-                            "crate-a::t1": 5.0,
-                            "crate-b::t1": 20.0,
-                            "crate-c::t1": 50.0,
-                            "crate-d::t1": 100.0,
+                            # Present in test_weights_secs: must NOT double-count into crate-a.
+                            "crate-a::unit": 50.0,
+                            # Absent from test_weights_secs: falls back to summing module_weights_secs.
+                            "crate-fallback::mod_a": 10.0,
+                            "crate-fallback::mod_b": 8.0,
+                            "crate-fallback::ignored_bool": True,
+                            "crate-fallback::ignored_neg": -5.0,
                         },
                     }
                 ),
                 encoding="utf-8",
             )
+            loaded = load_linux_shard_package_weights(weights_file)
+            self.assertAlmostEqual(loaded["crate-a"], 9.3)
+            self.assertAlmostEqual(loaded["crate-b"], 20.0)
+            self.assertAlmostEqual(loaded["crate-c"], 55.0)
+            self.assertAlmostEqual(loaded["crate-d"], 65.0)
+            self.assertAlmostEqual(loaded["crate-fallback"], 18.0)
+
             self.assertEqual(compute_linux_shard_count(("crate-a",), weights_path=weights_file), 1)
             self.assertEqual(compute_linux_shard_count(("crate-a", "crate-b"), weights_path=weights_file), 2)
             self.assertEqual(compute_linux_shard_count(("crate-a", "crate-b", "crate-c"), weights_path=weights_file), 3)
             self.assertEqual(
                 compute_linux_shard_count(("crate-a", "crate-b", "crate-c", "crate-d"), weights_path=weights_file), 4
             )
+            # Per-package fallback to module_weights_secs when absent from test_weights_secs.
+            self.assertEqual(compute_linux_shard_count(("crate-fallback",), weights_path=weights_file), 2)
             # Package-count scaling also expands even when weights are absent.
             self.assertEqual(compute_linux_shard_count([f"pkg-{i}" for i in range(9)], weights_path=weights_file), 2)
             self.assertEqual(compute_linux_shard_count([f"pkg-{i}" for i in range(21)], weights_path=weights_file), 3)
             self.assertEqual(compute_linux_shard_count([f"pkg-{i}" for i in range(41)], weights_path=weights_file), 4)
             # Empty package list fails closed to 4 shards.
             self.assertEqual(compute_linux_shard_count((), weights_path=weights_file), 4)
+
+            # Missing, empty, and malformed weight files return {} and fall back to package-count scaling.
+            missing_file = Path(td) / "missing.json"
+            empty_file = Path(td) / "empty.json"
+            empty_file.write_text("{}", encoding="utf-8")
+            malformed_file = Path(td) / "malformed.json"
+            malformed_file.write_text("{not-json", encoding="utf-8")
+            for bad_path in (None, missing_file, empty_file, malformed_file):
+                self.assertEqual(load_linux_shard_package_weights(bad_path), {})
+                self.assertEqual(compute_linux_shard_count(("crate-a",), weights_path=bad_path), 1)
+                self.assertEqual(compute_linux_shard_count([f"pkg-{i}" for i in range(9)], weights_path=bad_path), 2)
+
+    def test_real_manifest_shard_tiers_scale_heavy_closures(self) -> None:
+        self.assertEqual(compute_linux_shard_count(("pqvcs-bench",), weights_path=WEIGHTS_PATH), 1)
+        self.assertEqual(compute_linux_shard_count(("pqvcs-cli",), weights_path=WEIGHTS_PATH), 3)
+        self.assertEqual(compute_linux_shard_count(("pqvcs-cli", "pqvcs-cli-git"), weights_path=WEIGHTS_PATH), 4)
+
+        hosted_plan = ci_scope_graph.compute_linux_test_plan(
+            ROOT, ["crates/pqvcs-hosted-service/src/lib.rs"], graph=self.graph
+        )
+        self.assertEqual(hosted_plan.shard_count, 2)
+
+        server_sim_plan = ci_scope_graph.compute_linux_test_plan(
+            ROOT, ["crates/pqvcs-server-sim/src/lib.rs"], graph=self.graph
+        )
+        self.assertEqual(server_sim_plan.shard_count, 2)
+
+        cli_plan = ci_scope_graph.compute_linux_test_plan(
+            ROOT, ["crates/pqvcs-cli/src/lib.rs"], graph=self.graph
+        )
+        self.assertEqual(cli_plan.shard_count, 3)
+
+        cli_wc_plan = ci_scope_graph.compute_linux_test_plan(
+            ROOT, ["crates/pqvcs-cli-wc/src/lib.rs"], graph=self.graph
+        )
+        self.assertEqual(cli_wc_plan.shard_count, 4)
+
+        kernel_plan = ci_scope_graph.compute_linux_test_plan(
+            ROOT, ["crates/pqvcs-kernel/src/lib.rs"], graph=self.graph
+        )
+        self.assertEqual(kernel_plan.shard_count, 4)
 
     def test_cli_subprocess_emits_linux_test_plan_fields(self) -> None:
         proc = subprocess.run(
