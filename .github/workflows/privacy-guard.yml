@@ -41,7 +41,7 @@ jobs:
         with:
           node-version: "22"
       - name: Check site build, parity, CSS, link, and ARIA audits
-        run: python3 site/site_audit.py
+        run: PYTHONPATH=. python3 site/site_audit.py
       - name: Check fast repo-wide Rust/Python static ratchets and CLI docs coverage
         run: |
           set -euo pipefail

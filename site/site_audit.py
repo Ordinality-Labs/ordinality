@@ -512,9 +512,6 @@ def audit_portal_appliance_cli(site_dir: Path, repo_root: Path = REPO_ROOT) -> l
     portal_path = site_dir / "portal.html"
     if not portal_path.is_file():
         return ["missing site/portal.html"]
-    root_str = str(REPO_ROOT.resolve())
-    if root_str not in sys.path:
-        sys.path.insert(0, root_str)
     from scripts.doc_honesty_appliance_cli import check_html_appliance_commands
 
     return check_html_appliance_commands(portal_path, "site/portal.html", repo_root)
