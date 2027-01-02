@@ -147,3 +147,53 @@ credentials_path = {}\n",
 
     let _ = fs::remove_dir_all(&ord_dir);
 }
+
+#[test]
+fn rejects_unknown_keys_in_transport_and_credentials_without_leaking_secrets() {
+    let ord_dir = temp_ord_dir("unknown-keys");
+    let secret_peer = "ab".repeat(32);
+    let secret_key = "01020304";
+    let creds_path = ord_dir.join(HOSTED_CREDENTIALS_FILE);
+    fs::write(
+        &creds_path,
+        format!(
+            "schema = pqvcs/hosted-client-credentials/v1\n\
+identity = alice@example.com\n\
+peer_secret_hex = {secret_peer}\n\
+cert_chain_der_hex = 3000\n\
+private_key_pkcs8_der_hex = {secret_key}\n\
+injected_key = untrusted\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        ord_dir.join(HOSTED_TRANSPORT_FILE),
+        format!(
+            "schema = pqvcs/hosted-transport-profile/v1\n\
+endpoint = appliance.example.com:8443\n\
+service_identity = appliance.example.com\n\
+ca_cert_der_hex = 3000\n\
+service_leaf_digest = {}\n\
+injected_key = untrusted\n",
+            "cd".repeat(48)
+        ),
+    )
+    .unwrap();
+
+    let state = inspect_local_hosted_state(&ord_dir, 1_700_000_000_000);
+    assert!(state.transport.present && !state.transport.valid);
+    assert_eq!(
+        state.transport.error.as_deref(),
+        Some("hosted-transport contains unknown key")
+    );
+    assert!(state.credentials.present && !state.credentials.valid);
+    assert_eq!(
+        state.credentials.error.as_deref(),
+        Some("credentials file contains unknown key")
+    );
+    let debug_dump = format!("{state:?}");
+    assert!(!debug_dump.contains(&secret_peer));
+    assert!(!debug_dump.contains(secret_key));
+
+    let _ = fs::remove_dir_all(&ord_dir);
+}

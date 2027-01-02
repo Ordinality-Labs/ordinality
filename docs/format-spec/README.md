@@ -33,6 +33,7 @@ labels not shipped in this repository.
 | [06-verifier.md](06-verifier.md) | Every check a verifier makes, in order: signatures, repository logs, identity logs, local operation chains, checkpoints, chunks |
 | [bundle.md](bundle.md) | Offline `.ordb` bundle wire formats (`ordinality-bundle/v1` and `ordinality-bundle/v2`), outer framing, payload fields, ref/object validation, and verification rules |
 | [resolution-cache-bundle.md](resolution-cache-bundle.md) | `pqvcs/resolution-cache-bundle/v1` wire layout, canonical SHA-384 `digest` vs. raw `file_sha384`, parser bounds, fail-closed import rules, and golden vectors |
+| [hosted-enrollment.md](hosted-enrollment.md) | Hosted enrollment wire and local state formats (`hosted-enrollment-bundle/v1`, preview v1/v2, pin v1/v2, `hosted-transport-profile/v1`, `hosted-client-credentials/v1`), canonical signing preimage, SHA-384 digests, strict key checks, and golden vectors |
 
 ## Conventions
 

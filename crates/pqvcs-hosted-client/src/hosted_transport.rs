@@ -27,6 +27,22 @@ use crate::https_pool::{
 pub const TRANSPORT_PROFILE_SCHEMA: &str = "pqvcs/hosted-transport-profile/v1";
 /// Exact schema identifier for client mTLS credential files.
 pub const CLIENT_CREDENTIALS_SCHEMA: &str = "pqvcs/hosted-client-credentials/v1";
+const KNOWN_TRANSPORT_PROFILE_KEYS: &[&str] = &[
+    "schema",
+    "endpoint",
+    "service_identity",
+    "ca_cert_der_hex",
+    "service_leaf_digest",
+    "credentials_path",
+];
+const KNOWN_CLIENT_CREDENTIALS_KEYS: &[&str] = &[
+    "schema",
+    "identity",
+    "peer_secret_hex",
+    "cert_chain_der_hex",
+    "private_key_pkcs8_der_hex",
+    "expires_at_ms",
+];
 
 #[derive(Clone)]
 enum ClientTransport {
@@ -195,6 +211,14 @@ impl ClientTransportProfile {
     /// Decodes a transport profile from its line-oriented text format.
     pub fn decode_text(input: &str) -> Result<Self, TransportError> {
         let map = parse_kv(input)?;
+        if map
+            .keys()
+            .any(|key| !KNOWN_TRANSPORT_PROFILE_KEYS.contains(key))
+        {
+            return Err(TransportError::MalformedFrame(
+                "unknown transport profile key",
+            ));
+        }
         if req(&map, "schema")? != TRANSPORT_PROFILE_SCHEMA {
             return Err(TransportError::MalformedFrame("transport profile schema"));
         }
@@ -282,8 +306,22 @@ impl ClientCredentials {
     /// Decodes client credentials from the line-oriented text format.
     pub fn decode_text(input: &str) -> Result<Self, TransportError> {
         let map = parse_kv(input)?;
+        if map
+            .keys()
+            .any(|key| !KNOWN_CLIENT_CREDENTIALS_KEYS.contains(key))
+        {
+            return Err(TransportError::MalformedFrame(
+                "unknown client credentials key",
+            ));
+        }
         if req(&map, "schema")? != CLIENT_CREDENTIALS_SCHEMA {
             return Err(TransportError::MalformedFrame("client credentials schema"));
+        }
+        if let Some(&expires) = map.get("expires_at_ms")
+            && !expires.is_empty()
+            && expires.parse::<u64>().is_err()
+        {
+            return Err(TransportError::MalformedFrame("expires_at_ms"));
         }
         let identity = req(&map, "identity")?.to_owned();
         let peer_secret = hex::decode(req(&map, "peer_secret_hex")?)
