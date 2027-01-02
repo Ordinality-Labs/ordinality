@@ -341,11 +341,26 @@ if ($Worker) {
         exit $workerClippyExit
     }
 
-    Step-TestRun "worker: targeted nextest" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @WorkerArgs }
-    $review = (& $pythonCommand scripts/automation/review_check.py | Out-String).Trim()
-    if ($review) {
-        Write-Host $review
-        Step-TestRun "worker: M4 binding, retry and durability regressions" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-server-proofs-core -p pqvcs-server-sim --lib --test unit --test integration -E 'test(/^proof_composition::(tests::)?(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)' }
+    $hadWorkerOrdTestNoFsync = Test-Path Env:ORD_TEST_NO_FSYNC
+    $originalWorkerOrdTestNoFsync = $env:ORD_TEST_NO_FSYNC
+    $workerHasFaultInjection = ($WorkerArgs -join " ") -match '(^|\s|,|")fault-injection($|\s|,|")'
+    try {
+        if ($workerHasFaultInjection) {
+            Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue
+        } elseif (-not $hadWorkerOrdTestNoFsync) {
+            $env:ORD_TEST_NO_FSYNC = "1"
+        }
+        Step-TestRun "worker: targeted nextest" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @WorkerArgs }
+        $review = (& $pythonCommand scripts/automation/review_check.py | Out-String).Trim()
+        if ($review) {
+            if ($workerHasFaultInjection) {
+                if ($hadWorkerOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = $originalWorkerOrdTestNoFsync } else { $env:ORD_TEST_NO_FSYNC = "1" }
+            }
+            Write-Host $review
+            Step-TestRun "worker: M4 binding, retry and durability regressions" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-server-proofs-core -p pqvcs-server-sim --lib --test unit --test integration -E 'test(/^proof_composition::(tests::)?(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)' }
+        }
+    } finally {
+        if ($hadWorkerOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = $originalWorkerOrdTestNoFsync } else { Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue }
     }
     Write-Host "Worker checks passed (targeted tests only; full CI still required)." -ForegroundColor Green
     exit 0
