@@ -17,11 +17,21 @@ use crate::common::Tool;
 
 const ROUNDS: usize = 7;
 // With AWS_LC_SYS_NO_JITTER_ENTROPY=1, cold-start sign and keygen add only a
-// few milliseconds over `--version`. Without it, every process burns 60-83 ms
-// of unoptimized CPU jitter entropy before the first DRBG seed. Taking the
-// minimum across interleaved rounds filters out transient CI scheduler spikes
-// while reliably catching the deterministic jitter-entropy floor.
+// few milliseconds over `--version` on Unix. Without it, every process burns
+// 60-83 ms of unoptimized CPU jitter entropy before the first DRBG seed.
+// Taking the minimum across interleaved rounds filters out transient CI
+// scheduler spikes while reliably catching the deterministic jitter-entropy
+// floor.
+#[cfg(not(windows))]
 const MAX_COLD_START_OVERHEAD: Duration = Duration::from_millis(40);
+// On Windows CI runners, `sign` and `keygen` perform NTFS file creation, read,
+// and write operations that `--version` skips, adding higher baseline file-open
+// and process-creation overhead variance (40-50 ms observed under shard load).
+// Allow 75 ms on Windows so NTFS/process jitter does not flake while still
+// catching a multi-tens-of-milliseconds AWS-LC jitter entropy stall on top of
+// baseline sign/keygen work.
+#[cfg(windows)]
+const MAX_COLD_START_OVERHEAD: Duration = Duration::from_millis(75);
 
 fn measure_cmd(tool: &Tool, args: &[&str]) -> Duration {
     let start = Instant::now();

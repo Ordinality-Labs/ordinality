@@ -367,6 +367,23 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             f"expected 60s slow-timeout override covering pqvcs-cli and pqvcs-kernel-store::prop_store, got {ci_slow_timeouts}",
         )
 
+        # Timing-sensitive cold-start entropy test runs exclusively on CI and Windows shards.
+        self.assertEqual(
+            matching_overrides(
+                "pqvcs-sign",
+                "cold_start_entropy::cold_start_sign_and_keygen_avoid_jitter_entropy_stall",
+                "threads-required",
+            ),
+            ["num-test-threads"],
+        )
+        ci_cold_start_threads = [
+            ov["threads-required"]
+            for ov in parsed["profile"]["ci"]["overrides"]
+            if "threads-required" in ov
+            and ov.get("filter") == "package(=pqvcs-sign) & test(/^cold_start_entropy::/)"
+        ]
+        self.assertEqual(ci_cold_start_threads, ["num-test-threads"])
+
         # Heavy non-property PR-core suites receive positive priority so they start first.
         for pkg, test_name in (
             ("pqvcs-cli-git", "git_sync::part_2::case"),
