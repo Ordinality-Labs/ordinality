@@ -50,7 +50,7 @@ pub struct ProofVerifyArgs {
     pub object_roots: Vec<PathBuf>,
     /// Pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
     pub witness_trust_anchors: Option<PathBuf>,
-    /// Logical evaluation time for warrant predicates.
+    /// Logical evaluation time in Unix milliseconds for warrant predicates (defaults to the current system clock for warranted proofs).
     pub evaluation_time: Option<u64>,
 }
 
@@ -492,7 +492,7 @@ impl clap::Args for ProofVerifyArgs {
             pqvcs_cli_runtime::cli_args::u64_arg("evaluation_time")
                 .long("evaluation-time")
                 .value_name("EVALUATION_TIME")
-                .help("Logical evaluation time for warrant predicates"),
+                .help("Logical evaluation time in Unix milliseconds for warrant predicates (defaults to the current system clock for warranted proofs)"),
         );
         cmd
     }
