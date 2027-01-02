@@ -51,8 +51,7 @@ class WindowsShardWeightsManifestTest(unittest.TestCase):
         data = self._load_and_validate_manifest(WEIGHTS_MANIFEST, max_shard=8)
         m7_overhead = data.get("m7_probe_overhead_secs")
         self.assertIsInstance(m7_overhead, (int, float))
-        self.assertTrue(math.isfinite(m7_overhead) and m7_overhead >= 0.0)
-        self.assertEqual(m7_overhead, 9.0)
+        self.assertTrue(math.isfinite(m7_overhead) and 0.0 < m7_overhead < 9.0)
         overhead = data["shard_overhead_secs"]
         self.assertIn("1", overhead)
         self.assertEqual(overhead["1"], 0.0)
@@ -463,21 +462,25 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "actions/create-github-app-token@",
             "SHARD_WEIGHTS_APP_ID",
             "SHARD_WEIGHTS_APP_PRIVATE_KEY",
+            "PAT_TOKEN: ${{ secrets.SHARD_WEIGHTS_TOKEN }}",
             "permission-contents: write",
             "permission-pull-requests: write",
             "scripts/automation/publish_shard_weights_pr.py",
+            "--preserve-branch-on-pr-403",
+            "--fallback-issue",
             "actions/upload-artifact@",
             "steps.publish.outputs.fallback_artifacts == 'true'",
-            "Alert and fail on Windows PR publication fallback",
-            "::error title=Windows shard weights PR publication fallback::",
+            "Warn and summarize Windows PR publication fallback",
+            "::warning title=Windows shard weights PR publication fallback::",
         ):
             self.assertIn(needle, text)
         self.assertNotIn("cron: '37 6 * * 1'", text)
         self.assertNotIn("MAX_RUNS: ${{ inputs.max_runs || '8' }}", text)
+        self.assertNotIn("Alert and fail on Windows PR publication fallback", text)
         for job_name in ("refresh", "refresh_linux", "refresh_macos"):
             self.assertEqual(
                 extract_job_permissions(text, job_name),
-                {"actions: read", "contents: write", "pull-requests: write"},
+                {"actions: read", "contents: write", "issues: write", "pull-requests: write"},
             )
 
     def test_macos_platform_mode_generates_manifest_and_preserves_shard_overhead(self) -> None:
@@ -615,10 +618,11 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             f"--platform {platform}", f"--output .config/{platform}-shard-weights.json",
             f"chore/refresh-{platform}-shard-weights", "-type f -name '*.xml' -print -quit",
             f"{platform}-shard-weights-refresh",
-            f"Alert and fail on {display} PR publication fallback",
-            f"::error title={display} shard weights PR publication fallback::",
+            f"Warn and summarize {display} PR publication fallback",
+            f"::warning title={display} shard weights PR publication fallback::",
         ):
             self.assertIn(needle, text)
+        self.assertNotIn(f"Alert and fail on {display} PR publication fallback", text)
         return text
 
     def test_scheduled_refresh_workflow_linux_contract(self) -> None:

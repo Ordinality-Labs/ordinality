@@ -34,6 +34,7 @@ jobs:
     permissions:
       actions: read
       contents: write
+      issues: write
       pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -213,6 +214,7 @@ jobs:
         shell: bash
         env:
           APP_TOKEN: ${{ steps.app_token.outputs.token }}
+          PAT_TOKEN: ${{ secrets.SHARD_WEIGHTS_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
           CHANGED_KEYS: ${{ steps.refresh.outputs.changed_keys }}
@@ -238,7 +240,10 @@ jobs:
             --pr-title "chore(ci): refresh Windows shard weights (max drift ${MAX_DELTA}s)" \
             --pr-body-file "$pr_body_file" \
             --drift-report "$DRIFT_REPORT" \
-            --artifact-name windows-shard-weights-refresh
+            --artifact-name windows-shard-weights-refresh \
+            --preserve-branch-on-pr-403 \
+            --fallback-issue \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
       - name: Upload refreshed Windows weights and drift report on PR preflight fallback
         if: steps.publish.outputs.fallback_artifacts == 'true'
@@ -251,15 +256,30 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Alert and fail on Windows PR publication fallback
+      - name: Warn and summarize Windows PR publication fallback
         if: steps.publish.outputs.fallback_artifacts == 'true'
         shell: bash
         env:
           MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+          COMPARE_URL: ${{ steps.publish.outputs.compare_url }}
+          ISSUE_URL: ${{ steps.publish.outputs.issue_url }}
         run: |
           set -euo pipefail
-          echo "::error title=Windows shard weights PR publication fallback::Weight drift (${MAX_DELTA}s) exceeded threshold, but automated PR publication fell back to artifact 'windows-shard-weights-refresh'. Configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY (contents: write, pull-requests: write) to restore automated PRs."
-          exit 1
+          echo "::warning title=Windows shard weights PR publication fallback::Weight drift (${MAX_DELTA}s) exceeded threshold, but automated PR publication was blocked by repository policy and fell back to artifact 'windows-shard-weights-refresh'. Configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY or SHARD_WEIGHTS_TOKEN (contents: write, pull-requests: write) to restore automated PRs."
+          {
+            echo "#### Windows PR Publication Policy Fallback Remediation"
+            echo ""
+            echo "- **Max drift:** ${MAX_DELTA}s"
+            echo "- **Artifact (14-day retention):** \`windows-shard-weights-refresh\` (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
+            if [[ -n "${COMPARE_URL}" ]]; then
+              echo "- **Preserved branch compare view:** ${COMPARE_URL}"
+            fi
+            if [[ -n "${ISSUE_URL}" ]]; then
+              echo "- **Tracking issue:** ${ISSUE_URL}"
+            fi
+            echo "- **Credentials:** Configure \`SHARD_WEIGHTS_APP_ID\` + \`SHARD_WEIGHTS_APP_PRIVATE_KEY\` or \`SHARD_WEIGHTS_TOKEN\` (\`contents: write\`, \`pull-requests: write\`)."
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
 
   refresh_linux:
     name: Refresh .config/linux-shard-weights.json from main JUnit artifacts
@@ -268,6 +288,7 @@ jobs:
     permissions:
       actions: read
       contents: write
+      issues: write
       pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -445,6 +466,7 @@ jobs:
         shell: bash
         env:
           APP_TOKEN: ${{ steps.app_token.outputs.token }}
+          PAT_TOKEN: ${{ secrets.SHARD_WEIGHTS_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
           CHANGED_KEYS: ${{ steps.refresh.outputs.changed_keys }}
@@ -470,7 +492,10 @@ jobs:
             --pr-title "chore(ci): refresh Linux shard weights (max drift ${MAX_DELTA}s)" \
             --pr-body-file "$pr_body_file" \
             --drift-report "$DRIFT_REPORT" \
-            --artifact-name linux-shard-weights-refresh
+            --artifact-name linux-shard-weights-refresh \
+            --preserve-branch-on-pr-403 \
+            --fallback-issue \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
       - name: Upload refreshed Linux weights and drift report on PR preflight fallback
         if: steps.publish.outputs.fallback_artifacts == 'true'
@@ -483,15 +508,30 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Alert and fail on Linux PR publication fallback
+      - name: Warn and summarize Linux PR publication fallback
         if: steps.publish.outputs.fallback_artifacts == 'true'
         shell: bash
         env:
           MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+          COMPARE_URL: ${{ steps.publish.outputs.compare_url }}
+          ISSUE_URL: ${{ steps.publish.outputs.issue_url }}
         run: |
           set -euo pipefail
-          echo "::error title=Linux shard weights PR publication fallback::Weight drift (${MAX_DELTA}s) exceeded threshold, but automated PR publication fell back to artifact 'linux-shard-weights-refresh'. Configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY (contents: write, pull-requests: write) to restore automated PRs."
-          exit 1
+          echo "::warning title=Linux shard weights PR publication fallback::Weight drift (${MAX_DELTA}s) exceeded threshold, but automated PR publication was blocked by repository policy and fell back to artifact 'linux-shard-weights-refresh'. Configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY or SHARD_WEIGHTS_TOKEN (contents: write, pull-requests: write) to restore automated PRs."
+          {
+            echo "#### Linux PR Publication Policy Fallback Remediation"
+            echo ""
+            echo "- **Max drift:** ${MAX_DELTA}s"
+            echo "- **Artifact (14-day retention):** \`linux-shard-weights-refresh\` (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
+            if [[ -n "${COMPARE_URL}" ]]; then
+              echo "- **Preserved branch compare view:** ${COMPARE_URL}"
+            fi
+            if [[ -n "${ISSUE_URL}" ]]; then
+              echo "- **Tracking issue:** ${ISSUE_URL}"
+            fi
+            echo "- **Credentials:** Configure \`SHARD_WEIGHTS_APP_ID\` + \`SHARD_WEIGHTS_APP_PRIVATE_KEY\` or \`SHARD_WEIGHTS_TOKEN\` (\`contents: write\`, \`pull-requests: write\`)."
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
 
   refresh_macos:
     name: Refresh .config/macos-shard-weights.json from main JUnit artifacts
@@ -500,6 +540,7 @@ jobs:
     permissions:
       actions: read
       contents: write
+      issues: write
       pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -677,6 +718,7 @@ jobs:
         shell: bash
         env:
           APP_TOKEN: ${{ steps.app_token.outputs.token }}
+          PAT_TOKEN: ${{ secrets.SHARD_WEIGHTS_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
           CHANGED_KEYS: ${{ steps.refresh.outputs.changed_keys }}
@@ -702,7 +744,10 @@ jobs:
             --pr-title "chore(ci): refresh macOS shard weights (max drift ${MAX_DELTA}s)" \
             --pr-body-file "$pr_body_file" \
             --drift-report "$DRIFT_REPORT" \
-            --artifact-name macos-shard-weights-refresh
+            --artifact-name macos-shard-weights-refresh \
+            --preserve-branch-on-pr-403 \
+            --fallback-issue \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
       - name: Upload refreshed macOS weights and drift report on PR preflight fallback
         if: steps.publish.outputs.fallback_artifacts == 'true'
@@ -715,12 +760,27 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Alert and fail on macOS PR publication fallback
+      - name: Warn and summarize macOS PR publication fallback
         if: steps.publish.outputs.fallback_artifacts == 'true'
         shell: bash
         env:
           MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+          COMPARE_URL: ${{ steps.publish.outputs.compare_url }}
+          ISSUE_URL: ${{ steps.publish.outputs.issue_url }}
         run: |
           set -euo pipefail
-          echo "::error title=macOS shard weights PR publication fallback::Weight drift (${MAX_DELTA}s) exceeded threshold, but automated PR publication fell back to artifact 'macos-shard-weights-refresh'. Configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY (contents: write, pull-requests: write) to restore automated PRs."
-          exit 1
+          echo "::warning title=macOS shard weights PR publication fallback::Weight drift (${MAX_DELTA}s) exceeded threshold, but automated PR publication was blocked by repository policy and fell back to artifact 'macos-shard-weights-refresh'. Configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY or SHARD_WEIGHTS_TOKEN (contents: write, pull-requests: write) to restore automated PRs."
+          {
+            echo "#### macOS PR Publication Policy Fallback Remediation"
+            echo ""
+            echo "- **Max drift:** ${MAX_DELTA}s"
+            echo "- **Artifact (14-day retention):** \`macos-shard-weights-refresh\` (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
+            if [[ -n "${COMPARE_URL}" ]]; then
+              echo "- **Preserved branch compare view:** ${COMPARE_URL}"
+            fi
+            if [[ -n "${ISSUE_URL}" ]]; then
+              echo "- **Tracking issue:** ${ISSUE_URL}"
+            fi
+            echo "- **Credentials:** Configure \`SHARD_WEIGHTS_APP_ID\` + \`SHARD_WEIGHTS_APP_PRIVATE_KEY\` or \`SHARD_WEIGHTS_TOKEN\` (\`contents: write\`, \`pull-requests: write\`)."
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
