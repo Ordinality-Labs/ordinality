@@ -83,6 +83,7 @@ if [[ -n "$ci_static" ]]; then
     static_fmt_receipt="$static_tmp/fmt-parity.json"
     static_wildcard_receipt="$static_tmp/wildcard-reexports.json"
     static_python_imports_receipt="$static_tmp/python-imports.json"
+    static_prototype_audit_receipt="$static_tmp/prototype-audit.json"
     firewall_bin=""; boundary_bin=""; onramp_launched=0; onramp_bash=""; sign_bin="${PQVCS_SIGN_BIN:-}"
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
         target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
@@ -120,9 +121,10 @@ if [[ -n "$ci_static" ]]; then
     # Worker B: prebuilt firewall binary, Python suites, and experiment-2 selftest.
     # Run independent checks concurrently with a bounded worker pool (longest first
     # to avoid straggler tails) while flushing logs in exact deterministic order below.
-    # During Rust Clippy Pass 1, cap Worker B to 1 slot (configurable via
-    # ORD_WORKER_B_CLIPPY_JOBS) so foreground Clippy gets priority CPU access, then
-    # lift the cap to full bg_job_limit() as soon as Pass 1 completes.
+    # During Rust Clippy Pass 1, cap Worker B to 2 lightweight slots (configurable
+    # via ORD_WORKER_B_CLIPPY_JOBS) so fast checks do not starve behind
+    # test_prototype_audit.py's Node/subprocess I/O while foreground Clippy keeps
+    # priority CPU access, then lift the cap to full bg_job_limit() after Pass 1.
     worker_b_jobs="$(bg_job_limit)"
     clippy_pass1_done=""
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
@@ -135,12 +137,14 @@ if [[ -n "$ci_static" ]]; then
             export ORD_FMT_PARITY_RECEIPT="$static_fmt_receipt"
             export ORD_FMT_PARITY_RC_PATH="$static_tmp/fmt.rc"
             BG_POOL_CAP_UNTIL_FILE="$clippy_pass1_done"
-            BG_POOL_CAP_JOBS="${ORD_WORKER_B_CLIPPY_JOBS:-1}"
+            BG_POOL_CAP_JOBS="${ORD_WORKER_B_CLIPPY_JOBS:-2}"
         fi
         export ORD_WILDCARD_REEXPORTS_RECEIPT="$static_wildcard_receipt"
         export ORD_WILDCARD_REEXPORTS_RC_PATH="$static_tmp/wildcard_reexports.rc"
         export ORD_PYTHON_IMPORTS_RECEIPT="$static_python_imports_receipt"
         export ORD_PYTHON_IMPORTS_RC_PATH="$static_tmp/python_imports.rc"
+        export ORD_PROTOTYPE_AUDIT_RECEIPT="$static_prototype_audit_receipt"
+        export ORD_PROTOTYPE_AUDIT_RC_PATH="$static_tmp/prototype_audit_tests.rc"
         bg_pool_pids=()
         trap bg_pool_cleanup EXIT INT TERM
         bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_audit.py
@@ -149,7 +153,6 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"
         bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_css_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_css_audit.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_json_envelope_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_json_envelope_audit.py
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py --json
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_contract_audit" "$python" scripts/cli_contract_audit.py
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
             bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m4" env PQVCS_PRIMITIVE_BOUNDARY="${PQVCS_PRIMITIVE_BOUNDARY:-$boundary_bin}" "$python" -m unittest discover -s docs/m4 -p 'test_*.py'
@@ -173,6 +176,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py --json
         bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py scripts/test_check_test_target_hygiene.py
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" -m unittest scripts/test_check_fmt.py; fi
         bg_pool_wait_all

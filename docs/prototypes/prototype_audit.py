@@ -82,9 +82,8 @@ try:
     from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer, audit_html_op_timeline_viewer, audit_html_rehearse_viewer
     from docs.prototypes.prototype_control_states_audit import CONTROL_STATE_CONTRAST_PAIRS, audit_control_states
     from docs.prototypes.prototype_inline_style_audit import INLINE_STYLE_PATTERNS, audit_inline_styles
-    from docs.prototypes.prototype_site_audit import (
-        SITE_EXTERNAL_CDN_PATTERNS as EXTERNAL_CDN_PATTERNS, audit_prototype_cli_contract, audit_site_assets, run_site_only_audit,
-    )
+    from docs.prototypes.prototype_audit_receipt import try_load_verified_prototype_audit_receipt
+    from docs.prototypes.prototype_site_audit import SITE_EXTERNAL_CDN_PATTERNS as EXTERNAL_CDN_PATTERNS, audit_prototype_cli_contract, audit_site_assets, run_site_only_audit
     from docs.prototypes.prototype_token_audit import audit_design_tokens
     from docs.prototypes.prototype_content_audit import (
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
@@ -106,9 +105,8 @@ except ModuleNotFoundError:
     from prototype_dag_viewer_audit import audit_html_dag_viewer, audit_html_op_timeline_viewer, audit_html_rehearse_viewer  # type: ignore[import-not-found,no-redef]
     from prototype_control_states_audit import CONTROL_STATE_CONTRAST_PAIRS, audit_control_states  # type: ignore[import-not-found,no-redef]
     from prototype_inline_style_audit import INLINE_STYLE_PATTERNS, audit_inline_styles  # type: ignore[import-not-found,no-redef]
-    from prototype_site_audit import (  # type: ignore[import-not-found,no-redef]
-        SITE_EXTERNAL_CDN_PATTERNS as EXTERNAL_CDN_PATTERNS, audit_prototype_cli_contract, audit_site_assets, run_site_only_audit,
-    )
+    from prototype_audit_receipt import try_load_verified_prototype_audit_receipt  # type: ignore[import-not-found,no-redef]
+    from prototype_site_audit import SITE_EXTERNAL_CDN_PATTERNS as EXTERNAL_CDN_PATTERNS, audit_prototype_cli_contract, audit_site_assets, run_site_only_audit  # type: ignore[import-not-found,no-redef]
     from prototype_token_audit import audit_design_tokens  # type: ignore[import-not-found,no-redef]
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
@@ -915,7 +913,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.json:
-        report = audit(exec_ord_bin=args.exec_ord_bin)
+        report = try_load_verified_prototype_audit_receipt(PROTOTYPE_DIR) if args.exec_ord_bin is None else None
+        if report is None:
+            report = audit(exec_ord_bin=args.exec_ord_bin)
         print(json.dumps(report, indent=2))
         return 0 if report["passed"] else 1
 
