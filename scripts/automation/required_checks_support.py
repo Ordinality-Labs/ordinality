@@ -183,6 +183,134 @@ def extract_job_property(job_block: list[str], key: str) -> str | None:
     return None
 
 
+_PERMISSION_LEVEL_RANK = {"none": 0, "read": 1, "write": 2}
+
+
+def extract_job_permissions(job_block: list[str]) -> dict[str, str] | None:
+    """Parse a job's `permissions:` mapping from a 4-space-indented job block."""
+    header_re = re.compile(r"^    permissions:(?P<inline>.*)$")
+    for idx, line in enumerate(job_block):
+        match = header_re.match(line)
+        if not match:
+            continue
+        inline = match.group("inline").split("#", 1)[0].strip()
+        if inline == "{}":
+            return {}
+        if inline:
+            raise AssertionError(
+                f"unsupported shorthand job permissions value: {inline!r}"
+            )
+        block = extract_indented_block(job_block, idx, 4)
+        permissions: dict[str, str] = {}
+        for entry in block:
+            cleaned = entry.split("#", 1)[0].strip()
+            if not cleaned:
+                continue
+            kv = re.match(r"^(?P<scope>[A-Za-z0-9_-]+):\s*(?P<level>\S+)$", cleaned)
+            if not kv:
+                raise AssertionError(
+                    f"could not parse job permission line: {entry!r}"
+                )
+            scope = kv.group("scope")
+            level = strip_yaml_scalar(kv.group("level"))
+            if level not in _PERMISSION_LEVEL_RANK:
+                raise AssertionError(
+                    f"unknown permission level {level!r} for scope {scope!r}"
+                )
+            permissions[scope] = level
+        return permissions
+    return None
+
+
+def find_reusable_workflow_permission_gaps(
+    caller_text: str,
+    caller_job_id: str,
+    callee_text: str,
+    *,
+    caller_name: str,
+    callee_name: str,
+) -> list[str]:
+    """Return violations where callee job permissions exceed caller job permissions."""
+    caller_job = extract_workflow_job_block(caller_text, caller_job_id)
+    caller_perms = extract_job_permissions(caller_job)
+    if caller_perms is None:
+        return [
+            f"{caller_name} job {caller_job_id!r} must declare a permissions: block "
+            f"covering all job-level permissions in {callee_name}"
+        ]
+
+    gaps: list[str] = []
+    for callee_job_id in extract_workflow_job_ids(callee_text):
+        callee_job = extract_workflow_job_block(callee_text, callee_job_id)
+        callee_perms = extract_job_permissions(callee_job)
+        if not callee_perms:
+            continue
+        for scope, required_level in sorted(callee_perms.items()):
+            granted_level = caller_perms.get(scope, "none")
+            if _PERMISSION_LEVEL_RANK[granted_level] < _PERMISSION_LEVEL_RANK[required_level]:
+                gaps.append(
+                    f"{caller_name} job {caller_job_id!r} grants {scope}: {granted_level}, "
+                    f"but {callee_name} job {callee_job_id!r} requires {scope}: {required_level}"
+                )
+    return gaps
+
+
+def assert_reusable_workflow_permissions_superset(
+    test_case: Any,
+    caller_text: str,
+    caller_job_id: str,
+    callee_text: str,
+    *,
+    caller_name: str,
+    callee_name: str,
+) -> None:
+    callee_jobs_with_perms = [
+        job_id
+        for job_id in extract_workflow_job_ids(callee_text)
+        if extract_job_permissions(extract_workflow_job_block(callee_text, job_id))
+    ]
+    test_case.assertTrue(
+        callee_jobs_with_perms,
+        f"expected at least one job with permissions: in {callee_name}",
+    )
+    gaps = find_reusable_workflow_permission_gaps(
+        caller_text,
+        caller_job_id,
+        callee_text,
+        caller_name=caller_name,
+        callee_name=callee_name,
+    )
+    test_case.assertEqual(gaps, [], "\n".join(gaps))
+
+
+def assert_reusable_workflow_permission_gap_detection(test_case: Any) -> None:
+    caller = (
+        "name: Caller\non:\n  pull_request:\njobs:\n  call:\n"
+        "    permissions:\n      actions: write\n      contents: read\n"
+        "    uses: ./.github/workflows/callee.yml\n"
+    )
+    callee_bad = (
+        "name: Callee\non:\n  workflow_call:\njobs:\n  a:\n"
+        "    permissions:\n      actions: read\n      contents: write\n      packages: write\n"
+    )
+    gaps = find_reusable_workflow_permission_gaps(
+        caller, "call", callee_bad, caller_name="caller.yml", callee_name="callee.yml"
+    )
+    test_case.assertEqual(len(gaps), 2)
+    test_case.assertIn("contents: read", gaps[0])
+    test_case.assertIn("packages: none", gaps[1])
+    callee_ok = (
+        "name: Callee\non:\n  workflow_call:\njobs:\n  a:\n"
+        "    permissions:\n      actions: read\n      contents: read\n      packages: none\n"
+    )
+    test_case.assertEqual(
+        find_reusable_workflow_permission_gaps(
+            caller, "call", callee_ok, caller_name="caller.yml", callee_name="callee.yml"
+        ),
+        [],
+    )
+
+
 def extract_trigger_block(text: str, trigger_name: str) -> list[str]:
     lines = text.splitlines()
     on_idx = None
