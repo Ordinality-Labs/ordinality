@@ -1,7 +1,7 @@
 use super::{
     clear_readonly_no_follow, filetime_ticks_to_unix_ns, query_record_metadata,
     record_metadata_for_path, regular_file_info_for_file, regular_file_info_for_path,
-    same_entry_no_follow, WINDOWS_EPOCH_OFFSET_100NS,
+    rename_no_replace, same_entry_no_follow, WINDOWS_EPOCH_OFFSET_100NS,
 };
 use std::fs::{self, File, FileTimes};
 use std::io::{self, Write};
@@ -375,4 +375,97 @@ fn regular_file_info_for_file_matches_path_and_survives_unlink() {
         .unwrap()
         .expect("open handle must still return WindowsFileInfo after unlink");
     assert_eq!(after_unlink, via_path);
+}
+
+#[test]
+fn rename_no_replace_moves_absent_and_rejects_existing_entries() {
+    let dir = TestDir::new("rename-no-replace");
+
+    let src = dir.path().join("staged.tmp");
+    let dst = dir.path().join("target.txt");
+    fs::write(&src, b"new-payload").unwrap();
+    rename_no_replace(&src, &dst).unwrap();
+    assert!(!src.exists());
+    assert_eq!(fs::read(&dst).unwrap(), b"new-payload");
+
+    // Existing regular file must not be overwritten.
+    let src2 = dir.path().join("staged2.tmp");
+    fs::write(&src2, b"replacement").unwrap();
+    let err = rename_no_replace(&src2, &dst).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&dst).unwrap(), b"new-payload");
+    assert_eq!(fs::read(&src2).unwrap(), b"replacement");
+
+    // Case-folded alias of an existing file must not be overwritten.
+    let alias_dst = dir.path().join("TARGET.TXT");
+    let err = rename_no_replace(&src2, &alias_dst).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&dst).unwrap(), b"new-payload");
+    assert_eq!(fs::read(&src2).unwrap(), b"replacement");
+
+    // Existing directory must not be overwritten.
+    let sub = dir.path().join("existing-dir");
+    fs::create_dir(&sub).unwrap();
+    let err = rename_no_replace(&src2, &sub).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    assert!(sub.is_dir());
+    assert_eq!(fs::read(&src2).unwrap(), b"replacement");
+}
+
+#[test]
+fn rename_no_replace_rejects_interior_nul() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    let dir = TestDir::new("rename-no-replace-nul");
+    let valid = dir.path().join("valid.txt");
+    fs::write(&valid, b"payload").unwrap();
+
+    let bad_name = OsString::from_wide(&[b'a' as u16, 0, b'b' as u16]);
+    let with_nul = dir.path().join(bad_name);
+
+    let err_to = rename_no_replace(&valid, &with_nul).unwrap_err();
+    assert_eq!(err_to.kind(), io::ErrorKind::InvalidInput);
+
+    let err_from = rename_no_replace(&with_nul, &valid).unwrap_err();
+    assert_eq!(err_from.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn rename_no_replace_supports_symlinks_when_permitted() {
+    let dir = TestDir::new("rename-no-replace-symlinks");
+    let target_file = dir.path().join("target.txt");
+    fs::write(&target_file, b"symlink-target").unwrap();
+    let existing = dir.path().join("occupied.txt");
+    fs::write(&existing, b"keep-me").unwrap();
+
+    let staged_file_link = dir.path().join("staged_file_link");
+    if std::os::windows::fs::symlink_file(&target_file, &staged_file_link).is_ok() {
+        let err = rename_no_replace(&staged_file_link, &existing).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&existing).unwrap(), b"keep-me");
+
+        let final_file_link = dir.path().join("final_file_link");
+        rename_no_replace(&staged_file_link, &final_file_link).unwrap();
+        assert!(fs::symlink_metadata(&final_file_link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    let target_dir = dir.path().join("target_dir");
+    fs::create_dir(&target_dir).unwrap();
+    let staged_dir_link = dir.path().join("staged_dir_link");
+    if std::os::windows::fs::symlink_dir(&target_dir, &staged_dir_link).is_ok() {
+        let err = rename_no_replace(&staged_dir_link, &existing).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&existing).unwrap(), b"keep-me");
+
+        let final_dir_link = dir.path().join("final_dir_link");
+        rename_no_replace(&staged_dir_link, &final_dir_link).unwrap();
+        assert!(fs::symlink_metadata(&final_dir_link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
 }
