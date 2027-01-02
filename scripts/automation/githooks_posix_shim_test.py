@@ -301,6 +301,58 @@ class PosixShimLauncherMixin:
             self.assertEqual(wrap_fb.returncode, 99)
             self.assertIn("FELL_THROUGH:scripts/naming-guard.py --staged", wrap_fb.stdout)
 
+            # 7. Newly registered worker/review scripts dispatch warm and fall back on SHA-256 mismatch.
+            git(repo, "commit", "-m", "initial warm test commit")
+            (repo / "crates").mkdir(exist_ok=True)
+            write_text(repo / ".config" / "nextest-archive-bins.txt", "ord\n")
+            for rel_script, rel_companion, extra_args, expected_out in (
+                (
+                    "scripts/check-test-target-hygiene.py",
+                    "scripts/check_test_target_hygiene.py",
+                    (),
+                    "ok: checked 0 crate(s)",
+                ),
+                (
+                    "scripts/check-archive-bin-allowlist.py",
+                    "scripts/check_archive_bin_allowlist.py",
+                    (),
+                    "Archive binary allowlist check passed",
+                ),
+                (
+                    "scripts/automation/review_check.py",
+                    "scripts/automation/installed_tool.py",
+                    ("--base", "HEAD", "--head", "HEAD"),
+                    "",
+                ),
+            ):
+                with self.subTest(warm_script=rel_script):
+                    script_dst = repo / rel_script
+                    comp_dst = repo / rel_companion
+                    script_dst.parent.mkdir(parents=True, exist_ok=True)
+                    comp_dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(ROOT / rel_script, script_dst)
+                    shutil.copy2(ROOT / rel_companion, comp_dst)
+
+                    ok_extra = run_warm(rel_script, *extra_args)
+                    self.assertEqual(ok_extra.returncode, 0, ok_extra.stdout + ok_extra.stderr)
+                    self.assertNotIn("FELL_THROUGH", ok_extra.stdout)
+                    if expected_out:
+                        self.assertIn(expected_out, ok_extra.stdout)
+
+                    comp_orig = comp_dst.read_text(encoding="utf-8")
+                    write_text(comp_dst, comp_orig + "\n# modified companion\n")
+                    comp_fb_extra = run_warm(rel_script, *extra_args)
+                    self.assertEqual(comp_fb_extra.returncode, 99, comp_fb_extra.stdout + comp_fb_extra.stderr)
+                    self.assertIn(f"FELL_THROUGH:{rel_script}", comp_fb_extra.stdout)
+
+                    write_text(comp_dst, comp_orig)
+                    script_orig = script_dst.read_text(encoding="utf-8")
+                    write_text(script_dst, script_orig + "\n# modified script\n")
+                    script_fb_extra = run_warm(rel_script, *extra_args)
+                    self.assertEqual(script_fb_extra.returncode, 99, script_fb_extra.stdout + script_fb_extra.stderr)
+                    self.assertIn(f"FELL_THROUGH:{rel_script}", script_fb_extra.stdout)
+                    write_text(script_dst, script_orig)
+
     def test_hook_env_injects_ci_scope_helper_by_default_and_respects_override(self):
         try:
             from scripts.automation.githooks_test_support import GitHooksTestBase
