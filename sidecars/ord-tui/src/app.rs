@@ -1,6 +1,6 @@
 //! Application state machine and keyboard interaction logic for `ord-tui`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -29,6 +29,7 @@ use crate::model_remote::{
 };
 use crate::pane_search::PaneSearchState;
 use crate::theme::Theme;
+use crate::ui_diff::CachedDiffProjection;
 use crate::worker::{CancelSlot, RequestId, WorkerHandle};
 
 /// Debounce window for selection-triggered fetches in `Tab::Blame`, `Tab::Conflicts`, `Tab::Agents`, and `Tab::Oplog`.
@@ -243,6 +244,7 @@ pub struct App {
     pub diff_target_label: String,
     pub diff_target: DiffTarget,
     pub diff_return_tab: Option<Tab>,
+    pub(crate) diff_projection_cache: RefCell<Option<CachedDiffProjection>>,
 
     pub files: FileListData,
     pub blame_file_selected: usize,
@@ -408,6 +410,7 @@ impl App {
             diff_target_label: "working copy (@)".to_owned(),
             diff_target: DiffTarget::default(),
             diff_return_tab: None,
+            diff_projection_cache: RefCell::new(None),
             files: FileListData::default(),
             blame_file_selected: 0,
             blame: BlameData::default(),
