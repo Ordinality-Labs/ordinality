@@ -77,6 +77,70 @@ impl Repo {
     pub fn read_lock_info(&self) -> LockHolderInfo {
         read_lock_info(&self.workspace_dir.join(LOCK_INFO_FILE))
     }
+
+    /// Upgrades this repository handle from [`LockMode::Read`] to
+    /// [`LockMode::Write`] in place, invoking `between_locks` after releasing
+    /// the shared lock and before acquiring the exclusive write lock on
+    /// `<workspace_dir>/lock`.
+    ///
+    /// Reuses the already-discovered repository paths, parsed `.ord/config`,
+    /// object store, and (on Unix) existing lock file descriptor without
+    /// repeating ancestor discovery, ownership checks, or config parsing.
+    /// Returns `Ok(())` immediately if this handle already holds
+    /// [`LockMode::Write`].
+    pub fn upgrade_to_write_lock_with_hook(
+        &mut self,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
+        between_locks: impl FnOnce(),
+    ) -> Result<(), CliError> {
+        if self.mode == LockMode::Write {
+            return Ok(());
+        }
+        let existing_lock = self._lock.take();
+        if let Some(ref lock) = existing_lock {
+            let _ = lock.unlock();
+        }
+        #[cfg(not(unix))]
+        drop(existing_lock);
+
+        between_locks();
+
+        let lock_path = self.workspace_dir.join("lock");
+        let lock_info_path = self.workspace_dir.join(LOCK_INFO_FILE);
+        let wait = resolve_lock_wait(
+            lock_timeout,
+            crate::env::var(super::LOCK_WAIT_ENV).ok().as_deref(),
+            self.config.lock_timeout_ms,
+        );
+        #[cfg(unix)]
+        let lock_file = match existing_lock {
+            Some(file) => file,
+            None => open_or_create_lock_file_current_owner(
+                &self.workspace_dir,
+                &lock_path,
+                FileAccess::ReadWrite,
+            )?,
+        };
+        #[cfg(not(unix))]
+        let lock_file = open_or_create_lock_file_current_owner(
+            &self.workspace_dir,
+            &lock_path,
+            FileAccess::ReadWrite,
+        )?;
+        let lock = lock_open_file(
+            &lock_path,
+            &lock_info_path,
+            lock_file,
+            LockMode::Write,
+            wait,
+        )?;
+        let lock_info = write_lock_info(&lock_info_path, command);
+        self.mode = LockMode::Write;
+        self.lock_info = lock_info;
+        self._lock = Some(lock);
+        Ok(())
+    }
 }
 
 /// Truncates `lock_info` while `lock` is held, then explicitly calls `unlock()`
@@ -173,7 +237,6 @@ pub(crate) fn check_file_current_owner(
 
 /// Like [`open_or_create_lock_file`], verifying ownership against the current
 /// process owner.
-#[cfg(test)]
 pub(crate) fn open_or_create_lock_file_current_owner(
     workspace_dir: &Path,
     lock_path: &Path,

@@ -626,6 +626,8 @@ impl App {
     pub(crate) fn move_down(&mut self) {
         if self.is_blame_right_focused() {
             self.move_blame_line_by(1);
+        } else if self.is_pr_threads_right_focused() {
+            self.move_pr_thread_by(1);
         } else if self.is_focused_on_detail() {
             let max_scroll = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {
@@ -640,6 +642,8 @@ impl App {
     pub(crate) fn move_up(&mut self) {
         if self.is_blame_right_focused() {
             self.move_blame_line_by(-1);
+        } else if self.is_pr_threads_right_focused() {
+            self.move_pr_thread_by(-1);
         } else if self.is_focused_on_detail() {
             let cached_max = self.cached_pane_max_scroll(self.focused_pane);
             if let Some(scroll) = self.focused_scroll_mut() {
@@ -655,6 +659,8 @@ impl App {
     pub(crate) fn jump_top(&mut self) {
         if self.is_blame_right_focused() {
             self.jump_blame_line_top();
+        } else if self.is_pr_threads_right_focused() {
+            self.jump_pr_thread_top();
         } else if self.is_focused_on_detail() {
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = 0;
@@ -671,6 +677,8 @@ impl App {
     pub(crate) fn jump_bottom(&mut self) {
         if self.is_blame_right_focused() {
             self.jump_blame_line_bottom();
+        } else if self.is_pr_threads_right_focused() {
+            self.jump_pr_thread_bottom();
         } else if self.is_focused_on_detail() {
             let target = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {

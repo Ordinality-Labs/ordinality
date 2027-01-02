@@ -241,8 +241,7 @@ pub(super) fn archive_from_store(
     };
 
     if ctx.is_json() {
-        let rendered = encode_archive_json(&summary);
-        return print(&rendered, ctx);
+        return print_archive_json(ctx, &summary);
     }
 
     if !ctx.presentation().is_quiet() {
@@ -501,11 +500,8 @@ fn read_symlink_target(store: &dyn ObjectStore, target_id: &ObjectId) -> Result<
     Ok(out)
 }
 
-fn encode_archive_json(summary: &ArchiveSummary) -> String {
-    let capacity = 256usize
-        .saturating_add(summary.output_display.len())
-        .saturating_add(summary.submodules.len().saturating_mul(32));
-    json::success_stream("archive", capacity, |w| {
+fn print_archive_json(ctx: &RunContext, summary: &ArchiveSummary) -> Result<(), CliError> {
+    json::print_success_stream(ctx, "archive", |w| {
         w.object(|data| {
             data.field_str("revision", &summary.revision_hex);
             data.field_str("format", summary.format.as_str());
