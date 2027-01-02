@@ -343,6 +343,12 @@ fn dsse_attest_verify_and_inspect_slsa_spdx_cyclonedx() {
         String::from_utf8_lossy(&att_out.stderr)
     );
     assert!(bundle_path.is_file());
+    let bundle_text = fs::read_to_string(&bundle_path).unwrap();
+    let env_idx = bundle_text.find(r#""dsse_envelope":{"payload":"#).unwrap();
+    let pt_idx = bundle_text
+        .find(r#","payloadType":"application/vnd.in-toto+json","signatures":[{"algorithm":"#)
+        .unwrap();
+    assert!(env_idx < pt_idx);
 
     // Verify attestation with matching predicate-type alias & key
     let ver_out = run_cli(&[
