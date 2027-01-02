@@ -681,9 +681,13 @@ class PruneTargetCacheClippyMixin:
         self.assertEqual(bad_neg.returncode, 2)
         self.assertIn("--refresh-threshold must be >= 0", bad_neg.stderr)
 
-        bad_out = self.run_script("--github-output", str(self.tmp_root / "o.txt"))
+        bad_out = self.run_script("--prepare", "--marker", str(self.tmp_root / "m.json"), "--github-output", str(self.tmp_root / "o.txt"))
         self.assertEqual(bad_out.returncode, 2)
-        self.assertIn("--github-output requires --restore-mtimes", bad_out.stderr)
+        self.assertIn("--github-output cannot be used with --prepare alone", bad_out.stderr)
+
+        bad_rebuilt = self.run_script("--restore-mtimes", "--require-rebuilt-to-save")
+        self.assertEqual(bad_rebuilt.returncode, 2)
+        self.assertIn("--require-rebuilt-to-save cannot be combined", bad_rebuilt.stderr)
 
     def test_check_duration_refresh_and_fail_open_handling(self) -> None:
         from scripts import prune_target_cache as mod
