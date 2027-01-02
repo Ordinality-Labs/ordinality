@@ -349,25 +349,16 @@ local function run_suite()
   local ops_text = table.concat(vim.api.nvim_buf_get_lines(ops_buf, 0, -1, false), "\n")
   assert_ok(ops_text:find("Ordinality Operations", 1, true) ~= nil, "ops browser header rendered")
   assert_ok(ops_text:find("[undone]", 1, true) ~= nil, "ops browser displays undone state")
-  -- Trigger <CR> on the first operation row (line 3) and cancel after verifying dry-run preview.
-  local ops_cr_preview = nil
+  -- Trigger u on the first operation row (line 3) and cancel after verifying dry-run preview.
+  local ops_u_preview = nil
   vim.ui.select = function(items, opts, on_choice)
-    ops_cr_preview = opts.prompt or ""
+    ops_u_preview = opts.prompt or ""
     on_choice(items[2]) -- Cancel
   end
   vim.api.nvim_win_set_cursor(ops_win, { 3, 0 })
-  local cr_maps = vim.api.nvim_buf_get_keymap(ops_buf, "n")
-  local cr_cb = nil
-  for _, km in ipairs(cr_maps) do
-    if km.lhs == "<CR>" then
-      cr_cb = km.callback
-      break
-    end
-  end
-  assert_ok(type(cr_cb) == "function", "ops browser registered <CR> keymap")
-  cr_cb()
+  trigger_buf_keymap(ops_buf, "u")
   vim.ui.select = orig_select
-  assert_ok(ops_cr_preview and ops_cr_preview:find("Ordinality Undo Preview", 1, true) ~= nil, "ops <CR> previewed undo")
+  assert_ok(ops_u_preview and ops_u_preview:find("Ordinality Undo Preview", 1, true) ~= nil, "ops u previewed undo")
   vim.api.nvim_win_close(ops_win, true)
 
   -- 10. Branch picker & argument-less :OrdSwitch.
@@ -844,18 +835,18 @@ local function run_suite()
     end
     vim.api.nvim_win_set_cursor(owin, { switch_row, 0 })
     local omaps = vim.api.nvim_buf_get_keymap(obuf, "n")
-    local ocr = nil
+    local ou = nil
     for _, km in ipairs(omaps) do
-      if km.lhs == "<CR>" then
-        ocr = km.callback
+      if km.lhs == "u" then
+        ou = km.callback
         break
       end
     end
-    assert_ok(type(ocr) == "function", ":OrdOps registered <CR> handler")
+    assert_ok(type(ou) == "function", ":OrdOps registered u handler")
     vim.ui.select = function(items, _, on_choice)
       on_choice(items[1]) -- Confirm undo of the switch op
     end
-    ocr()
+    ou()
     local synced_ops = vim.wait(5000, function()
       local lines = vim.api.nvim_buf_get_lines(unmod_buf, 0, -1, false)
       local marks_now = vim.api.nvim_buf_get_extmarks(unmod_buf, ord.blame.namespace, 0, -1, {})
@@ -1569,20 +1560,20 @@ run_mutation_sync_and_ops_tests = function(ord)
     return vim.api.nvim_buf_get_lines(ops_buf, 2, 3, false)[1] ~= first_op_before_r
   end, 25), "r in :OrdOps refreshed operations list in place")
 
-  -- `<CR>` confirmed undo invokes sync_after_mutation, on_mutation, on_undo, and refreshes in place.
-  local first_op_before_cr = vim.api.nvim_buf_get_lines(ops_buf, 2, 3, false)[1]
-  local sync_before_ops_cr = sync_calls
+  -- `u` confirmed undo invokes sync_after_mutation, on_mutation, on_undo, and refreshes in place.
+  local first_op_before_u = vim.api.nvim_buf_get_lines(ops_buf, 2, 3, false)[1]
+  local sync_before_ops_u = sync_calls
   vim.api.nvim_win_set_cursor(ops_win, { 3, 0 })
   vim.ui.select = function(items, _, on_choice)
     on_choice(items[1]) -- Confirm
   end
-  trigger_buf_keymap(ops_buf, "<CR>")
+  trigger_buf_keymap(ops_buf, "u")
   assert_ok(vim.wait(5000, function()
-    return sync_calls > sync_before_ops_cr
+    return sync_calls > sync_before_ops_u
       and ops_on_mut_calls == 1
       and ops_on_undo_calls == 1
-      and vim.api.nvim_buf_get_lines(ops_buf, 2, 3, false)[1] ~= first_op_before_cr
-  end, 25), ":OrdOps <CR> ran undo, called sync_after_mutation + on_mutation + on_undo, and refreshed in place")
+      and vim.api.nvim_buf_get_lines(ops_buf, 2, 3, false)[1] ~= first_op_before_u
+  end, 25), ":OrdOps u ran undo, called sync_after_mutation + on_mutation + on_undo, and refreshed in place")
   vim.ui.select = orig_select
   assert_ok(vim.api.nvim_win_is_valid(ops_win), ":OrdOps window remained open after in-place refresh")
   vim.api.nvim_win_close(ops_win, true)
@@ -2392,6 +2383,8 @@ run_evolog_provenance_and_hover_tests = function(ord)
   assert_ok(type(ev_keymap) == "table" and ev_keymap.desc == "Ordinality: Evolution Log", "default keymap <leader>oe registered")
   pcall(vim.keymap.del, "n", "<leader>oe")
   ord.setup({ executable = ord_bin, lock_timeout = "5s", keymaps = { enabled = false } })
+
+  dofile(tests_dir .. "/ops_evolog_drilldown_tests.lua")(ord, test_repo, test_env, { assert_eq = assert_eq, assert_ok = assert_ok, trigger_buf_keymap = trigger_buf_keymap, find_line_matching = find_line_matching, find_win_by_ft = find_win_by_ft })
   dofile(tests_dir .. "/picker_tests.lua")(ord, test_repo, test_env, { assert_eq = assert_eq, assert_ok = assert_ok, find_win_by_ft = find_win_by_ft, assert_has_ordinality_extmarks = assert_has_ordinality_extmarks })
 end
 
