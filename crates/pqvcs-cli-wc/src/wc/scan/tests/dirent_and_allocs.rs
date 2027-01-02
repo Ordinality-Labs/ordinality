@@ -335,3 +335,235 @@ fn reusable_buf_reader_handles_chunked_and_multi_file_reads() {
     assert_eq!(t["b_medium.bin"].1, medium);
     assert_eq!(t["c_large.bin"].1, large);
 }
+
+#[test]
+fn preclassify_windows_kind_maps_all_fs_entry_kinds() {
+    use crate::wc::scan::meta::{preclassify_windows_kind, PreClassifiedEntry};
+    use pqvcs_cli_core::helpers::FsEntryKind;
+
+    assert_eq!(
+        preclassify_windows_kind(FsEntryKind::RealDir),
+        PreClassifiedEntry::RealDir
+    );
+    assert_eq!(
+        preclassify_windows_kind(FsEntryKind::RealFile),
+        PreClassifiedEntry::PrunableNonDir
+    );
+    assert_eq!(
+        preclassify_windows_kind(FsEntryKind::Symlink),
+        PreClassifiedEntry::PrunableNonDir
+    );
+    assert_eq!(
+        preclassify_windows_kind(FsEntryKind::ReparsePoint),
+        PreClassifiedEntry::PrunableNonDir
+    );
+    assert_eq!(
+        preclassify_windows_kind(FsEntryKind::Other),
+        PreClassifiedEntry::Unknown
+    );
+}
+
+#[test]
+fn preclassify_entry_uses_platform_cached_metadata() {
+    use crate::wc::scan::meta::{preclassify_entry, DirEntryKind, PreClassifiedEntry};
+
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            preclassify_entry(Some(DirEntryKind::Dir), None),
+            PreClassifiedEntry::RealDir
+        );
+        assert_eq!(
+            preclassify_entry(Some(DirEntryKind::File), None),
+            PreClassifiedEntry::PrunableNonDir
+        );
+        assert_eq!(
+            preclassify_entry(Some(DirEntryKind::Symlink), None),
+            PreClassifiedEntry::PrunableNonDir
+        );
+        assert_eq!(
+            preclassify_entry(Some(DirEntryKind::Other), None),
+            PreClassifiedEntry::Unknown
+        );
+        assert_eq!(preclassify_entry(None, None), PreClassifiedEntry::Unknown);
+    }
+
+    #[cfg(windows)]
+    {
+        use crate::wc::scan::meta::list_dir_std;
+
+        let f = setup();
+        write(&f, "plain.txt", b"hello");
+        fs::create_dir(root(&f).join("real_dir")).unwrap();
+
+        // Never trust cached_ft alone on Windows when cached_meta is absent.
+        assert_eq!(
+            preclassify_entry(Some(DirEntryKind::Dir), None),
+            PreClassifiedEntry::Unknown
+        );
+        assert_eq!(
+            preclassify_entry(Some(DirEntryKind::File), None),
+            PreClassifiedEntry::Unknown
+        );
+
+        let entries = list_dir_std(&root(&f)).unwrap();
+        let file_entry = entries
+            .iter()
+            .find(|e| e.name.as_deref() == Some(b"plain.txt"))
+            .unwrap();
+        let dir_entry = entries
+            .iter()
+            .find(|e| e.name.as_deref() == Some(b"real_dir"))
+            .unwrap();
+        assert!(file_entry.metadata.is_some());
+        assert!(dir_entry.metadata.is_some());
+        assert_eq!(
+            preclassify_entry(file_entry.file_type, file_entry.metadata.as_ref()),
+            PreClassifiedEntry::PrunableNonDir
+        );
+        assert_eq!(
+            preclassify_entry(dir_entry.file_type, dir_entry.metadata.as_ref()),
+            PreClassifiedEntry::RealDir
+        );
+    }
+}
+
+#[test]
+fn entry_meta_classify_at_skips_lazy_path_to_cow_for_files_and_dirs() {
+    use std::ffi::OsStr;
+
+    use crate::wc::scan::meta::{
+        lazy_path_to_cow_count, reset_lazy_path_to_cow_count, EntryMeta, LazyPath,
+    };
+    use pqvcs_cli_core::helpers::FsEntryKind;
+
+    let f = setup();
+    write(&f, "regular.txt", b"payload");
+    fs::create_dir(root(&f).join("subdir")).unwrap();
+
+    let root_dir = root(&f);
+    let file_meta = EntryMeta::Std(fs::symlink_metadata(root_dir.join("regular.txt")).unwrap());
+    let dir_meta = EntryMeta::Std(fs::symlink_metadata(root_dir.join("subdir")).unwrap());
+
+    reset_lazy_path_to_cow_count();
+    let file_lazy = LazyPath::child(&root_dir, OsStr::new("regular.txt"));
+    assert_eq!(file_meta.classify_at(&file_lazy), FsEntryKind::RealFile);
+    assert_eq!(
+        lazy_path_to_cow_count(),
+        0,
+        "classify_at must not allocate via abs.to_cow() for regular files"
+    );
+
+    let dir_lazy = LazyPath::child(&root_dir, OsStr::new("subdir"));
+    assert_eq!(dir_meta.classify_at(&dir_lazy), FsEntryKind::RealDir);
+    assert_eq!(
+        lazy_path_to_cow_count(),
+        0,
+        "classify_at must not allocate via abs.to_cow() for real directories"
+    );
+}
+
+#[test]
+fn ignored_untracked_symlinks_pruned_with_sequential_and_parallel_parity() {
+    use crate::wc::overlay::ScanOverlayStore;
+    use crate::wc::scan::meta::list_dir_std;
+    use crate::wc::scan::parallel::last_scan_bg_threads;
+    use crate::wc::tree::SnapshotRetention;
+
+    const FIXED_SCAN_TIME: u64 = 1_700_000_000_000;
+
+    let mut f = setup();
+    write(&f, "tracked.txt", b"v1");
+    snap(&mut f);
+
+    write(&f, ".gitignore", b"*.ign\nignored_link\nignored_dir/\n");
+    write(&f, "tracked.txt", b"v2");
+    write(&f, "untracked.txt", b"new");
+    write(&f, "skip.ign", b"ignored-file");
+    write(&f, "ignored_dir/nested.txt", b"ignored-dir");
+    write(&f, "real_dir/child.txt", b"child");
+
+    #[cfg(unix)]
+    let has_symlinks = {
+        let a = std::os::unix::fs::symlink("tracked.txt", root(&f).join("ignored_link")).is_ok();
+        let b = std::os::unix::fs::symlink("tracked.txt", root(&f).join("active_link")).is_ok();
+        a && b
+    };
+    #[cfg(windows)]
+    let has_symlinks = {
+        let a = std::os::windows::fs::symlink_file("tracked.txt", root(&f).join("ignored_link"))
+            .is_ok();
+        let b =
+            std::os::windows::fs::symlink_file("tracked.txt", root(&f).join("active_link")).is_ok();
+        a && b
+    };
+    #[cfg(not(any(unix, windows)))]
+    let has_symlinks = false;
+
+    let run = |workers: usize, min_entries: usize| {
+        let overlay = ScanOverlayStore::new(f.repo.store(), f.repo.config().hash);
+        scan_revision_with_store_and_rules_configured(
+            &f.repo,
+            &f.idx,
+            ExplicitView::LoadCurrent,
+            &[],
+            &[],
+            &[],
+            &overlay,
+            ScanTimestamp::Explicit(FIXED_SCAN_TIME),
+            GitWcRules::default(),
+            None,
+            true,
+            SnapshotRetention::FOR_STATUS,
+            None,
+            Some(workers),
+            min_entries,
+        )
+        .unwrap()
+    };
+
+    let serial = run(1, usize::MAX);
+    let par = run(4, 0);
+    assert!(
+        last_scan_bg_threads() > 0,
+        "expected parallel scan to spawn background workers"
+    );
+    assert_eq!(serial.changed, par.changed);
+    assert_eq!(serial.report.warnings, par.report.warnings);
+    assert_eq!(serial.report.too_large, par.report.too_large);
+    assert_eq!(serial.state.records, par.state.records);
+    assert_eq!(
+        serial.snapshot_tree.as_ref().map(|s| &s.entries),
+        par.snapshot_tree.as_ref().map(|s| &s.entries),
+    );
+    assert!(
+        serial.report.warnings.is_empty(),
+        "{:?}",
+        serial.report.warnings
+    );
+
+    let entries = serial
+        .snapshot_tree
+        .as_ref()
+        .unwrap()
+        .entries
+        .as_ref()
+        .unwrap();
+    assert!(entries.contains_key(b"tracked.txt".as_slice()));
+    assert!(entries.contains_key(b"untracked.txt".as_slice()));
+    assert!(entries.contains_key(b"real_dir/child.txt".as_slice()));
+    assert!(!entries.contains_key(b"skip.ign".as_slice()));
+    assert!(!entries.contains_key(b"ignored_dir/nested.txt".as_slice()));
+    assert!(!entries.contains_key(b"ignored_link".as_slice()));
+    if has_symlinks {
+        assert_eq!(
+            entries.get(b"active_link".as_slice()).map(|e| e.kind),
+            Some(EntryKind::Symlink)
+        );
+    }
+
+    let listing = list_dir_std(&root(&f)).unwrap();
+    assert!(listing
+        .iter()
+        .any(|e| e.name.as_deref() == Some(b"tracked.txt")));
+}
