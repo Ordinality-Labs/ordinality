@@ -710,7 +710,9 @@
       );
       var rangeCmdEl = document.getElementById('opdiff-range-cmd');
       if (rangeCmdEl && diff) {
-        rangeCmdEl.textContent = 'ord op diff --from ' + displayFrom + ' --to ' + displayTo + ' --stat';
+        var rangeCmdText = 'ord op diff --from ' + displayFrom + ' --to ' + displayTo + ' --stat';
+        rangeCmdEl.textContent = rangeCmdText;
+        rangeCmdEl.title = rangeCmdText;
       }
 
       var summaryMetaEl = document.getElementById('opdiff-summary-meta');
