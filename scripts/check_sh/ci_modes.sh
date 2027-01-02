@@ -173,7 +173,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py scripts/test_check_test_target_hygiene.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py scripts/test_check_test_target_hygiene.py scripts/test_audit_root_split_tree.py
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" -m unittest scripts/test_check_fmt.py; fi
         bg_pool_wait_all
         trap - EXIT INT TERM

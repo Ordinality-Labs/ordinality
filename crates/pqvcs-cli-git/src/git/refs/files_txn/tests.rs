@@ -47,6 +47,7 @@ fn files_test_config() -> crate::git::config::GitConfig {
         object_format: ObjectFormat::Sha1,
         ref_storage: crate::git::config::RefStorage::Files,
         sparse_checkout: false,
+        sparse_checkout_cone: None,
         worktree: None,
         bare: false,
         hooks_path: None,

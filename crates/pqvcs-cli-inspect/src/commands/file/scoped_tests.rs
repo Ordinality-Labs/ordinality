@@ -434,6 +434,7 @@ fn scoped_commands_read_only_ancestor_and_scoped_trees_on_200_dir_repo() {
         prefix: None,
         output: Some(archive_path.clone()),
         paths: vec![PathBuf::from("dir_042")],
+        ..ArchiveArgs::default()
     };
     let overlay = ScanOverlayStore::new(counted.as_ref(), f.repo.config().hash);
     archive_from_store(
@@ -621,7 +622,9 @@ fn bench_scoped_inspect_commands() {
         format: Some(ArchiveFormat::Tar),
         prefix: None,
         output: Some(archive_path),
+        force: true,
         paths: vec![PathBuf::from("dir_042")],
+        ..ArchiveArgs::default()
     };
     counted.reset();
     let t0 = Instant::now();

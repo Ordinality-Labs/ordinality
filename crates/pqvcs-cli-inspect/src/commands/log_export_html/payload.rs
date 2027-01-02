@@ -3,6 +3,9 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use pqvcs_cli_engine::commands::diff_core::{
+    detect_language, tokenize_line, Language, TokenKind, TokenSpan,
+};
 use pqvcs_kernel::hash::ObjectId;
 
 use super::super::log_export::{ExportMode, ExportNode, RunCluster};
@@ -10,6 +13,87 @@ use super::{
     escape_json_string, kind_class, kind_label, node_center_x, node_center_y, run_accent_index,
     CARD_WIDTH,
 };
+
+const MAX_PATCH_SYNTAX_LINE_BYTES: usize = 1024;
+
+fn token_kind_code(kind: TokenKind) -> &'static str {
+    match kind {
+        TokenKind::Plain => "",
+        TokenKind::Keyword => "kw",
+        TokenKind::String => "str",
+        TokenKind::Comment => "com",
+        TokenKind::Number => "num",
+        TokenKind::Type => "typ",
+    }
+}
+
+fn tokenize_patch_line(line: &str, lang: Language) -> Option<Vec<(&'static str, &str)>> {
+    if line.starts_with("diff ")
+        || line.starts_with("---")
+        || line.starts_with("+++")
+        || line.starts_with("@@")
+    {
+        return None;
+    }
+    let first = line.as_bytes().first().copied()?;
+    if !matches!(first, b'+' | b'-' | b' ') {
+        return None;
+    }
+    let code = line.get(1..)?;
+    if code.is_empty() || code.len() > MAX_PATCH_SYNTAX_LINE_BYTES {
+        return None;
+    }
+    let spans: Vec<TokenSpan<'_>> = tokenize_line(code, lang, MAX_PATCH_SYNTAX_LINE_BYTES);
+    if !spans.iter().any(|span| span.kind != TokenKind::Plain) {
+        return None;
+    }
+    Some(
+        spans
+            .into_iter()
+            .map(|span| (token_kind_code(span.kind), span.text))
+            .collect(),
+    )
+}
+
+fn write_json_patch_tokens(out: &mut String, path: &str, patch: &str) {
+    let Some(lang) = detect_language(path.as_bytes()) else {
+        return;
+    };
+    let lines: Vec<Option<Vec<(&'static str, &str)>>> = patch
+        .split('\n')
+        .map(|raw| {
+            let line = raw.strip_suffix('\r').unwrap_or(raw);
+            tokenize_patch_line(line, lang)
+        })
+        .collect();
+    if !lines.iter().any(Option::is_some) {
+        return;
+    }
+    out.push_str(",\"patchTokens\":[");
+    for (line_idx, maybe_spans) in lines.iter().enumerate() {
+        if line_idx > 0 {
+            out.push(',');
+        }
+        match maybe_spans {
+            None => out.push_str("null"),
+            Some(spans) => {
+                out.push('[');
+                for (span_idx, &(kind_code, text)) in spans.iter().enumerate() {
+                    if span_idx > 0 {
+                        out.push(',');
+                    }
+                    out.push_str("[\"");
+                    out.push_str(kind_code);
+                    out.push_str("\",\"");
+                    out.push_str(&escape_json_string(text));
+                    out.push_str("\"]");
+                }
+                out.push(']');
+            }
+        }
+    }
+    out.push(']');
+}
 
 fn write_json_string_array(out: &mut String, items: &[String]) {
     out.push('[');
@@ -143,6 +227,7 @@ pub(super) fn build_json_payload(
                 out.push_str(",\"patch\":\"");
                 out.push_str(&escape_json_string(patch));
                 out.push('"');
+                write_json_patch_tokens(&mut out, &file.path, patch);
             }
             out.push('}');
         }

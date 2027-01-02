@@ -670,7 +670,7 @@ fn agent_runs_cover_git_commits_shard(shard: usize) {
     let range = pqvcs_cli_test_support::shard_range_with_offset(
         pqvcs_cli_test_support::cases(100),
         shard,
-        8,
+        16,
         pqvcs_cli_test_support::shard_offset("prop_git_agent"),
     );
     if range.is_empty() {
@@ -707,45 +707,31 @@ fn agent_runs_cover_git_commits_shard(shard: usize) {
 }
 
 // Feature: m3-colocated-git, Property 14: Agent runs cover Git commits
-#[test]
-fn agent_runs_cover_git_commits_shard_0() {
-    agent_runs_cover_git_commits_shard(0);
+macro_rules! agent_shard_test {
+    ($name:ident, $shard:literal) => {
+        #[test]
+        fn $name() {
+            agent_runs_cover_git_commits_shard($shard);
+        }
+    };
 }
 
-#[test]
-fn agent_runs_cover_git_commits_shard_1() {
-    agent_runs_cover_git_commits_shard(1);
-}
-
-#[test]
-fn agent_runs_cover_git_commits_shard_2() {
-    agent_runs_cover_git_commits_shard(2);
-}
-
-#[test]
-fn agent_runs_cover_git_commits_shard_3() {
-    agent_runs_cover_git_commits_shard(3);
-}
-
-#[test]
-fn agent_runs_cover_git_commits_shard_4() {
-    agent_runs_cover_git_commits_shard(4);
-}
-
-#[test]
-fn agent_runs_cover_git_commits_shard_5() {
-    agent_runs_cover_git_commits_shard(5);
-}
-
-#[test]
-fn agent_runs_cover_git_commits_shard_6() {
-    agent_runs_cover_git_commits_shard(6);
-}
-
-#[test]
-fn agent_runs_cover_git_commits_shard_7() {
-    agent_runs_cover_git_commits_shard(7);
-}
+agent_shard_test!(agent_runs_cover_git_commits_shard_0, 0);
+agent_shard_test!(agent_runs_cover_git_commits_shard_1, 1);
+agent_shard_test!(agent_runs_cover_git_commits_shard_2, 2);
+agent_shard_test!(agent_runs_cover_git_commits_shard_3, 3);
+agent_shard_test!(agent_runs_cover_git_commits_shard_4, 4);
+agent_shard_test!(agent_runs_cover_git_commits_shard_5, 5);
+agent_shard_test!(agent_runs_cover_git_commits_shard_6, 6);
+agent_shard_test!(agent_runs_cover_git_commits_shard_7, 7);
+agent_shard_test!(agent_runs_cover_git_commits_shard_8, 8);
+agent_shard_test!(agent_runs_cover_git_commits_shard_9, 9);
+agent_shard_test!(agent_runs_cover_git_commits_shard_10, 10);
+agent_shard_test!(agent_runs_cover_git_commits_shard_11, 11);
+agent_shard_test!(agent_runs_cover_git_commits_shard_12, 12);
+agent_shard_test!(agent_runs_cover_git_commits_shard_13, 13);
+agent_shard_test!(agent_runs_cover_git_commits_shard_14, 14);
+agent_shard_test!(agent_runs_cover_git_commits_shard_15, 15);
 
 fn run_ord_ok(ord: &OrdHarness, args: &[&str], context: &str) {
     run_ok(ord_command(ord, args).output().unwrap(), context);
