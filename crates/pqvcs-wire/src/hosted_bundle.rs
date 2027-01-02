@@ -32,6 +32,29 @@ pub const MAX_BUNDLE_CERT_BYTES: usize = 32_768;
 const MAX_BUNDLE_SIGNATURE_BYTES: usize = 32_768;
 /// Maximum text bundle bytes accepted on decode.
 pub const MAX_BUNDLE_TEXT_BYTES: usize = 262_144;
+/// Exact set of 20 recognized keys in `pqvcs/hosted-enrollment-bundle/v1`.
+const KNOWN_BUNDLE_KEYS: &[&str] = &[
+    "schema",
+    "team",
+    "repository",
+    "authority_journal",
+    "target_log",
+    "target",
+    "trusted_policy_publisher",
+    "publisher_public_key_hex",
+    "witness_roster_digest",
+    "grants",
+    "transfers",
+    "evidence",
+    "retention_ms",
+    "cancellation_export_ms",
+    "endpoint",
+    "service_identity",
+    "ca_cert_der_hex",
+    "service_leaf_digest",
+    "signature_algorithm",
+    "signature_hex",
+];
 
 /// Errors returned while decoding or validating a signed enrollment bundle.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,6 +390,9 @@ impl SignedEnrollmentBundle {
             };
             let key = key.trim();
             let value = value.trim();
+            if !KNOWN_BUNDLE_KEYS.contains(&key) {
+                return Err(HostedBundleError::Malformed("unknown bundle key"));
+            }
             if map.insert(key, value).is_some() {
                 return Err(HostedBundleError::Malformed("duplicate bundle key"));
             }

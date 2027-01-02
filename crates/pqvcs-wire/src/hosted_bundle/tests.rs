@@ -1,6 +1,7 @@
 use super::{
-    BTreeSet, EnrollmentBundlePayload, EvidenceClass, HostedGrant, HostedRepositoryIdentity,
-    RetentionTerms, SignedEnrollmentBundle, TransferChoices, TransferKind,
+    BTreeSet, EnrollmentBundlePayload, EvidenceClass, HostedBundleError, HostedGrant,
+    HostedRepositoryIdentity, RetentionTerms, SignedEnrollmentBundle, TransferChoices,
+    TransferKind,
 };
 
 fn sample_bundle() -> SignedEnrollmentBundle {
@@ -73,4 +74,22 @@ fn bundle_to_preview_checks_optional_repository_id() {
     )
     .unwrap();
     assert!(bundle.payload.to_preview(wrong).is_err());
+}
+
+#[test]
+fn bundle_rejects_unknown_keys_and_accepts_omitted_repository() {
+    let mut bundle = sample_bundle();
+    let text = bundle.encode_text().unwrap();
+    let with_unknown = format!("{text}injected_unauthenticated = malicious\n");
+    assert_eq!(
+        SignedEnrollmentBundle::decode_text(&with_unknown).unwrap_err(),
+        HostedBundleError::Malformed("unknown bundle key")
+    );
+
+    bundle.payload.repository_id = None;
+    let no_repo_text = bundle.encode_text().unwrap();
+    assert!(!no_repo_text.contains("repository ="));
+    let decoded = SignedEnrollmentBundle::decode_text(&no_repo_text).unwrap();
+    assert_eq!(decoded, bundle);
+    assert_eq!(decoded.payload.repository_id, None);
 }

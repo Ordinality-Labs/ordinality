@@ -32,6 +32,7 @@
 - [Signing Artifact and Key Formats](onramp/format.md)
 - [Bundle Wire Format](format-spec/bundle.md)
 - [Resolution Cache Bundle Wire Format](format-spec/resolution-cache-bundle.md)
+- [Hosted Enrollment Wire Formats](format-spec/hosted-enrollment.md)
 
 # Interactive Prototypes
 

@@ -127,6 +127,30 @@ fn transport_profile_and_credentials_round_trip() {
         ClientCredentials::decode_text(&creds_encoded).unwrap(),
         creds
     );
+
+    // Optional `expires_at_ms` metadata appended by `ord hosted login` is accepted.
+    let creds_with_expiry = format!("{creds_encoded}expires_at_ms = 1798761599000\n");
+    assert_eq!(
+        ClientCredentials::decode_text(&creds_with_expiry).unwrap(),
+        creds
+    );
+    let creds_bad_expiry = format!("{creds_encoded}expires_at_ms = not-a-number\n");
+    assert_eq!(
+        ClientCredentials::decode_text(&creds_bad_expiry).unwrap_err(),
+        TransportError::MalformedFrame("expires_at_ms")
+    );
+
+    // Unknown keys are rejected for both transport profiles and client credentials.
+    let profile_unknown = format!("{encoded}unexpected_key = injected\n");
+    assert_eq!(
+        ClientTransportProfile::decode_text(&profile_unknown).unwrap_err(),
+        TransportError::MalformedFrame("unknown transport profile key")
+    );
+    let creds_unknown = format!("{creds_encoded}unexpected_key = injected\n");
+    assert_eq!(
+        ClientCredentials::decode_text(&creds_unknown).unwrap_err(),
+        TransportError::MalformedFrame("unknown client credentials key")
+    );
 }
 
 #[test]

@@ -1,0 +1,188 @@
+{
+  "schema": "pqvcs/hosted-enrollment-vectors/v1",
+  "vectors": [
+    {
+      "name": "bundle-v1-with-repo",
+      "schema": "pqvcs/hosted-enrollment-bundle/v1",
+      "file": "bundle-v1-with-repo.txt",
+      "expect": "accept",
+      "file_sha384": "sha384:b193d1db00c83a4d47231b88e7e1f133aec827015f7876cbc22c0e9c41501dff047ccdafeaff01979680fb9a24be6fad",
+      "canonical_bytes_sha384": "sha384:097e5114a9fed5f1114854658184c0a546c47218c317d11bbdca05eecd35b42293e67f9c464d31d9a09aa46ed9117242"
+    },
+    {
+      "name": "bundle-v1-without-repo",
+      "schema": "pqvcs/hosted-enrollment-bundle/v1",
+      "file": "bundle-v1-without-repo.txt",
+      "expect": "accept",
+      "file_sha384": "sha384:d805b50c4f8670bde865bae79707ba7172745d477af4114515f03ed7341b0efb03456e1e6ecb3057a8d2a1e1c7f9d84b",
+      "canonical_bytes_sha384": "sha384:99659c07cbb8394b48bdc6fbf36f3b2a7e89aaf9f81728f0a080be9e27b35740a8f4ae68bcdd740dae33a41948d473ad"
+    },
+    {
+      "name": "preview-v2",
+      "schema": "pqvcs/hosted-enrollment-preview/v2",
+      "file": "preview-v2.bin",
+      "expect": "accept",
+      "file_sha384": "sha384:e4d7d8e8dfb6290e872b937b6afc1de33aa89ce60c3aeec9566bbe642074d9519d6aad521a41c6e3b8c1d80410a1ca6c",
+      "preview_digest": "sha384:e4d7d8e8dfb6290e872b937b6afc1de33aa89ce60c3aeec9566bbe642074d9519d6aad521a41c6e3b8c1d80410a1ca6c"
+    },
+    {
+      "name": "preview-v1-legacy",
+      "schema": "pqvcs/hosted-enrollment-preview/v1",
+      "file": "preview-v1-legacy.bin",
+      "expect": "accept",
+      "file_sha384": "sha384:d90cead754799d381b438bad2eecb48a10a4b7b958c21c337ef0d3199f4f54a5d8f027251f35048d16ef586934ae3dc9",
+      "preview_digest": "sha384:d90cead754799d381b438bad2eecb48a10a4b7b958c21c337ef0d3199f4f54a5d8f027251f35048d16ef586934ae3dc9"
+    },
+    {
+      "name": "pin-v2-with-policy",
+      "schema": "pqvcs/hosted-enrollment-pin/v2",
+      "file": "pin-v2-with-policy.bin",
+      "expect": "accept",
+      "file_sha384": "sha384:1081a335e9718b7f45b142733da05c422acece4b378bc5d51358d2912fda64d20d6769f9d34e3d34e78990f913ac8d89",
+      "preview_digest": "sha384:e4d7d8e8dfb6290e872b937b6afc1de33aa89ce60c3aeec9566bbe642074d9519d6aad521a41c6e3b8c1d80410a1ca6c"
+    },
+    {
+      "name": "pin-v2-no-policy",
+      "schema": "pqvcs/hosted-enrollment-pin/v2",
+      "file": "pin-v2-no-policy.bin",
+      "expect": "accept",
+      "file_sha384": "sha384:e3a7083195a5f9e7d8dd5bc680230b83eadb48aec705adae08d03fc91242ed96d8cad1ab96bacfc2e689756d3fff7aa8",
+      "preview_digest": "sha384:e4d7d8e8dfb6290e872b937b6afc1de33aa89ce60c3aeec9566bbe642074d9519d6aad521a41c6e3b8c1d80410a1ca6c"
+    },
+    {
+      "name": "pin-v1-legacy",
+      "schema": "pqvcs/hosted-enrollment-pin/v1",
+      "file": "pin-v1-legacy.bin",
+      "expect": "accept",
+      "file_sha384": "sha384:09c05dae058f8274a1ca25355884930fddaa313bfacc272fe03df6c443abda05e76c278a82f5d21aebcc31148a9f0cb1",
+      "preview_digest": "sha384:d90cead754799d381b438bad2eecb48a10a4b7b958c21c337ef0d3199f4f54a5d8f027251f35048d16ef586934ae3dc9"
+    },
+    {
+      "name": "transport-profile-v1",
+      "schema": "pqvcs/hosted-transport-profile/v1",
+      "file": "transport-profile-v1.conf",
+      "expect": "accept",
+      "file_sha384": "sha384:0e938ab27c11624954df2fcf0842f924338ee9fdfaac90481646d9c4fdbbac092e990194d79538f0485c934b2c803411"
+    },
+    {
+      "name": "transport-profile-v1-minimal",
+      "schema": "pqvcs/hosted-transport-profile/v1",
+      "file": "transport-profile-v1-minimal.conf",
+      "expect": "accept",
+      "file_sha384": "sha384:3c2daba1e9f8e2ce10fd3b9a269c00e3024df71a240f5b0032ee620b96f302c7c4c6d4a2efd8b44d014581460c2ffc90"
+    },
+    {
+      "name": "client-credentials-v1",
+      "schema": "pqvcs/hosted-client-credentials/v1",
+      "file": "client-credentials-v1.conf",
+      "expect": "accept",
+      "file_sha384": "sha384:017cdc6da6d55720880168af90ca38eeebff60b119eb255d8824970297641e0041f26b8a1560b72420cbfd6a96507ab9",
+      "expected_identity": "developer-synthetic@example.test",
+      "expected_expires_at_ms": 1798761599000
+    },
+    {
+      "name": "neg-bundle-v1-unknown-key",
+      "schema": "pqvcs/hosted-enrollment-bundle/v1",
+      "file": "neg-bundle-v1-unknown-key.txt",
+      "expect": "reject",
+      "file_sha384": "sha384:b4d2a037670d1b677a77c506d8f32b5ce04eeb3ad9187fac07340e2a03a5604bb57cbe8de1ef30b9c9dbc676624e7ba2",
+      "expected_error": "unknown_key"
+    },
+    {
+      "name": "neg-bundle-v1-duplicate-key",
+      "schema": "pqvcs/hosted-enrollment-bundle/v1",
+      "file": "neg-bundle-v1-duplicate-key.txt",
+      "expect": "reject",
+      "file_sha384": "sha384:37739c2512bc011c7d3a209ec75d8650c1158f12214a73990bff574d2a8c7963f3093cb7f83139e4ff5cb28c13ee2e83",
+      "expected_error": "duplicate_key"
+    },
+    {
+      "name": "neg-bundle-v1-wrong-schema",
+      "schema": "pqvcs/hosted-enrollment-bundle/v1",
+      "file": "neg-bundle-v1-wrong-schema.txt",
+      "expect": "reject",
+      "file_sha384": "sha384:3d8ebdc9032014392e02e13b39be365ad7cd06c5235cfb03eebce708711b23fc10bc217238b76cbe85586c5f177de8f6",
+      "expected_error": "wrong_schema"
+    },
+    {
+      "name": "neg-bundle-v1-oversize-endpoint",
+      "schema": "pqvcs/hosted-enrollment-bundle/v1",
+      "file": "neg-bundle-v1-oversize-endpoint.txt",
+      "expect": "reject",
+      "file_sha384": "sha384:164c4830776372f7e12d04ee1e3c642a92481e6d569011af33a75511d589dfeb7b7a86050f47defa1da6b487b593aaf1",
+      "expected_error": "oversize_field"
+    },
+    {
+      "name": "neg-preview-v2-wrong-tag",
+      "schema": "pqvcs/hosted-enrollment-preview/v2",
+      "file": "neg-preview-v2-wrong-tag.bin",
+      "expect": "reject",
+      "file_sha384": "sha384:9c6fa23265f799685a2bbed9eef2f0bc8d4f3255c4f0e9378fe2c67a9c6b003e0218919ada61ee7db17d0783d1c816bd",
+      "expected_error": "wrong_tag"
+    },
+    {
+      "name": "neg-preview-v2-trailing-bytes",
+      "schema": "pqvcs/hosted-enrollment-preview/v2",
+      "file": "neg-preview-v2-trailing-bytes.bin",
+      "expect": "reject",
+      "file_sha384": "sha384:f2e69c248be6d862221ed5b7bfcb2a4675e4f644ad011c1e5650d4f8b45dd419b3e8244a281faf12e4c048218ab3f076",
+      "expected_error": "trailing_bytes"
+    },
+    {
+      "name": "neg-preview-v2-oversize-target",
+      "schema": "pqvcs/hosted-enrollment-preview/v2",
+      "file": "neg-preview-v2-oversize-target.bin",
+      "expect": "reject",
+      "file_sha384": "sha384:7d9470d88d0624a4d436804342112e537dd541e2f6971adebcc3c0c44ad779a283d6d04b9b76ae9ba0d727e668921826",
+      "expected_error": "oversize_field"
+    },
+    {
+      "name": "neg-pin-v2-digest-mismatch",
+      "schema": "pqvcs/hosted-enrollment-pin/v2",
+      "file": "neg-pin-v2-digest-mismatch.bin",
+      "expect": "reject",
+      "file_sha384": "sha384:fdfd99a9a2481d9a6625bcf603c8e0eb4ff59d20c14f5d0292a95a926ec1d79e69be0fb28f920df58f5ec49149fb60b9",
+      "expected_error": "digest_mismatch"
+    },
+    {
+      "name": "neg-pin-v2-trailing-bytes",
+      "schema": "pqvcs/hosted-enrollment-pin/v2",
+      "file": "neg-pin-v2-trailing-bytes.bin",
+      "expect": "reject",
+      "file_sha384": "sha384:f82f277cf58239fc924dc203ec6bb1835818e37717d2562c8097cf1064b1f635ee4b084d8de3008c44baed4579ab226d",
+      "expected_error": "trailing_bytes"
+    },
+    {
+      "name": "neg-transport-v1-unknown-key",
+      "schema": "pqvcs/hosted-transport-profile/v1",
+      "file": "neg-transport-v1-unknown-key.conf",
+      "expect": "reject",
+      "file_sha384": "sha384:c66bf76da1ea0007b28c69f2a4eae2b6a79f888e56b696ce31d1a7fd5f1b5f200c73e052969601d9d5193ad6fd55ab30",
+      "expected_error": "unknown_key"
+    },
+    {
+      "name": "neg-transport-v1-duplicate-key",
+      "schema": "pqvcs/hosted-transport-profile/v1",
+      "file": "neg-transport-v1-duplicate-key.conf",
+      "expect": "reject",
+      "file_sha384": "sha384:3a657c210f164ef670921dc2b21e2e43d88966f918c7cc92f3cd8654ebe6a0ebf6d19539cf407a929eea63a43f36f8df",
+      "expected_error": "duplicate_key"
+    },
+    {
+      "name": "neg-credentials-v1-unknown-key",
+      "schema": "pqvcs/hosted-client-credentials/v1",
+      "file": "neg-credentials-v1-unknown-key.conf",
+      "expect": "reject",
+      "file_sha384": "sha384:af146753b1583db9a6e35ffcefe860a0272a6069a22db41fba1dddc4d65b30a79b2b3edee2f7155fc33f2850fb5bb668",
+      "expected_error": "unknown_key"
+    },
+    {
+      "name": "neg-credentials-v1-duplicate-key",
+      "schema": "pqvcs/hosted-client-credentials/v1",
+      "file": "neg-credentials-v1-duplicate-key.conf",
+      "expect": "reject",
+      "file_sha384": "sha384:8ec368e72a2550ab4f19c757f519a610bfd8ecf0cebc26e28f24eb532c9574c92508a3943fe8dee258562e13ec1136b6",
+      "expected_error": "duplicate_key"
+    }
+  ]
+}

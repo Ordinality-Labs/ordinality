@@ -23,6 +23,22 @@ pub const HOSTED_CREDENTIALS_FILE: &str = "hosted-credentials.conf";
 
 const TRANSPORT_PROFILE_SCHEMA: &str = "pqvcs/hosted-transport-profile/v1";
 const CLIENT_CREDENTIALS_SCHEMA: &str = "pqvcs/hosted-client-credentials/v1";
+const KNOWN_TRANSPORT_KEYS: &[&str] = &[
+    "schema",
+    "endpoint",
+    "service_identity",
+    "ca_cert_der_hex",
+    "service_leaf_digest",
+    "credentials_path",
+];
+const KNOWN_CREDENTIALS_KEYS: &[&str] = &[
+    "schema",
+    "identity",
+    "peer_secret_hex",
+    "cert_chain_der_hex",
+    "private_key_pkcs8_der_hex",
+    "expires_at_ms",
+];
 const PIN_MAGIC_V1: &[u8] = b"pqvcs/hosted-enrollment-pin/v1\0";
 const PIN_MAGIC_V2: &[u8] = b"pqvcs/hosted-enrollment-pin/v2\0";
 const MAX_LOCAL_HOSTED_FILE_BYTES: u64 = 256 * 1024;
@@ -296,6 +312,7 @@ fn inspect_transport(ord_dir: &Path) -> HostedTransportSummary {
         }
     };
 
+    let has_unknown_key = map.keys().any(|k| !KNOWN_TRANSPORT_KEYS.contains(k));
     let schema_ok = map
         .get("schema")
         .is_some_and(|s| *s == TRANSPORT_PROFILE_SCHEMA);
@@ -321,9 +338,15 @@ fn inspect_transport(ord_dir: &Path) -> HostedTransportSummary {
         .get("service_leaf_digest")
         .is_some_and(|v| v.len() == 96 && v.bytes().all(|b| b.is_ascii_hexdigit()));
 
-    let valid =
-        schema_ok && endpoint.is_some() && service_identity.is_some() && has_ca && has_digest;
-    let error = if !schema_ok {
+    let valid = !has_unknown_key
+        && schema_ok
+        && endpoint.is_some()
+        && service_identity.is_some()
+        && has_ca
+        && has_digest;
+    let error = if has_unknown_key {
+        Some("hosted-transport contains unknown key".to_owned())
+    } else if !schema_ok {
         Some("unsupported hosted-transport schema".to_owned())
     } else if !valid {
         Some("hosted-transport is missing required fields or has invalid hex".to_owned())
@@ -436,6 +459,20 @@ fn inspect_credentials_with_transport(
             };
         }
     };
+
+    if map.keys().any(|k| !KNOWN_CREDENTIALS_KEYS.contains(k)) {
+        return HostedCredentialsSummary {
+            present: true,
+            path: Some(candidate),
+            valid: false,
+            identity: None,
+            expires_at_ms: None,
+            expired: None,
+            permissions_ok,
+            permissions_warning,
+            error: Some("credentials file contains unknown key".to_owned()),
+        };
+    }
 
     if map
         .get("schema")
