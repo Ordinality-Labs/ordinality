@@ -470,6 +470,42 @@ fn parse_hex_oid(format: ObjectFormat, line: &[u8]) -> Option<Vec<u8>> {
     (decoded.len() == expected_len).then_some(decoded)
 }
 
+fn verify_delegated_batch_chunk(
+    git: &Git,
+    format: ObjectFormat,
+    candidates: &[(&ZeroedTarget<'_>, StatFields)],
+    chunk: &[usize],
+) -> Option<Vec<usize>> {
+    let mut stdin = Vec::new();
+    for &idx in chunk {
+        let (entry, _) = candidates.get(idx)?;
+        stdin.extend_from_slice(entry.path);
+        stdin.push(b'\n');
+    }
+    let stdout = git
+        .run(
+            &[OsStr::new("hash-object"), OsStr::new("--stdin-paths")],
+            &stdin,
+        )
+        .ok()?;
+    let lines: Vec<&[u8]> = stdout
+        .split(|&b| b == b'\n')
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.len() != chunk.len() {
+        return None;
+    }
+    let mut matched = Vec::new();
+    for (&idx, line) in chunk.iter().zip(lines.iter()) {
+        let oid = parse_hex_oid(format, line)?;
+        let (entry, _) = candidates.get(idx)?;
+        if oid.as_slice() == entry.oid {
+            matched.push(idx);
+        }
+    }
+    Some(matched)
+}
+
 /// Verifies zeroed delegated entries (`filter`, `ident`, `working-tree-encoding`)
 /// against their working-tree files using read-only `git hash-object` calls on
 /// only those zeroed paths. Returns the indices into `candidates` whose hashed
@@ -494,30 +530,38 @@ fn verify_delegated_entries(
     let mut matched = Vec::new();
 
     if !batch_indices.is_empty() {
-        let mut stdin = Vec::new();
-        for &idx in &batch_indices {
-            let (entry, _) = candidates.get(idx)?;
-            stdin.extend_from_slice(entry.path);
-            stdin.push(b'\n');
-        }
-        let stdout = git
-            .run(
-                &[OsStr::new("hash-object"), OsStr::new("--stdin-paths")],
-                &stdin,
-            )
-            .ok()?;
-        let lines: Vec<&[u8]> = stdout
-            .split(|&b| b == b'\n')
-            .filter(|line| !line.is_empty())
-            .collect();
-        if lines.len() != batch_indices.len() {
-            return None;
-        }
-        for (&idx, line) in batch_indices.iter().zip(lines.iter()) {
-            let oid = parse_hex_oid(format, line)?;
-            let (entry, _) = candidates.get(idx)?;
-            if oid.as_slice() == entry.oid {
-                matched.push(idx);
+        let worker_count =
+            convert::filter_worker_count(batch_indices.len(), convert::MIN_ITEMS_PER_CLEAN_WORKER);
+        if worker_count == 1 {
+            matched.extend(verify_delegated_batch_chunk(
+                git,
+                format,
+                candidates,
+                &batch_indices,
+            )?);
+        } else {
+            let env_snapshot = pqvcs_cli_core::env::snapshot_overrides();
+            let chunk_size = batch_indices.len().div_ceil(worker_count).max(1);
+            let chunks: Vec<&[usize]> = batch_indices.chunks(chunk_size).collect();
+            let worker_results: Vec<Option<Vec<usize>>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = chunks
+                    .into_iter()
+                    .map(|chunk| {
+                        let env_snapshot = &env_snapshot;
+                        scope.spawn(move || {
+                            env_snapshot.apply_scoped(|| {
+                                verify_delegated_batch_chunk(git, format, candidates, chunk)
+                            })
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().ok().flatten())
+                    .collect()
+            });
+            for chunk_matched in worker_results {
+                matched.extend(chunk_matched?);
             }
         }
     }
