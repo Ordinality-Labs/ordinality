@@ -9,15 +9,11 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 try:
-    from docs.prototypes.browser_test_harness import (
-        assert_no_horizontal_overflow,
-        serve_prototypes,
-    )
+    from docs.prototypes.browser_test_harness import assert_no_horizontal_overflow, serve_prototypes
+    from docs.prototypes.more_views_narrow_header_checks import verify_narrow_desktop_more_views_header
 except ModuleNotFoundError:
-    from browser_test_harness import (
-        assert_no_horizontal_overflow,
-        serve_prototypes,
-    )
+    from browser_test_harness import assert_no_horizontal_overflow, serve_prototypes
+    from more_views_narrow_header_checks import verify_narrow_desktop_more_views_header
 
 MORE_VIEWS: tuple[tuple[str, str], ...] = (
     ("rehearsal-matrix", "#view-rehearsal-matrix"),
@@ -820,6 +816,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             )
             page.on("pageerror", lambda err: page_errors.append(str(err)))
             _verify_inline_controls_and_json_inspector(page, port, screenshots_dir)
+            verify_narrow_desktop_more_views_header(browser, port, console_errors, page_errors)
 
             assert not console_errors, f"More Views console errors: {console_errors}"
             assert not page_errors, f"More Views page errors: {page_errors}"
