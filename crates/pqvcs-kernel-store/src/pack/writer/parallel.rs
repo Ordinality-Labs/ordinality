@@ -268,12 +268,16 @@ where
                 } else {
                     let encoded = encode_base_only(
                         item.seq,
-                        item.id,
-                        PayloadBytes::Owned(item.raw),
-                        item.uncompressed_len,
-                        compressed,
-                        Some(item.permit),
+                        PreparedEntry {
+                            id: item.id,
+                            raw: PayloadBytes::Owned(item.raw),
+                            uncompressed_len: item.uncompressed_len,
+                            compressed,
+                            window_key: None,
+                            _permit: Some(item.permit),
+                        },
                         format,
+                        None,
                     );
                     if direct_emit_tx.send(encoded).is_err() {
                         break;
@@ -320,6 +324,7 @@ where
                             ready.into_prepared(),
                             seq,
                             format,
+                            None,
                         );
                         if tx.send(encoded).is_err() {
                             return;
@@ -344,7 +349,7 @@ where
                 }
                 pending.insert(item.seq, item);
                 while let Some(ready) = pending.remove(&expected_seq) {
-                    if let Err(e) = emitter.emit_encoded(ready) {
+                    if let Err(e) = emitter.emit_encoded(ready, None) {
                         cancel_e.store(true, Ordering::Release);
                         budget_e.cancel();
                         drop(pending);
