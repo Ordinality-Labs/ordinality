@@ -10,13 +10,12 @@ use super::publish_hook;
 #[cfg(test)]
 use super::window::size_bucket;
 use super::window::{
-    delta_shard_for_key, WindowKey, DELTA_SHARD_COUNT, MAX_WINDOW_TOTAL_BYTES,
-    SHARD_WINDOW_MAX_BYTES,
+    delta_shard_for_key, DELTA_SHARD_COUNT, MAX_WINDOW_TOTAL_BYTES, SHARD_WINDOW_MAX_BYTES,
 };
 pub(crate) use super::window::{DeltaWindow, PayloadBytes};
 use super::{
     alg_to_byte, invalid_data, IndexEntry, LookupHit, PackSummary, PackVersion, COMP_OFS_DELTA_LZ4,
-    COMP_OFS_DELTA_RAW, COMP_OFS_DELTA_ZSTD, ENTRY_HEADER_LEN, HEADER_LEN, IDX_MAGIC,
+    COMP_OFS_DELTA_RAW, COMP_OFS_DELTA_ZSTD, COMP_RAW, ENTRY_HEADER_LEN, HEADER_LEN, IDX_MAGIC,
     IDX_RECORD_META_LEN, OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN, PACK_WRITE_BUF_CAPACITY,
     TRAILER_LEN,
 };
@@ -54,44 +53,6 @@ fn default_worker_count(object_count: usize) -> usize {
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1);
     default_worker_count_for(object_count, parallelism)
-}
-
-pub(crate) struct PreparedEntry {
-    id: ObjectId,
-    raw: PayloadBytes,
-    uncompressed_len: u32,
-    compressed: Option<Vec<u8>>,
-    window_key: Option<WindowKey>,
-    _permit: Option<BudgetPermit>,
-}
-
-impl PreparedEntry {
-    pub(crate) fn id(&self) -> &ObjectId {
-        &self.id
-    }
-}
-
-enum EncodedPayload {
-    Base {
-        comp: u8,
-        payload: PayloadBytes,
-        entry_crc: Option<u32>,
-    },
-    Delta {
-        base_seq: usize,
-        comp: u8,
-        raw_delta_len: usize,
-        body: Vec<u8>,
-        body_crc: Option<u32>,
-    },
-}
-
-pub(crate) struct EncodedEntry {
-    seq: usize,
-    id: ObjectId,
-    uncompressed_len: u32,
-    payload: EncodedPayload,
-    _permit: Option<BudgetPermit>,
 }
 
 fn write_pack_chunk(
@@ -206,33 +167,21 @@ impl PackEmitter {
             Some(key) if self.format.delta_codec().is_some() => {
                 let shard_idx = delta_shard_for_key(key, self.delta_shards.len());
                 if let Some(window) = self.delta_shards.get_mut(shard_idx) {
-                    encode_with_window(window, entry, seq, self.format)
+                    encode_with_window(window, entry, seq, self.format, None)
                 } else {
-                    encode_base_only(
-                        seq,
-                        entry.id,
-                        entry.raw,
-                        entry.uncompressed_len,
-                        entry.compressed,
-                        entry._permit,
-                        self.format,
-                    )
+                    encode_base_only(seq, entry, self.format, None)
                 }
             }
-            _ => encode_base_only(
-                seq,
-                entry.id,
-                entry.raw,
-                entry.uncompressed_len,
-                entry.compressed,
-                entry._permit,
-                self.format,
-            ),
+            _ => encode_base_only(seq, entry, self.format, None),
         };
-        self.emit_encoded(encoded)
+        self.emit_encoded(encoded, None)
     }
 
-    fn emit_encoded(&mut self, entry: EncodedEntry) -> Result<LookupHit, KernelError> {
+    fn emit_encoded(
+        &mut self,
+        entry: EncodedEntry,
+        reclaim: Option<&mut Vec<Vec<u8>>>,
+    ) -> Result<LookupHit, KernelError> {
         let EncodedEntry {
             id,
             uncompressed_len,
@@ -362,6 +311,9 @@ impl PackEmitter {
             &mut self.offset,
             &body_storage,
         )?;
+        if comp == COMP_RAW {
+            body_storage.reclaim_if_requested(reclaim);
+        }
         write_pack_chunk(
             &mut self.pack_writer,
             &mut self.hash_ctx,
@@ -792,7 +744,10 @@ pub fn write_v1_pack(
 mod encode;
 #[cfg(test)]
 use encode::encode_delta_payload;
-use encode::{build_window_key, encode_base_only, encode_with_window, validate_raw_object};
+use encode::{
+    build_window_key, encode_base_only, encode_with_window, validate_raw_object, EncodedEntry,
+    EncodedPayload, PreparedEntry,
+};
 mod parallel;
 #[cfg(test)]
 use parallel::InFlightBudget;
