@@ -249,6 +249,9 @@ fn bwrap_overmounts_denied_directories_and_regular_files_including_symlinks() {
 
 #[test]
 fn bwrap_strict_mode_hides_home_and_denies_individual_file_reads_and_writes() {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Component;
+
     use pqvcs_kernel::crypto::{KeyPair, Profile};
 
     use super::linux_bwrap::{probe_bwrap, spawn_bwrap};
@@ -272,6 +275,46 @@ fn bwrap_strict_mode_hides_home_and_denies_individual_file_reads_and_writes() {
 
     let denied_file = secrets_dir.join("api.key");
     std::fs::write(&denied_file, b"BWRAP_SECRET_API_KEY\n").unwrap();
+    let outside_sentinel = base.join("outside_strict.txt");
+    std::fs::write(&outside_sentinel, b"HOST_OUTSIDE_STRICT_SENTINEL\n").unwrap();
+
+    // When the test binary or temp dir lives under `/home/<user>/<subdir>/...`
+    // (as on GitHub Actions runners at `/home/runner/work/...`), `bwrap`
+    // creates empty ancestor mountpoint stubs `/home/<user>/<subdir>` so it
+    // can bind-mount `current_exe().parent()` or the workspace. Compute the
+    // exact set of allowed stub names so the test still proves no other `/home`
+    // entries or user home files (e.g. `.bashrc`, `.ssh`) are exposed.
+    let mut mounted_paths = vec![workspace.clone(), temp_dir.clone(), key_store.clone()];
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        mounted_paths.push(parent.to_path_buf());
+    }
+    let mut allowed_home_stubs: BTreeMap<String, Option<BTreeSet<String>>> = BTreeMap::new();
+    for path in &mounted_paths {
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        let comps: Vec<String> = canon
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect();
+        if comps.first().map(String::as_str) == Some("home")
+            && let Some(user) = comps.get(1)
+        {
+            let entry = allowed_home_stubs
+                .entry(user.clone())
+                .or_insert_with(|| Some(BTreeSet::new()));
+            if let Some(child) = comps.get(2) {
+                if let Some(set) = entry {
+                    set.insert(child.clone());
+                }
+            } else {
+                *entry = None;
+            }
+        }
+    }
 
     let cfg = SandboxConfig {
         mode: SandboxMode::Strict,
@@ -290,7 +333,15 @@ fn bwrap_strict_mode_hides_home_and_denies_individual_file_reads_and_writes() {
     };
 
     let script = r#"
-if [ -d /home ] && [ "$(ls -A /home 2>/dev/null)" != "" ]; then
+outside="$1"
+home_stub_dir="$2"
+if [ -d /home ]; then
+  ls -A /home > home_entries.txt 2>/dev/null || :
+fi
+if [ -n "$home_stub_dir" ] && [ -d "$home_stub_dir" ]; then
+  ls -A "$home_stub_dir" > home_stub_entries.txt 2>/dev/null || :
+fi
+if cat "$outside" >/dev/null 2>&1; then
   exit 10
 fi
 if cat secrets/api.key >/dev/null 2>&1; then
@@ -302,11 +353,24 @@ fi
 echo ok > workspace_ok.txt || exit 13
 "#;
 
+    let checked_home_user = allowed_home_stubs.keys().next().cloned();
+    let home_stub_arg = checked_home_user
+        .as_deref()
+        .map(|u| format!("/home/{u}"))
+        .unwrap_or_default();
+    let canon_outside = std::fs::canonicalize(&outside_sentinel).unwrap_or(outside_sentinel);
+
     let run = [0x77u8; 16];
     let (_, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
     let mut child = spawn_bwrap(
         OsStr::new("/bin/sh"),
-        &[OsString::from("-c"), OsString::from(script)],
+        &[
+            OsString::from("-c"),
+            OsString::from(script),
+            OsString::from("ord-bwrap-test"),
+            canon_outside.into_os_string(),
+            OsString::from(home_stub_arg),
+        ],
         &run,
         secret,
         ScopeViolationAction::Revert,
@@ -318,8 +382,41 @@ echo ok > workspace_ok.txt || exit 13
     let status = child.wait().unwrap();
     assert!(
         status.success(),
-        "live bwrap strict/deny-file check failed with status {status} (10=/home visible, 11=denied file read, 12=denied file write, 13=workspace write failed)"
+        "live bwrap strict/deny-file check failed with status {status} (10=outside sentinel visible, 11=denied file read, 12=denied file write, 13=workspace write failed)"
     );
+
+    let home_entries_path = workspace.join("home_entries.txt");
+    if home_entries_path.exists() {
+        let observed: BTreeSet<String> = std::fs::read_to_string(&home_entries_path)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let expected: BTreeSet<String> = allowed_home_stubs.keys().cloned().collect();
+        assert!(
+            observed.is_subset(&expected),
+            "strict bwrap mode exposed unexpected /home entries: observed={observed:?} allowed_mount_stubs={expected:?}"
+        );
+    }
+    if let Some(ref user) = checked_home_user
+        && let Some(Some(allowed_children)) = allowed_home_stubs.get(user)
+    {
+        let stub_entries_path = workspace.join("home_stub_entries.txt");
+        if stub_entries_path.exists() {
+            let observed: BTreeSet<String> = std::fs::read_to_string(&stub_entries_path)
+                .unwrap()
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect();
+            assert!(
+                observed.is_subset(allowed_children),
+                "strict bwrap mode exposed unexpected /home/{user} entries: observed={observed:?} allowed_mount_stubs={allowed_children:?}"
+            );
+        }
+    }
+
     assert_eq!(
         std::fs::read_to_string(&denied_file).unwrap(),
         "BWRAP_SECRET_API_KEY\n"
