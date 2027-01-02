@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 SITE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SITE_DIR.parent
 
 # Tests that invoke `node site/build.mjs` against live `site/` or read `site/dist/`
 # must execute in one sequential batch so parallel workers never race on `site/dist/`.
@@ -102,6 +103,9 @@ def _ensure_import_dir(start_dir: str) -> None:
     resolved = str(Path(start_dir).resolve())
     if resolved not in sys.path:
         py_site.addsitedir(resolved)
+    repo_root = str(REPO_ROOT.resolve())
+    if repo_root not in sys.path:
+        py_site.addsitedir(repo_root)
 
 
 def _run_batch(start_dir: str, test_ids: list[str]) -> dict[str, Any]:

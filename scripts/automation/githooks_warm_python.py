@@ -230,7 +230,7 @@ def _patch_module_paths(module_key: str, mod: Any, target_path: Path) -> None:
     repo_root = target_path.parents[1]
     if module_key == "check_python_imports":
         mod.ROOT = repo_root
-        mod.DEFAULT_SCAN_ROOTS = (repo_root / "scripts", repo_root / "docs")
+        mod.DEFAULT_SCAN_ROOTS = (repo_root / "scripts", repo_root / "docs", repo_root / "site")
     elif module_key == "check_action_pins":
         mod.ROOT = repo_root
         mod.DEFAULT_DIRS = (

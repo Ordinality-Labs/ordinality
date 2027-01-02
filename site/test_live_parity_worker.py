@@ -6,18 +6,12 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 import urllib.request
 from pathlib import Path
 
-SITE_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SITE_DIR.parent
-if str(SITE_DIR) not in sys.path:
-    sys.path.insert(0, str(SITE_DIR))
-
-from test_live_parity import (  # noqa: E402
+from test_live_parity import (
     NOT_FOUND_CC,
     REDIRECT_CC,
     _LocalWorkerServer,
@@ -26,6 +20,9 @@ from test_live_parity import (  # noqa: E402
     _load_worker_assets,
     _matches_if_none_match,
 )
+
+SITE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SITE_DIR.parent
 
 LIVE_PARITY_SCRIPT = SITE_DIR / "live_parity.mjs"
 ASSETS_SHIM_SCRIPT = SITE_DIR / "assets_shim.mjs"
