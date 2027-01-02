@@ -120,7 +120,7 @@ class SiteAuditTests(unittest.TestCase):
                 )
                 pages, render_errors = live_audit.render_worker_routes(
                     site_copy,
-                    routes=("/docs/", "/try/", "/status/"),
+                    routes=("/docs/", "/try/", "/status/", "/llms.txt"),
                 )
                 self.assertEqual(render_errors, [])
                 return pages
@@ -130,6 +130,8 @@ class SiteAuditTests(unittest.TestCase):
             self.assertEqual(default_pages["/docs/"].count(f'href="{expected_blob_readme}"'), 2)
             self.assertEqual(default_pages["/try/"].count(f'href="{expected_blob_readme}"'), 2)
             self.assertEqual(default_pages["/status/"].count(f'href="{expected_blob_readme}"'), 1)
+            self.assertIn(f"]({expected_blob_readme})", default_pages["/llms.txt"])
+            self.assertIn(f"]({site_audit.DOCS_URL}/guides/tutorial.md)", default_pages["/llms.txt"])
             for route, html in default_pages.items():
                 self.assertNotIn(f"{site_audit.DOCS_URL}/index.md", html, route)
 
@@ -138,6 +140,10 @@ class SiteAuditTests(unittest.TestCase):
             self.assertEqual(hosted_pages["/docs/"].count(f'href="{hosted_base}/"'), 2)
             self.assertEqual(hosted_pages["/try/"].count(f'href="{hosted_base}/"'), 2)
             self.assertEqual(hosted_pages["/status/"].count(f'href="{hosted_base}/"'), 1)
+            self.assertIn(f"]({hosted_base}/)", hosted_pages["/llms.txt"])
+            self.assertIn(f"]({hosted_base}/guides/tutorial.html)", hosted_pages["/llms.txt"])
+            self.assertIn(f"]({hosted_base}/m2/index.html)", hosted_pages["/llms.txt"])
+            self.assertNotRegex(hosted_pages["/llms.txt"], rf"{hosted_base}/[^)\s]*\.md\b")
             for route, html in hosted_pages.items():
                 self.assertNotIn(f"{hosted_base}/README.md", html, route)
                 self.assertNotIn(f"{hosted_base}/README.html", html, route)

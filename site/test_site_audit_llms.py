@@ -154,6 +154,48 @@ class SiteAuditLlmsTests(unittest.TestCase):
             )
             self.assertEqual(smoke_live.returncode, 0, f"smoke.mjs failed in live mode: {smoke_live.stderr}")
 
+    def test_hosted_docs_base_url_rewrites_llms_txt_docs_links_to_html(self) -> None:
+        hosted_base = "https://docs.ordinality.dev"
+        expected_hosted_urls = (
+            f"{hosted_base}/",
+            f"{hosted_base}/guides/tutorial.html",
+            f"{hosted_base}/guides/five-minute-demo.html",
+            f"{hosted_base}/reference/cli-commands.html",
+            f"{hosted_base}/m2/index.html",
+            f"{hosted_base}/m3/index.html",
+            f"{hosted_base}/format-spec/index.html",
+        )
+        expected_blob_urls = (
+            f"{site_audit.REPO_URL}/blob/main/examples/parallel-agents-demo/README.md",
+            f"{site_audit.REPO_URL}/blob/main/actions/sign/README.md",
+            f"{site_audit.REPO_URL}/blob/main/actions/verify-proof/README.md",
+            f"{site_audit.REPO_URL}/blob/main/actions/verify-provenance/README.md",
+            f"{site_audit.REPO_URL}/blob/main/deploy/appliance/README.md",
+            f"{site_audit.REPO_URL}/blob/main/deploy/helm/ordinality-appliance/README.md",
+            f"{site_audit.REPO_URL}/blob/main/LICENSE-COMMERCIAL",
+            f"{site_audit.REPO_URL}/blob/main/SUPPORT.md",
+            f"{site_audit.REPO_URL}/blob/main/sidecars/ord-tui/README.md",
+            f"{site_audit.REPO_URL}/blob/main/sidecars/ord-mcp/README.md",
+            f"{site_audit.REPO_URL}/blob/main/editors/vscode/README.md",
+            f"{site_audit.REPO_URL}/blob/main/editors/neovim/README.md",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root, site_copy = self._copy_site_and_prototypes(tmp)
+            self._build_site(tmp_root, site_copy, {"DOCS_BASE_URL": hosted_base})
+            llms_txt = (site_copy / "dist" / "public" / "llms.txt").read_text(encoding="utf-8")
+
+            hosted_links = re.findall(r"\]\((https://docs\.ordinality\.dev[^)]*)\)", llms_txt)
+            self.assertEqual(hosted_links, list(expected_hosted_urls))
+            for url in hosted_links:
+                self.assertTrue(
+                    url.endswith("/") or url.endswith(".html"),
+                    f"Expected hosted docs link to end with / or .html, got {url}",
+                )
+                self.assertFalse(url.endswith(".md"), f"Unexpected .md hosted docs link: {url}")
+
+            for blob_url in expected_blob_urls:
+                self.assertIn(f"]({blob_url})", llms_txt)
+
     def test_strip_hidden_elements_and_html_to_markdown_edge_cases(self) -> None:
         script = r"""
 import assert from 'node:assert/strict';
