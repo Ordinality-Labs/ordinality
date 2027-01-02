@@ -541,7 +541,7 @@
             if (!cp) return;
             selected.ops = cp.ops;
             ctx.appendCliLog(
-              '$ ord agent rollback --run ' + selected.prefix + ' --json',
+              '$ ord agent rollback ' + cp.id + ' --run ' + selected.prefix + ' --yes --json',
               ctx.cliEnvelope('agent rollback', { run_id: selected.run_id, target_checkpoint: cp.id, restored_ops: cp.ops })
             );
             var msg = 'Rolled back run ' + selected.prefix + ' to checkpoint ' + cp.id + ' (' + cp.ops + ' ops).';
