@@ -342,7 +342,7 @@
     "crates/pqvcs-cli-git/tests/unit/git_import/part_1.rs": 935,
     "crates/pqvcs-cli-git/tests/unit/git_import/part_2.rs": 814,
     "crates/pqvcs-cli-git/tests/unit/git_import/part_3.rs": 922,
-    "crates/pqvcs-cli-git/tests/unit/git_import/ref_state_cache_tests.rs": 836,
+    "crates/pqvcs-cli-git/tests/unit/git_import/ref_state_cache_tests.rs": 832,
     "crates/pqvcs-cli-git/tests/unit/git_index/dirc_codec.rs": 801,
     "crates/pqvcs-cli-git/tests/unit/git_index/part_1.rs": 886,
     "crates/pqvcs-cli-git/tests/unit/git_index_refresh.rs": 987,

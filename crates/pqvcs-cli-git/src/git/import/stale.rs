@@ -227,6 +227,17 @@ fn has_pending_import_inner(
         },
     };
     let git_dirs = colocate::resolve_git_dirs(repo.root())?;
+    if let Some(latest_sync_id) = idx.last_git_sync()
+        && ref_state_cache::validate(
+            repo,
+            latest_sync_id,
+            bridge.object_format,
+            &git_dirs.git_dir,
+            &git_dirs.common_dir,
+        )
+    {
+        return Ok(false);
+    }
     let mut loaded_mapping: Option<Mapping> = None;
     let mut cached_sync: Option<GitSyncRecord> = None;
     if existing_mapping.is_none() && idx.last_git_sync().is_some() {
@@ -245,17 +256,6 @@ fn has_pending_import_inner(
     let effective_sync = mapping_ref
         .and_then(Mapping::sync_point)
         .or(cached_sync.as_ref());
-    if let Some(latest_sync_id) = idx.last_git_sync()
-        && ref_state_cache::validate(
-            repo,
-            latest_sync_id,
-            bridge.object_format,
-            &git_dirs.git_dir,
-            &git_dirs.common_dir,
-        )
-    {
-        return Ok(false);
-    }
     let mut fast_fallback = None;
     match fast_files_state_with_mapping(
         repo,
