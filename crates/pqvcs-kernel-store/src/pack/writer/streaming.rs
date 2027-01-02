@@ -257,6 +257,7 @@ impl StreamingPackWriter {
         delta_shards: &mut [DeltaWindow],
         start_seq: usize,
         entries: Vec<PreparedEntry>,
+        mut reclaim: Option<&mut Vec<Vec<u8>>>,
     ) -> Result<Vec<EncodedEntry>, KernelError> {
         let format = PackVersion::V3;
         let total_count = entries.len();
@@ -272,28 +273,12 @@ impl StreamingPackWriter {
                     Some(key) if format.delta_codec().is_some() => {
                         let shard_idx = delta_shard_for_key(key, shard_count);
                         if let Some(window) = delta_shards.get_mut(shard_idx) {
-                            encode_with_window(window, entry, seq, format)
+                            encode_with_window(window, entry, seq, format, reclaim.as_deref_mut())
                         } else {
-                            encode_base_only(
-                                seq,
-                                entry.id,
-                                entry.raw,
-                                entry.uncompressed_len,
-                                entry.compressed,
-                                entry._permit,
-                                format,
-                            )
+                            encode_base_only(seq, entry, format, reclaim.as_deref_mut())
                         }
                     }
-                    _ => encode_base_only(
-                        seq,
-                        entry.id,
-                        entry.raw,
-                        entry.uncompressed_len,
-                        entry.compressed,
-                        entry._permit,
-                        format,
-                    ),
+                    _ => encode_base_only(seq, entry, format, reclaim.as_deref_mut()),
                 };
                 out.push(encoded);
             }
@@ -331,20 +316,29 @@ impl StreamingPackWriter {
             .filter(|(_, bucket)| !bucket.is_empty())
             .collect();
 
+        let collect_reclaim = reclaim.is_some();
         let encoded_shards = try_map_parallel_mut_with_bytes(
             &mut shard_work,
             total_delta_bytes,
             |(window, bucket)| {
                 let mut shard_out = Vec::with_capacity(bucket.len());
+                let mut shard_reclaim = Vec::new();
                 for (idx, seq, entry) in bucket.drain(..) {
-                    shard_out.push((idx, encode_with_window(window, entry, seq, format)));
+                    let reclaim_slot = collect_reclaim.then_some(&mut shard_reclaim);
+                    shard_out.push((
+                        idx,
+                        encode_with_window(window, entry, seq, format, reclaim_slot),
+                    ));
                 }
-                Ok(shard_out)
+                Ok((shard_out, shard_reclaim))
             },
         )?;
 
         let mut ordered: Vec<Option<EncodedEntry>> = (0..total_count).map(|_| None).collect();
-        for shard_out in encoded_shards {
+        for (shard_out, shard_reclaim) in encoded_shards {
+            if let Some(bufs) = reclaim.as_deref_mut() {
+                bufs.extend(shard_reclaim);
+            }
             for (idx, encoded) in shard_out {
                 if let Some(slot) = ordered.get_mut(idx) {
                     *slot = Some(encoded);
@@ -352,15 +346,7 @@ impl StreamingPackWriter {
             }
         }
         for (idx, seq, entry) in non_delta {
-            let encoded = encode_base_only(
-                seq,
-                entry.id,
-                entry.raw,
-                entry.uncompressed_len,
-                entry.compressed,
-                entry._permit,
-                format,
-            );
+            let encoded = encode_base_only(seq, entry, format, reclaim.as_deref_mut());
             if let Some(slot) = ordered.get_mut(idx) {
                 *slot = Some(encoded);
             }
@@ -371,9 +357,13 @@ impl StreamingPackWriter {
 
     /// Streams an already-encoded entry into the packfile, resolving delta
     /// offsets, combining CRC32C, updating SHA-384, and writing to disk.
-    pub(crate) fn emit_encoded(&mut self, entry: EncodedEntry) -> Result<(), KernelError> {
+    pub(crate) fn emit_encoded(
+        &mut self,
+        entry: EncodedEntry,
+        reclaim: Option<&mut Vec<Vec<u8>>>,
+    ) -> Result<(), KernelError> {
         let id = entry.id.clone();
-        let hit = self.emitter.emit_encoded(entry)?;
+        let hit = self.emitter.emit_encoded(entry, reclaim)?;
         self.id_to_hit.insert(id, hit);
         Ok(())
     }
@@ -395,10 +385,10 @@ impl StreamingPackWriter {
         }
         let start_seq = self.emitter.entry_count();
         let mut shards = self.emitter.take_delta_shards();
-        let encoded_res = Self::encode_prepared_parallel(&mut shards, start_seq, unique);
+        let encoded_res = Self::encode_prepared_parallel(&mut shards, start_seq, unique, None);
         self.emitter.restore_delta_shards(shards);
         for entry in encoded_res? {
-            self.emit_encoded(entry)?;
+            self.emit_encoded(entry, None)?;
         }
         Ok(())
     }
