@@ -23,7 +23,7 @@ use pager::split_pager_command;
 pub use pager::PagedWriter;
 #[cfg(test)]
 use pager::{resolve_pager_command, resolve_windows_default_pager, try_run_pager};
-pub use style::Style;
+pub use style::{strip_ansi, Style};
 
 /// Returns whether standard output is attached to an interactive terminal.
 pub fn stdout_is_terminal() -> bool {
@@ -770,33 +770,8 @@ pub fn validate_pager_command(value: &str) -> Result<(), CliError> {
 mod progress;
 pub use progress::{format_elapsed, ProgressReporter};
 
-/// Strips ANSI CSI SGR sequences (`\x1b[...m`), preserving standalone `\x1b`
-/// bytes and all non-escape text.
-pub fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            let _ = chars.by_ref().find(|&c| c == 'm');
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
 mod units;
-
-/// Formats a byte count using compact binary IEC units (`B`, `KiB`, `MiB`, `GiB`).
-pub fn format_bytes(bytes: u64) -> String {
-    units::format_bytes(bytes)
-}
-
-/// Formats a millisecond duration into compact human-readable units (`ms`, `s`, `m`, `h`, `d`).
-pub fn format_duration_ms(ms: u64) -> String {
-    units::format_duration_ms(ms)
-}
+pub use units::{format_bytes, format_duration_ms};
 
 #[cfg(test)]
 mod prefs_tests;
