@@ -171,7 +171,7 @@ fn slash_routing_is_focus_aware_and_preserves_f_and_log_revset() {
     app.handle_key(key(KeyCode::Char('/')));
     assert!(matches!(
         app.modal,
-        Some(ActiveModal::TextPrompt(ref p)) if p.action == PromptAction::LogRevset
+        Some(ActiveModal::Picker(ref p)) if p.action == ord_tui::modal::PickerAction::SelectLogRevset
     ));
     app.handle_key(key(KeyCode::Esc));
     assert!(app.modal.is_none());

@@ -139,11 +139,14 @@ impl Keymap {
                     self.label(Action::HalfPageUp),
                 ),
                 &format!(
-                    "Move / half-page ({}/{}, {}/{}: top/bottom)",
+                    "Move / half-page ({}/{}, {}/{}, {}/{}/{}: Log @/!/ref)",
                     self.label(Action::PageUp),
                     self.label(Action::PageDown),
                     self.label(Action::JumpTop),
                     self.label(Action::JumpBottom),
+                    self.label(Action::LogJumpWorkingCopy),
+                    self.label(Action::LogJumpConflict),
+                    self.label(Action::LogJumpRef),
                 ),
             ),
             row(

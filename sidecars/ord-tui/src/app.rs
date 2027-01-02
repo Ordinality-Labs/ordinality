@@ -232,6 +232,7 @@ pub struct App {
     pub log_selected: usize,
     pub log_scroll: u16,
     pub log_revset: Option<String>,
+    pub log_revset_history: VecDeque<String>,
     pub log_target_select: Option<LogTargetSelection>,
 
     pub diff: DiffData,
@@ -404,6 +405,7 @@ impl App {
             log_selected: 0,
             log_scroll: 0,
             log_revset: None,
+            log_revset_history: VecDeque::new(),
             log_target_select: None,
             diff: DiffData::default(),
             diff_selected: 0,

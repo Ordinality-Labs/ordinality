@@ -185,7 +185,7 @@ impl App {
                         self.tab_states[Tab::Log.index()] = TabLoadState::Loaded;
                         self.loaded_tabs[Tab::Log.index()] = true;
                         match revset {
-                            Some(expr) => self.set_info(format!("log filtered by revset: {expr}")),
+                            Some(expr) => self.on_log_revset_filter_applied(&expr),
                             None => self.set_info("cleared log revset filter (showing --all)"),
                         }
                     }

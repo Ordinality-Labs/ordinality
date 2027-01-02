@@ -553,6 +553,8 @@ pub enum PickerAction {
     AgentCompareSelect { first_run: String },
     RunCommand,
     SelectTheme,
+    SelectLogRevset,
+    LogJumpRef,
 }
 
 /// Dry-run confirmation preview modal before applying destructive or history-rewriting mutations.

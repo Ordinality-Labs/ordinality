@@ -474,18 +474,7 @@ impl App {
                 } else {
                     Some(trimmed)
                 };
-                let message = match &next_filter {
-                    Some(expr) => format!("Running `ord log -r {expr}`..."),
-                    None => "Running `ord log --all`...".to_owned(),
-                };
-                self.dispatch_modal_read(
-                    RequestKind::LogRevsetFilter {
-                        revset: next_filter,
-                        limit: 100,
-                    },
-                    " Filtering Log ",
-                    message,
-                );
+                self.dispatch_log_revset_filter(next_filter);
             }
             PromptAction::SquashDest {
                 source,
@@ -587,6 +576,12 @@ impl App {
             }
             PickerAction::SelectTheme => {
                 self.apply_theme_picker_selection(&item.value);
+            }
+            PickerAction::SelectLogRevset => {
+                self.submit_log_revset_picker(&item.value);
+            }
+            PickerAction::LogJumpRef => {
+                self.jump_to_log_ref(&item.value, &item.label);
             }
             PickerAction::RunCommand => {
                 self.execute_picker_command(&item.value);

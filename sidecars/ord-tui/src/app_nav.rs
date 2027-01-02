@@ -743,6 +743,46 @@ impl App {
         self.sync_diff_focused_hunk_to_scroll();
     }
 
+    /// Jumps `log_selected` to the visible working-copy (`@`) revision in `Tab::Log`,
+    /// or displays an informative banner when `@` is not in the filtered list.
+    pub(crate) fn jump_to_log_working_copy(&mut self) {
+        let filtered = self.filtered_log_indices();
+        if let Some(vis_idx) = filtered
+            .iter()
+            .position(|&rev_idx| self.log.revisions[rev_idx].working_copy)
+        {
+            self.select_list_index(vis_idx);
+            self.set_info("jumped to working copy (@)");
+        } else {
+            self.set_info("working copy (@) is not visible in the current log view");
+        }
+    }
+
+    /// Advances `log_selected` to the next visible conflicted revision in `Tab::Log`
+    /// with wrap-around, or displays an informative banner when none exist.
+    pub(crate) fn jump_to_next_log_conflict(&mut self) {
+        let filtered = self.filtered_log_indices();
+        let conflicts: Vec<usize> = filtered
+            .iter()
+            .enumerate()
+            .filter_map(|(vis_idx, &rev_idx)| {
+                self.log.revisions[rev_idx].has_conflict.then_some(vis_idx)
+            })
+            .collect();
+        if conflicts.is_empty() {
+            self.set_info("no conflicted revisions visible in the current log view");
+            return;
+        }
+        let next_idx = conflicts
+            .iter()
+            .copied()
+            .find(|&idx| idx > self.log_selected)
+            .unwrap_or(conflicts[0]);
+        self.select_list_index(next_idx);
+        let ordinal = conflicts.iter().position(|&i| i == next_idx).unwrap_or(0) + 1;
+        self.set_info(format!("jumped to conflict {ordinal}/{}", conflicts.len()));
+    }
+
     pub(crate) fn activate_selected(&mut self) {
         match self.active_tab {
             Tab::Status => self.open_diff_for_selected_status(),

@@ -470,25 +470,7 @@ impl App {
             Action::Help => self.open_help_overlay(),
             Action::ErrorInspector => self.open_error_inspector(),
             Action::CopyIdentifier => self.yank_selected_identifier(),
-            Action::CancelOrClear => {
-                if self.cancel_in_flight_remote() {
-                    return;
-                }
-                if self.has_active_pane_search() {
-                    self.clear_pane_search(self.active_tab);
-                    return;
-                }
-                if self.active_tab == Tab::Diff && !self.diff_selected_hunks.is_empty() {
-                    self.clear_selected_diff_hunks();
-                    return;
-                }
-                if !self.tab_filters[self.active_tab.index()].is_empty() {
-                    self.tab_filters[self.active_tab.index()].clear();
-                    self.on_filter_changed();
-                    return;
-                }
-                let _ = self.return_from_diff();
-            }
+            Action::CancelOrClear => self.handle_cancel_or_clear(),
             Action::CancelRemote => {
                 if !self.cancel_in_flight_remote() {
                     self.set_info("no remote or Git operation in flight");
@@ -535,7 +517,22 @@ impl App {
             Action::Activate => self.activate_selected(),
             Action::LogRevset => {
                 if self.active_tab == Tab::Log {
-                    self.open_log_revset_prompt();
+                    self.open_log_revset_picker();
+                }
+            }
+            Action::LogJumpWorkingCopy => {
+                if self.active_tab == Tab::Log {
+                    self.jump_to_log_working_copy();
+                }
+            }
+            Action::LogJumpConflict => {
+                if self.active_tab == Tab::Log {
+                    self.jump_to_next_log_conflict();
+                }
+            }
+            Action::LogJumpRef => {
+                if self.active_tab == Tab::Log {
+                    self.open_log_jump_ref_picker();
                 }
             }
             Action::LogCompare => {

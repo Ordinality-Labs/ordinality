@@ -121,34 +121,72 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
         .iter()
         .any(|r| r.description == "renamed second commit"));
 
-    // 5. Log revset filter ('/') and invalid revset error banner
+    // 5. Log revset filter ('/') picker, custom revset, invalid revset, and Esc reset
     send_key(&mut app, KeyCode::Char('/'));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Picker(ref p)) if p.action == ord_tui::modal::PickerAction::SelectLogRevset
+    ));
+    // Jump to "Custom revset expression..." at bottom of picker and open TextPromptModal
+    send_key(&mut app, KeyCode::Char('G'));
+    send_key(&mut app, KeyCode::Enter);
     type_text(&mut app, "@-..@");
     send_key(&mut app, KeyCode::Enter);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert_eq!(app.log_revset.as_deref(), Some("@-..@"));
+    assert_eq!(
+        app.log_revset_history.front().map(String::as_str),
+        Some("@-..@")
+    );
     assert_eq!(app.log.revisions.len(), 1);
     let filtered_screen = render_safe_at(&app, 140, 36);
     assert!(filtered_screen.contains("[revset: @-..@]"));
+    assert!(filtered_screen.contains("Esc: Reset"));
 
-    // Invalid revset surfaces structured error banner without losing prior filter
+    // Invalid revset surfaces structured error banner without losing prior filter or polluting history
     send_key(&mut app, KeyCode::Char('/'));
+    send_key(&mut app, KeyCode::Char('G'));
+    send_key(&mut app, KeyCode::Enter);
     type_text(&mut app, "((invalid");
     send_key(&mut app, KeyCode::Enter);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     let banner = app.banner.as_ref().expect("error banner expected");
     assert!(banner.is_error);
     assert_eq!(app.log_revset.as_deref(), Some("@-..@"));
+    assert!(!app.log_revset_history.iter().any(|e| e.contains("invalid")));
 
-    // Clear revset filter by submitting empty string
-    send_key(&mut app, KeyCode::Char('/'));
-    for _ in 0..5 {
-        send_key(&mut app, KeyCode::Backspace); // clears '@-..@'
-    }
-    send_key(&mut app, KeyCode::Enter);
+    // Clear revset filter with a single Esc keypress
+    send_key(&mut app, KeyCode::Esc);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.log_revset.is_none());
     assert!(app.log.revisions.len() >= 2);
+
+    // Selecting a built-in preset from `/` picker applies immediately and records history
+    send_key(&mut app, KeyCode::Char('/'));
+    // First preset is `mine()` when no revset is active
+    send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
+    assert_eq!(app.log_revset.as_deref(), Some("mine()"));
+    assert_eq!(
+        app.log_revset_history.front().map(String::as_str),
+        Some("mine()")
+    );
+
+    // Quick jumps on Tab::Log: `@` jumps to working copy, `b` jumps to branch ref
+    send_key(&mut app, KeyCode::Esc);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
+    assert!(app.log_revset.is_none());
+    send_key(&mut app, KeyCode::Char('G'));
+    send_key(&mut app, KeyCode::Char('@'));
+    assert!(app.selected_log_revision().is_some_and(|r| r.working_copy));
+    send_key(&mut app, KeyCode::Char('b'));
+    if matches!(
+        app.modal,
+        Some(ActiveModal::Picker(ref p)) if p.action == ord_tui::modal::PickerAction::LogJumpRef
+    ) {
+        send_key(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none());
+    }
 
     // 6. Global undo ('u' outside Tab::Agents) and redo ('U') with dry-run confirmation
     app.select_tab(Tab::Status);

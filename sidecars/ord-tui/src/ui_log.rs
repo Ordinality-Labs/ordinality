@@ -175,11 +175,11 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         match &app.log_revset {
             Some(expr) => format!(
-                "Revision Graph [revset: {}] (/: Revset, f: Filter, d: Describe, m: Compare, S: Squash, R: Rebase)",
+                "Revision Graph [revset: {}] (Esc: Reset, /: Revset, @: WC, !: Conflict, b: Ref, f: Filter, d: Describe, m: Compare)",
                 sanitize_display(expr)
             ),
             None => {
-                "Revision Graph (/: Revset, f: Filter, d: Describe, m: Compare, S: Squash, R: Rebase)"
+                "Revision Graph (/: Revset, @: WC, !: Conflict, b: Ref, f: Filter, d: Describe, m: Compare, S: Squash, R: Rebase)"
                     .to_owned()
             }
         }
