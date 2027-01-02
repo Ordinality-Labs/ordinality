@@ -246,3 +246,88 @@ fn bwrap_overmounts_denied_directories_and_regular_files_including_symlinks() {
         "expected canonical `--chdir {canon_work:?}`: {args:?}"
     );
 }
+
+#[test]
+fn bwrap_strict_mode_hides_home_and_denies_individual_file_reads_and_writes() {
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+
+    use super::linux_bwrap::{probe_bwrap, spawn_bwrap};
+    use crate::prefs::{BlastRadiusBudget, ScopeViolationAction};
+
+    if !probe_bwrap(NetworkPolicy::Off) {
+        return;
+    }
+
+    let base = std::env::temp_dir().join(format!("ord-bwrap-live-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let workspace = base.join("ws");
+    let repo_dir = workspace.join(".ord");
+    let secrets_dir = workspace.join("secrets");
+    let key_store = base.join("keys");
+    let temp_dir = base.join("tmp");
+    for d in [&repo_dir, &secrets_dir, &key_store, &temp_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let _cleanup = TempDirGuard(base.clone());
+
+    let denied_file = secrets_dir.join("api.key");
+    std::fs::write(&denied_file, b"BWRAP_SECRET_API_KEY\n").unwrap();
+
+    let cfg = SandboxConfig {
+        mode: SandboxMode::Strict,
+        network: NetworkPolicy::Off,
+        network_allowlist: Vec::new(),
+        workspace_root: workspace.clone(),
+        repo_dir,
+        git_dir: None,
+        key_store_dir: key_store,
+        deny_paths: vec![denied_file.clone()],
+        allow_read: Vec::new(),
+        allow_write: Vec::new(),
+        allow_env: Vec::new(),
+        temp_dir,
+        budget: BlastRadiusBudget::default(),
+    };
+
+    let script = r#"
+if [ -d /home ] && [ "$(ls -A /home 2>/dev/null)" != "" ]; then
+  exit 10
+fi
+if cat secrets/api.key >/dev/null 2>&1; then
+  exit 11
+fi
+if (echo tampered > secrets/api.key) 2>/dev/null; then
+  exit 12
+fi
+echo ok > workspace_ok.txt || exit 13
+"#;
+
+    let run = [0x77u8; 16];
+    let (_, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
+    let mut child = spawn_bwrap(
+        OsStr::new("/bin/sh"),
+        &[OsString::from("-c"), OsString::from(script)],
+        &run,
+        secret,
+        ScopeViolationAction::Revert,
+        Some(workspace.as_path()),
+        &cfg,
+        false,
+    )
+    .expect("spawn_bwrap should succeed when probe_bwrap passed");
+    let status = child.wait().unwrap();
+    assert!(
+        status.success(),
+        "live bwrap strict/deny-file check failed with status {status} (10=/home visible, 11=denied file read, 12=denied file write, 13=workspace write failed)"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&denied_file).unwrap(),
+        "BWRAP_SECRET_API_KEY\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("workspace_ok.txt"))
+            .unwrap()
+            .trim(),
+        "ok"
+    );
+}
