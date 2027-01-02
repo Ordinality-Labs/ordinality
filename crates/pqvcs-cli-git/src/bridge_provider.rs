@@ -13,6 +13,7 @@ use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::state::WcState;
 use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
@@ -27,7 +28,7 @@ use crate::bridge_context::{
 };
 use crate::git::binary::Git;
 use crate::git::colocate;
-use crate::git::config::{self, FoundGitConfig};
+use crate::git::config::{self, FoundGitConfig, RefStorage};
 use crate::git::drift;
 use crate::git::import;
 use crate::git::index;
@@ -406,6 +407,79 @@ impl BridgeProvider for GitBridgeProvider {
 
     fn has_pending_import(&self, repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
         import::has_pending_import(repo, idx)
+    }
+
+    fn verify_colocated_read_only_sync(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        ctx: &mut BridgeContext,
+    ) -> Result<bool, CliError> {
+        if ctx.export_pending(repo) {
+            return Ok(false);
+        }
+        let Some(current_id) = idx.current_view() else {
+            return Ok(false);
+        };
+        let Some(latest_sync_id) = idx.last_git_sync() else {
+            return Ok(false);
+        };
+        if !sync_op_covers_current_view(idx, current_id) {
+            return Ok(false);
+        }
+        let Ok(Some(bridge_cfg)) = ctx.bridge_config(repo) else {
+            return Ok(false);
+        };
+        let Ok(git_dirs) = ctx.resolved_git_dirs(repo) else {
+            return Ok(false);
+        };
+        let Ok(Some((git, cfg))) = config::read_cache_valid_after_dot_git_check(repo, &git_dirs)
+        else {
+            return Ok(false);
+        };
+        if !matches!(cfg.ref_storage, RefStorage::Files)
+            || cfg.object_format != bridge_cfg.object_format
+        {
+            return Ok(false);
+        }
+        let Some(raw_tag_oids) = import::ref_state_cache::validate_with_raw_tags(
+            repo,
+            latest_sync_id,
+            bridge_cfg.object_format,
+            &git_dirs.git_dir,
+            &git_dirs.common_dir,
+        ) else {
+            return Ok(false);
+        };
+        let Some(sync_point) =
+            mapping::load_cached_sync_point_with_format(repo, idx, Some(bridge_cfg.object_format))?
+        else {
+            return Ok(false);
+        };
+        if sync_point.format != bridge_cfg.object_format {
+            return Ok(false);
+        }
+        let Some(state) = sync::state::state_from_sync_with_raw_tags(
+            repo.workspace_name().as_bytes(),
+            &sync_point,
+            raw_tag_oids,
+        ) else {
+            return Ok(false);
+        };
+        ctx.set_git(git);
+        ctx.set_config(cfg);
+        ctx.set_sync_point(idx, sync_point);
+        ctx.set_git_state(state);
+        Ok(true)
+    }
+
+    fn colocated_marks_need_update(
+        &self,
+        repo: &Repo,
+        wc_state: &WcState,
+        ctx: &BridgeContext,
+    ) -> Result<bool, CliError> {
+        sync::marks_need_update_with_cache(repo, Some(wc_state), ctx.bridge_marked())
     }
 
     fn read_colocated_git_editor(&self, repo: &Repo) -> Option<String> {

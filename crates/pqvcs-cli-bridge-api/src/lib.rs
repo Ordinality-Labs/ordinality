@@ -49,9 +49,11 @@ pub enum DesiredHead {
     Detached,
 }
 
+mod read_only_status;
 mod remote_branches;
 mod worktree;
 
+pub use read_only_status::{colocated_marks_need_update, verify_colocated_read_only_sync};
 pub use remote_branches::current_remote_branches;
 pub use worktree::{
     is_linked_git_worktree_of, prepare_linked_git_worktree, prune_linked_git_worktrees,
@@ -493,6 +495,24 @@ pub trait BridgeProvider: Debug + Send + Sync {
 
     /// Returns whether colocated Git refs have changed since the last sync.
     fn has_pending_import(&self, repo: &Repo, idx: &OpIndex) -> Result<bool, CliError>;
+
+    /// Verifies strictly read-only whether a colocated repository needs neither
+    /// Git import nor Git export before a read-only status scan, seeding `ctx`
+    /// on success.
+    fn verify_colocated_read_only_sync(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        ctx: &mut BridgeContext,
+    ) -> Result<bool, CliError>;
+
+    /// Returns whether remembered skip-worktree marks differ from `wc_state`.
+    fn colocated_marks_need_update(
+        &self,
+        repo: &Repo,
+        wc_state: &WcState,
+        ctx: &BridgeContext,
+    ) -> Result<bool, CliError>;
 
     /// Reads the colocated Git `core.editor` configuration, if available.
     fn read_colocated_git_editor(&self, repo: &Repo) -> Option<String>;

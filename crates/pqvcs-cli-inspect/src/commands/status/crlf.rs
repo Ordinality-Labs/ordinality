@@ -38,8 +38,9 @@ pub(super) fn classify_line_endings(
         return Ok(LineEndings::No);
     }
     if let Some(lazy) = git
-        && let Some((attrs, config)) = lazy.get(store)?
+        && let Some((attrs, config)) = lazy.get(cache)?
     {
+        let store = cache.store();
         let (Ok(before), Ok(after)) =
             (read_file(store, &old.target), read_file(store, &new.target))
         else {

@@ -59,6 +59,22 @@ impl LazyCurrentEntries {
             .ok_or_else(|| CliError::from(KernelError::InvalidParams("missing status entries")))
     }
 
+    pub(super) fn effective_tree(&self) -> &ObjectId {
+        &self.effective_tree
+    }
+
+    pub(super) fn materialized(&self) -> Option<&FlatEntries> {
+        self.entries.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_flat_entries(entries: impl Into<FlatEntries>) -> Self {
+        Self {
+            effective_tree: ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, b""),
+            entries: Some(entries.into()),
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn is_materialized(&self) -> bool {
         self.entries.is_some()
@@ -91,13 +107,13 @@ pub(super) fn select_status_lock_mode(
     if std::fs::symlink_metadata(workspace_dir.join("bisect-state.json")).is_ok() {
         return LockMode::Read;
     }
-    if pqvcs_cli_core::helpers::is_real_file(&primary_dir.join("git").join("config")) {
+    if std::fs::symlink_metadata(workspace_dir.join("checkout-pending")).is_ok()
+        || std::fs::symlink_metadata(workspace_dir.join("git").join("export-pending")).is_ok()
+    {
         return LockMode::Write;
     }
-    *checked_non_colocated = true;
-    if std::fs::symlink_metadata(workspace_dir.join("checkout-pending")).is_ok() {
-        return LockMode::Write;
-    }
+    *checked_non_colocated =
+        !pqvcs_cli_core::helpers::is_real_file(&primary_dir.join("git").join("config"));
     LockMode::Read
 }
 
@@ -146,13 +162,19 @@ pub(super) fn try_read_only_fast_path(
         || idx.has_uncheckpointed_ops()
         || idx.has_open_agent_runs()
         || has_checkout_marker(repo)
-        || (!known_not_colocated && crate::git::colocate::is_colocated(repo))
     {
         return Ok(ReadOnlyFastPathOutcome::Fallback);
     }
-    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let colocated = !known_not_colocated && crate::git::colocate::is_colocated(repo);
     let mut bridge = BridgeContext::default();
-    bridge.seed_not_colocated();
+    if colocated {
+        if !pqvcs_cli_engine::commands::verify_colocated_read_only_sync(repo, &idx, &mut bridge)? {
+            return Ok(ReadOnlyFastPathOutcome::Fallback);
+        }
+    } else {
+        bridge.seed_not_colocated();
+    }
+    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let mut scan = scan::scan_revision_with_store_for_status_with_context(
         repo,
         &idx,
@@ -163,6 +185,9 @@ pub(super) fn try_read_only_fast_path(
         return Ok(ReadOnlyFastPathOutcome::Fallback);
     }
     if scan.changed.is_some() || scan.save_state() {
+        if colocated {
+            return Ok(ReadOnlyFastPathOutcome::Fallback);
+        }
         let Some(observed_wc_rev) = scan.take_observed_wc_rev() else {
             return Ok(ReadOnlyFastPathOutcome::Fallback);
         };
@@ -182,6 +207,11 @@ pub(super) fn try_read_only_fast_path(
                 stamps,
             },
         )));
+    }
+    if colocated
+        && pqvcs_cli_engine::commands::colocated_marks_need_update(repo, &scan.state, &bridge)?
+    {
+        return Ok(ReadOnlyFastPathOutcome::Fallback);
     }
     let snapshot_tree = scan.take_snapshot_tree();
     attach_read_only_scan(&mut bridge, scan.state, snapshot_tree);

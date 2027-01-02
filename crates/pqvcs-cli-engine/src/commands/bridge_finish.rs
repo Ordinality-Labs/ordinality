@@ -1,6 +1,9 @@
 //! Colocated Git export completion hooks for writing commands, routed through
 //! `pqvcs-cli-bridge-api`.
 
+pub use pqvcs_cli_bridge_api::{
+    colocated_marks_need_update, colocated_tracked_paths_read_only, verify_colocated_read_only_sync,
+};
 use pqvcs_cli_bridge_api::{BridgeContext, ExportSummary, GitUnavailablePolicy};
 use pqvcs_cli_core::keys::SignerProvider;
 
