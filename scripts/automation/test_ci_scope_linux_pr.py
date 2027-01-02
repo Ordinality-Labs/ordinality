@@ -239,17 +239,6 @@ class CiScopeLinuxPrIntegrationTest(CiScopeTestBase):
             ("main_push", {"EVENT_NAME": "push", "REF_NAME": "main", "BASE_SHA": base, "HEAD_SHA": head_bench}),
             ("merge_group", {"EVENT_NAME": "merge_group", "BASE_SHA": base, "HEAD_SHA": head_bench}),
             ("workflow_dispatch", {"EVENT_NAME": "workflow_dispatch", "BASE_SHA": base, "HEAD_SHA": head_bench}),
-            (
-                "mergify_queue",
-                {
-                    "EVENT_NAME": "pull_request",
-                    "HEAD_REF": "mergify/merge-queue/main/pr-42",
-                    "HEAD_REPO": "Ordinality-Labs/ordinality",
-                    "GH_REPO": "Ordinality-Labs/ordinality",
-                    "BASE_SHA": base,
-                    "HEAD_SHA": head_bench,
-                },
-            ),
             ("full_ci", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "BASE_SHA": base, "HEAD_SHA": head_bench}),
         )
         for label, env_vars in protected_envs:
@@ -259,8 +248,20 @@ class CiScopeLinuxPrIntegrationTest(CiScopeTestBase):
                 self.assertEqual(out["linux_shard_matrix"], "[1,2,3,4]")
                 self.assertEqual(out["linux_shard_count"], "4")
 
-        # Fork PRs spoofing mergify/merge-queue/* must stay scoped and never expand to workspace.
+        # Same-repo mergify/merge-queue/* PRs and fork spoofs both use Cargo-graph scoping
+        # instead of unconditionally forcing workspace.
         for label, env_vars in (
+            (
+                "mergify_queue_scoped",
+                {
+                    "EVENT_NAME": "pull_request",
+                    "HEAD_REF": "mergify/merge-queue/main/pr-42",
+                    "HEAD_REPO": "Ordinality-Labs/ordinality",
+                    "GH_REPO": "Ordinality-Labs/ordinality",
+                    "BASE_SHA": base,
+                    "HEAD_SHA": head_bench,
+                },
+            ),
             (
                 "fork_mergify_spoof",
                 {
@@ -283,7 +284,7 @@ class CiScopeLinuxPrIntegrationTest(CiScopeTestBase):
                 },
             ),
         ):
-            with self.subTest(untrusted=label):
+            with self.subTest(scoped_mq=label):
                 out = self.run_gha_mode(repo, env_vars, mode="check", include_metadata=True)
                 self.assertEqual(out["linux_test_packages"], "pqvcs-bench")
                 self.assertEqual(out["linux_shard_matrix"], "[1]")
@@ -393,17 +394,6 @@ class CiScopeLinuxPrIntegrationTest(CiScopeTestBase):
 
         for label, env_vars in (
             ("main_push", {"EVENT_NAME": "push", "REF_NAME": "main", "BASE_SHA": base, "HEAD_SHA": last_head}),
-            (
-                "mergify_queue",
-                {
-                    "EVENT_NAME": "pull_request",
-                    "HEAD_REF": "mergify/merge-queue/main/pr-99",
-                    "HEAD_REPO": "Ordinality-Labs/ordinality",
-                    "GH_REPO": "Ordinality-Labs/ordinality",
-                    "BASE_SHA": base,
-                    "HEAD_SHA": last_head,
-                },
-            ),
             ("full_ci", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "BASE_SHA": base, "HEAD_SHA": last_head}),
         ):
             with self.subTest(protected=label):
@@ -411,6 +401,22 @@ class CiScopeLinuxPrIntegrationTest(CiScopeTestBase):
                 self.assertEqual(out["linux_test_packages"], "workspace")
                 self.assertEqual(out["linux_shard_matrix"], "[1,2,3,4]")
                 self.assertEqual(out["linux_shard_count"], "4")
+
+        mq_out = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "pull_request",
+                "HEAD_REF": "mergify/merge-queue/main/pr-99",
+                "HEAD_REPO": "Ordinality-Labs/ordinality",
+                "GH_REPO": "Ordinality-Labs/ordinality",
+                "BASE_SHA": base,
+                "HEAD_SHA": last_head,
+            },
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertNotEqual(mq_out["linux_test_packages"], "workspace")
+        self.assertIn("pqvcs-cli", mq_out["linux_test_packages"].split(","))
 
 
 @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
@@ -762,13 +768,7 @@ class CheckWorkflowLinuxPrContractTest(unittest.TestCase):
         self.assertIn("BUILD_ORD:", linux_build)
         self.assertNotIn("needs.scope.outputs.e5 != 'true'", linux_build)
         self.assertNotIn("needs.scope.outputs.binary_replay != 'true'", linux_build)
-        self.assertEqual(
-            linux_build.count(
-                "!(startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository)"
-            ),
-            2,
-            "linux_build LINUX_TEST_PACKAGES must gate mergify/merge-queue/* on same-repository origin in both archive and partition steps",
-        )
+        self.assertNotIn("mergify/merge-queue/", linux_build)
         self.assertIn('--build-ord "${BUILD_ORD}"', linux_build)
         self.assertIn('--packages "${LINUX_TEST_PACKAGES}"', linux_build)
         self.assertIn('--binaries-metadata-json "${RUNNER_TEMP}/linux-binaries-metadata.json"', linux_build)
@@ -788,9 +788,10 @@ class CheckWorkflowLinuxPrContractTest(unittest.TestCase):
 
         linux_agg = _extract_job_body(workflow_text, "linux")
         self.assertIn("SCOPE_LINUX_TEST_PACKAGES: ${{ needs.scope.outputs.linux_test_packages }}", linux_agg)
+        linux_gate_text = (ROOT / "scripts" / "ci-gate-linux.sh").read_text(encoding="utf-8")
         self.assertIn(
             'if [[ "$SCOPE_LINUX_TEST_PACKAGES" == "workspace" && "$SCOPE_LINUX_FAULT" == "true" && "$SCOPE_LINUX_NO_DEFAULT" == "true" ]]; then',
-            linux_agg,
+            linux_gate_text,
         )
 
 

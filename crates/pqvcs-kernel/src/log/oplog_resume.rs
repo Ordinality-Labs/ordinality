@@ -25,6 +25,20 @@ impl OpLogFile {
         }
     }
 
+    /// Constructs a writable [`OpLogFile`] from an already-opened read-write
+    /// file handle and verified frame table.
+    #[doc(hidden)]
+    pub fn from_writable_parts(path: PathBuf, file: File, frames: Vec<Frame>, end: u64) -> Self {
+        Self {
+            path,
+            file: Some(file),
+            writable: true,
+            frames,
+            end,
+            append_state: AppendState::default(),
+        }
+    }
+
     /// Opens `.ord/oplog` read-only, runs `verify_file` on the opened handle,
     /// verifies only the single boundary frame at `last_frame.offset` ending at
     /// `start_offset`, and streams any frames appended after `start_offset` to

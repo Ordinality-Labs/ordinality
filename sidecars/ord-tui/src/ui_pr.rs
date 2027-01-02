@@ -8,10 +8,16 @@ use ratatui::widgets::{ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab};
+use crate::model_remote::PrDetailView;
+use crate::pane_search::{append_search_title, highlight_lines_for_search};
 use crate::sanitize::sanitize_display;
 use crate::ui::{
-    format_list_title, pane_block, record_split_panes, render_detail_paragraph, render_tab_list,
+    clamp_scroll_offset, format_list_title, pane_block, pane_max_scroll, record_split_panes,
+    render_detail_paragraph, render_tab_list, render_vertical_scrollbar,
 };
+use crate::ui_diff::HunkRenderState;
+use crate::ui_diff_split::{project_patch_lines, EffectiveDiffLayout};
+use crate::ui_modals::wrapped_lines_rows;
 
 pub(crate) fn render_pull_requests(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let panes = Layout::default()
@@ -113,19 +119,322 @@ fn render_pr_list_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
     render_tab_list(frame, app, Tab::PullRequests, area, items, selected, block);
 }
 
+fn pr_detail_pane_title(app: &App, diff_layout: Option<EffectiveDiffLayout>) -> String {
+    let thread_count = app.selected_pr_threads().len();
+    let overview = if app.pr_detail_view == PrDetailView::Overview {
+        "[Overview]"
+    } else {
+        "Overview"
+    };
+    let diff_label = match (app.pr_detail_view == PrDetailView::Diff, diff_layout) {
+        (true, Some(EffectiveDiffLayout::SideBySide)) => "[Diff: Split]".to_owned(),
+        (true, Some(EffectiveDiffLayout::UnifiedNarrowFallback)) => {
+            "[Diff: Unified (narrow)]".to_owned()
+        }
+        (true, _) => "[Diff]".to_owned(),
+        (false, _) => "Diff".to_owned(),
+    };
+    let threads = if app.pr_detail_view == PrDetailView::Threads {
+        format!("[Threads ({thread_count})]")
+    } else if thread_count > 0 {
+        format!("Threads ({thread_count})")
+    } else {
+        "Threads".to_owned()
+    };
+    format!(" PR: {overview} | {diff_label} | {threads} ")
+}
+
 fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let theme = &app.theme;
+    if app.pr_detail_view == PrDetailView::Diff {
+        render_pr_diff_pane(frame, app, area);
+        return;
+    }
     let lines = build_pr_detail_lines(app, theme);
+    let title = pr_detail_pane_title(app, None);
     render_detail_paragraph(
         frame,
         app,
         PaneFocus::Right,
         area,
-        " PR Details / Stack / Checks / Comments ",
+        title,
         lines,
         app.pr_scroll,
         Some(app.pane_search(Tab::PullRequests)),
     );
+}
+
+fn render_pr_diff_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let theme = &app.theme;
+    let inner_width = area.width.saturating_sub(2).max(1);
+    let (lines, effective_layout, paragraph_wrap, paragraph_hscroll) =
+        build_pr_diff_projection(app, theme, inner_width);
+    let search = Some(app.pane_search(Tab::PullRequests));
+    let title = append_search_title(
+        pr_detail_pane_title(app, Some(effective_layout)),
+        search,
+        theme,
+    );
+    let focused = app.focused_pane == PaneFocus::Right;
+    let block = pane_block(title, focused, theme);
+    let lines = highlight_lines_for_search(lines, search, theme);
+    let total_rows = if paragraph_wrap {
+        wrapped_lines_rows(&lines, inner_width)
+    } else {
+        lines.len()
+    };
+    app.set_cached_pane_max_scroll(PaneFocus::Right, pane_max_scroll(total_rows, area));
+    let scroll = clamp_scroll_offset(app.pr_scroll, total_rows, area);
+    let mut widget = Paragraph::new(lines)
+        .block(block)
+        .scroll((scroll, paragraph_hscroll));
+    if paragraph_wrap {
+        widget = widget.wrap(Wrap { trim: false });
+    }
+    frame.render_widget(widget, area);
+    render_vertical_scrollbar(frame, area, total_rows, scroll, focused, theme);
+}
+
+/// Splits a multi-file unified patch on `diff --git ` headers and extracts each
+/// section's destination path for per-file syntax highlighting.
+fn split_patch_sections(patch: &str) -> Vec<(Option<&str>, &str)> {
+    let mut starts: Vec<usize> = Vec::new();
+    let mut offset = 0usize;
+    for line in patch.split_inclusive('\n') {
+        if line.starts_with("diff --git ") {
+            starts.push(offset);
+        }
+        offset += line.len();
+    }
+    if starts.is_empty() {
+        return vec![(None, patch)];
+    }
+    let mut sections = Vec::with_capacity(starts.len());
+    if starts[0] > 0 {
+        sections.push((None, &patch[..starts[0]]));
+    }
+    for (idx, &start) in starts.iter().enumerate() {
+        let end = starts.get(idx + 1).copied().unwrap_or(patch.len());
+        let slice = &patch[start..end];
+        let path = extract_section_path(slice);
+        sections.push((path, slice));
+    }
+    sections
+}
+
+fn extract_section_path(section: &str) -> Option<&str> {
+    for line in section.lines().take(6) {
+        if let Some(rest) = line.strip_prefix("+++ b/") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    let first = section.lines().next()?;
+    let rest = first.strip_prefix("diff --git ")?;
+    let b_part = rest.rsplit(" b/").next()?;
+    let trimmed = b_part.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn build_pr_diff_projection(
+    app: &App,
+    theme: &crate::theme::Theme,
+    inner_width: u16,
+) -> (Vec<Line<'static>>, EffectiveDiffLayout, bool, u16) {
+    let Some(pr) = app.selected_pr() else {
+        return (
+            vec![Line::from(Span::styled(
+                "No pull request selected.",
+                Style::default().fg(theme.muted),
+            ))],
+            EffectiveDiffLayout::Unified,
+            true,
+            0,
+        );
+    };
+    let is_loading = app
+        .latest_pr_diff_req
+        .is_some_and(|id| app.in_flight.contains(&id));
+    let Some(diff_data) = app.pr_diff.as_ref().filter(|d| d.number == pr.number) else {
+        let msg = if is_loading {
+            format!(
+                "Loading PR #{} diff via `ord pr diff` (Esc to cancel)...",
+                pr.number
+            )
+        } else {
+            format!(
+                "Press `d` or `Enter` to load diff for PR #{} via `ord pr diff`.",
+                pr.number
+            )
+        };
+        return (
+            vec![Line::from(Span::styled(
+                msg,
+                Style::default().fg(theme.muted),
+            ))],
+            EffectiveDiffLayout::Unified,
+            true,
+            0,
+        );
+    };
+    if diff_data.diff.trim().is_empty() {
+        return (
+            vec![Line::from(Span::styled(
+                format!("No diff changes for PR #{}.", pr.number),
+                Style::default().fg(theme.muted),
+            ))],
+            EffectiveDiffLayout::Unified,
+            true,
+            0,
+        );
+    }
+
+    let sections = split_patch_sections(&diff_data.diff);
+    let mut all_lines = Vec::new();
+    let mut effective_layout = EffectiveDiffLayout::Unified;
+    let mut paragraph_wrap = app.wrap_code;
+    let mut paragraph_hscroll = if app.wrap_code {
+        0
+    } else {
+        app.pr_diff_hscroll
+    };
+
+    for (path, section) in sections {
+        let projected = project_patch_lines(
+            section,
+            path,
+            theme,
+            HunkRenderState::default(),
+            app.diff_layout,
+            inner_width,
+            app.wrap_code,
+            app.pr_diff_hscroll,
+        );
+        effective_layout = projected.effective_layout;
+        paragraph_wrap = projected.paragraph_wrap;
+        paragraph_hscroll = projected.paragraph_hscroll;
+        all_lines.extend(projected.lines);
+    }
+    (
+        all_lines,
+        effective_layout,
+        paragraph_wrap,
+        paragraph_hscroll,
+    )
+}
+
+fn build_pr_threads_lines<'a>(app: &'a App, theme: &crate::theme::Theme) -> Vec<Line<'a>> {
+    let mut lines: Vec<Line<'a>> = Vec::new();
+    let Some(pr) = app.selected_pr() else {
+        lines.push(Line::from(Span::styled(
+            "No pull request selected.",
+            Style::default().fg(theme.muted),
+        )));
+        return lines;
+    };
+    let Some(comments) = app.pr_comments.as_ref().filter(|c| c.number == pr.number) else {
+        let is_loading = app
+            .latest_pr_comments_req
+            .is_some_and(|id| app.in_flight.contains(&id));
+        let msg = if is_loading {
+            format!("Loading inline review threads for PR #{}...", pr.number)
+        } else {
+            format!(
+                "Press `Enter` or `t` to load review threads for PR #{}.",
+                pr.number
+            )
+        };
+        lines.push(Line::from(Span::styled(
+            msg,
+            Style::default().fg(theme.muted),
+        )));
+        return lines;
+    };
+
+    lines.push(Line::from(Span::styled(
+        format!(
+            "Inline Review Threads for PR #{} ({} total) — j/k:select  a:reply  x:resolve/unresolve",
+            pr.number,
+            comments.threads.len()
+        ),
+        Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::from(""));
+
+    if comments.threads.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "No inline review threads on this pull request.",
+            Style::default().fg(theme.muted),
+        )));
+        return lines;
+    }
+
+    let selected = app
+        .pr_thread_selected
+        .min(comments.threads.len().saturating_sub(1));
+    for (idx, thread) in comments.threads.iter().enumerate() {
+        let is_selected = idx == selected;
+        let marker = if is_selected { "> " } else { "  " };
+        let loc = match thread.line {
+            Some(line) => format!("{}:{line}", sanitize_display(&thread.path)),
+            None => sanitize_display(&thread.path).into_owned(),
+        };
+        let (state_label, state_color) = if thread.resolved {
+            ("resolved", theme.success)
+        } else {
+            ("unresolved", theme.warning)
+        };
+        let id_suffix = match thread.id.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(id) => format!(" [id:{}]", sanitize_display(id)),
+            None => " [no-id]".to_owned(),
+        };
+        let header_style = if is_selected {
+            Style::default()
+                .bg(theme.highlight_bg)
+                .fg(theme.highlight_fg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().add_modifier(Modifier::BOLD)
+        };
+        let state_style = if is_selected {
+            header_style
+        } else {
+            Style::default().fg(state_color)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(marker, header_style),
+            Span::styled(format!("{loc} "), header_style),
+            Span::styled(format!("[{state_label}]"), state_style),
+            Span::styled(
+                id_suffix,
+                if is_selected {
+                    header_style
+                } else {
+                    Style::default().fg(theme.muted)
+                },
+            ),
+        ]));
+        if thread.comments.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "    (no comments)",
+                Style::default().fg(theme.muted),
+            )));
+        } else {
+            for c in &thread.comments {
+                lines.push(Line::from(format!(
+                    "    @{}: {}",
+                    sanitize_display(&c.author),
+                    sanitize_display(c.body.trim())
+                )));
+            }
+        }
+        lines.push(Line::from(""));
+    }
+    lines
 }
 
 /// Builds all sanitized lines for the `Tab::PullRequests` right-hand detail pane.
@@ -133,6 +442,17 @@ pub(crate) fn build_pr_detail_lines<'a>(
     app: &'a App,
     theme: &crate::theme::Theme,
 ) -> Vec<Line<'a>> {
+    match app.pr_detail_view {
+        PrDetailView::Diff => {
+            let width = app.diff_right_pane_inner_width();
+            build_pr_diff_projection(app, theme, width).0
+        }
+        PrDetailView::Threads => build_pr_threads_lines(app, theme),
+        PrDetailView::Overview => build_pr_overview_lines(app, theme),
+    }
+}
+
+fn build_pr_overview_lines<'a>(app: &'a App, theme: &crate::theme::Theme) -> Vec<Line<'a>> {
     let mut lines: Vec<Line<'a>> = Vec::new();
 
     if let Some(status) = &app.pr_status {

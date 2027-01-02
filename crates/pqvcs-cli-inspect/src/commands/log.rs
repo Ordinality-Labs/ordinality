@@ -58,6 +58,7 @@ use crate::term::{
 use crate::trust::TrustStore;
 use crate::wc::tree::TreeCache;
 
+mod emit;
 mod follow;
 mod format;
 mod git_lookup;
@@ -67,6 +68,8 @@ mod shortlog;
 mod stream;
 mod template;
 
+#[cfg(test)]
+use emit::empty_revisions_output;
 use follow::{follow_rename_details_map, matches_paths, revision_file_details, FollowRevInfo};
 use line_range::{parse_line_range_spec, LineRangeRevInfo, LineRangeSpec};
 use template::LOG_AFTER_HELP;
@@ -264,6 +267,9 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         paths: &paths,
         line_ranges: &line_ranges,
     };
+    if ctx.is_json() {
+        return listing.stream_revisions_json(&query, ctx);
+    }
     let mut writer: pqvcs_cli_runtime::term::PagedWriter = ctx.paged_writer();
     listing.stream_revisions(&query, &mut |chunk| writer.write_chunk(chunk))?;
     writer.finish()
@@ -544,6 +550,15 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// `--no-graph`.
     #[cfg(test)]
     fn revisions(&mut self, query: &RevisionQuery<'_>) -> Result<String, CliError> {
+        if query.json {
+            let buf = pqvcs_cli_runtime::run_context::OutputBuffer::new();
+            let ctx = RunContext::without_directory(self.presentation).with_output_buffers(
+                buf.clone(),
+                pqvcs_cli_runtime::run_context::OutputBuffer::new(),
+            );
+            self.stream_revisions_json(query, &ctx)?;
+            return Ok(String::from_utf8_lossy(&buf.take_bytes()).into_owned());
+        }
         let mut out = String::new();
         self.stream_revisions(query, &mut |chunk| {
             out.push_str(chunk);
@@ -566,18 +581,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         line_range_info: Option<&HashMap<ObjectId, LineRangeRevInfo>>,
     ) -> Result<String, CliError> {
         if query.shortlog {
-            return self.render_shortlog(ordered, changes, query);
-        }
-        if query.json {
-            return self.render_revisions_json(
-                ordered,
-                effective_parents,
-                changes,
-                view,
-                query,
-                follow_info,
-                line_range_info,
-            );
+            return Ok(self.render_shortlog_text_output(ordered, changes, query));
         }
 
         let want_line_range_patch = line_range_info.is_some() && !query.no_patch;
@@ -1044,17 +1048,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     pub(crate) fn change(&self, id: &ObjectId) -> Result<Change, CliError> {
         let bytes = self.store.get(id)?;
         Ok(Change::decode(&bytes).map_err(KernelError::from)?)
-    }
-}
-
-fn empty_revisions_output(query: &RevisionQuery<'_>) -> String {
-    if query.shortlog {
-        return shortlog::empty_shortlog_output(query.json);
-    }
-    if query.json {
-        json_output::empty_revisions_json()
-    } else {
-        empty_format_output(query.format, super::log_export::ExportMode::Log)
     }
 }
 
