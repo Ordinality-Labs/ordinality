@@ -645,6 +645,19 @@ fn write_error_envelope_into<S: JsonSink>(
     writer.out.push_str("}}\n");
 }
 
+/// Stream one minified, newline-terminated JSON success envelope into a custom
+/// [`JsonSink`] and return the sink.
+pub fn write_success_envelope_to_sink<S: JsonSink>(
+    sink: S,
+    schema: &str,
+    command: &str,
+    write_data: impl FnOnce(&mut JsonWriter<S>),
+) -> S {
+    let mut writer = JsonWriter { out: sink };
+    write_success_envelope_into(&mut writer, schema, command, write_data);
+    writer.out
+}
+
 /// Format one minified, newline-terminated JSON success envelope by streaming
 /// the `data` payload directly into a pre-sized buffer.
 pub fn success_envelope_stream(
