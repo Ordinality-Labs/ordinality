@@ -103,10 +103,12 @@ pub struct OpDiffArgs {
 }
 
 /// Arguments of `ord op restore`.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct OpRestoreArgs {
     /// Operation to restore (`Op_ID` hex prefix, optional `<alg>:` prefix, or `@` for latest).
     pub op: String,
+    /// Apply the restore without prompting for confirmation.
+    pub yes: bool,
     /// Show what restoring this operation would change without modifying the repository or working copy.
     pub dry_run: bool,
     /// Allow restore during an active Git operation (overrides the Git-operation guard).
@@ -116,6 +118,9 @@ pub struct OpRestoreArgs {
     /// Show unified diff patches for the restore preview or summary.
     pub patch: bool,
 }
+
+#[cfg(any(test, debug_assertions))]
+pub use super::op_restore::op_restore_with_terminal_and_input_for_test;
 
 /// Dispatches an `ord op` subcommand.
 pub fn op(command: &OpCommand, ctx: &RunContext) -> Result<(), CliError> {

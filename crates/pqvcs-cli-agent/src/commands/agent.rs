@@ -74,6 +74,8 @@ use review::agent_review;
 #[cfg(any(test, debug_assertions))]
 pub use review::agent_review_with_terminal_and_input_for_test;
 use rollback::agent_rollback;
+#[cfg(any(test, debug_assertions))]
+pub use rollback::agent_rollback_with_terminal_and_input_for_test;
 use scope::{
     build_delegation_patterns, delegation_scope_patterns, write_scope_json, write_scope_lines,
 };
@@ -1265,13 +1267,7 @@ fn run_timeline(
                 .get(rev)
                 .ok()
                 .and_then(|bytes| Change::decode(&bytes).ok())
-                .and_then(|change| {
-                    if change.description.is_empty() {
-                        None
-                    } else {
-                        Some(change.description)
-                    }
-                }),
+                .and_then(|change| (!change.description.is_empty()).then_some(change.description)),
             None => None,
         };
         entries.push(TimelineEntry {

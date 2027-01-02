@@ -36,10 +36,8 @@ pub mod bisect {
 
     /// Refuses a mutating command while `.ord/bisect-state.json` is active.
     ///
-    /// If `.ord/bisect-state.json` exists on disk but is non-regular, oversized,
-    /// non-UTF-8, or malformed JSON, returns [`CliError::CorruptLocalMetadata`]
-    /// so users get actionable recovery guidance rather than a failing
-    /// `ord bisect reset` hint.
+    /// Returns [`CliError::CorruptLocalMetadata`] if `.ord/bisect-state.json`
+    /// is non-regular, oversized, non-UTF-8, or malformed JSON.
     pub fn refuse_bisect_in_progress(repo: &Repo) -> Result<(), CliError> {
         if validate_state_file(repo)? {
             return Err(CliError::BisectInProgress);
@@ -239,6 +237,7 @@ pub mod log_graph;
 pub mod log_helpers;
 pub mod mergetool;
 pub mod rebase_state;
+pub mod recovery_confirm;
 pub mod restore_paths;
 pub mod run_meta;
 pub mod save_helpers;

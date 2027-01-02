@@ -443,6 +443,8 @@ pub(super) fn build_agent_rollback_args(
     }
     if opt_bool(map, "dry_run")? {
         out.push("--dry-run".to_owned());
+    } else {
+        out.push("--yes".to_owned());
     }
     if opt_bool(map, "force")? {
         out.push("--force".to_owned());

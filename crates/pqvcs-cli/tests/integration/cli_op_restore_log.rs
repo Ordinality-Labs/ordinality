@@ -204,7 +204,7 @@ fn op_restore_dry_run_and_live_render_styled_feedback_deltas_stat_patch_and_resp
     // branch deltas, and diffstat/patch preview.
     let live_colored = ok(
         ord.run_in_process([
-            "--color", "always", "op", "restore", &save_a_id, "--stat", "-p",
+            "--color", "always", "op", "restore", &save_a_id, "--yes", "--stat", "-p",
         ]),
         "live op restore --stat -p colored",
     );
@@ -235,7 +235,15 @@ fn op_restore_dry_run_and_live_render_styled_feedback_deltas_stat_patch_and_resp
         .unwrap();
     let branch_op_id = short_op_id(&branch_op);
     let live_plain = ok(
-        ord.run_in_process(["--color", "never", "op", "restore", &branch_op_id, "--stat"]),
+        ord.run_in_process([
+            "--color",
+            "never",
+            "op",
+            "restore",
+            &branch_op_id,
+            "--yes",
+            "--stat",
+        ]),
         "live op restore --stat plain",
     );
     assert!(!live_plain.contains('\x1b'), "{live_plain:?}");
@@ -715,7 +723,7 @@ fn op_restore_dirty_workspace_snapshots_records_metadata_and_wraps_pre_record_er
 
     // Now restore save_a and verify OP_RESTORE metadata and working-copy files.
     ok(
-        ord.run_in_process(["op", "restore", &save_a_id]),
+        ord.run_in_process(["op", "restore", &save_a_id, "--yes"]),
         "op restore",
     );
     let ops_after_restore = inspect_ops(&ord);

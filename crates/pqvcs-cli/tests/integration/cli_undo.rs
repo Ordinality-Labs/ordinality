@@ -217,7 +217,7 @@ fn undo_op_restores_the_view_before_the_named_operation() {
     snapshot(&ord);
 
     let prefix = op_prefix(&second.op);
-    let out = ord.run_in_process(["undo", "--op", &prefix]);
+    let out = ord.run_in_process(["undo", "--op", &prefix, "--yes"]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -277,7 +277,7 @@ fn undo_op_accepts_the_hash_algorithm_prefix_and_refuses_bad_or_unknown_prefixes
     }
 
     let algorithm_prefixed = format!("sha384:{prefix}");
-    let out = ord.run_in_process(["undo", "--op", &algorithm_prefixed]);
+    let out = ord.run_in_process(["undo", "--op", &algorithm_prefixed, "--yes"]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -333,7 +333,7 @@ fn undoing_an_undo_is_a_redo_and_the_next_undo_targets_the_redone_operation() {
     assert_eq!(read_work(&ord, "a.txt"), b"one");
     let first_undo = inspect(&ord, |_, idx| idx.ops().last().unwrap().op_id.clone());
     let prefix = op_prefix(&first_undo);
-    let out = ord.run_in_process(["undo", "--op", &prefix]);
+    let out = ord.run_in_process(["undo", "--op", &prefix, "--yes"]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -642,7 +642,7 @@ fn undo_op_dry_run_includes_unsaved_files_without_mutation() {
     assert_eq!(ord_store_snapshot(&ord), state_before);
 
     // Real `ord undo --op` overwrites a.txt and removes unsaved.txt.
-    let real = ord.run_in_process(["undo", "--op", op2_prefix]);
+    let real = ord.run_in_process(["undo", "--op", op2_prefix, "--yes"]);
     assert_eq!(
         real.status.code(),
         Some(0),

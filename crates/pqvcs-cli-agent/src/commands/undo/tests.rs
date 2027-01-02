@@ -401,10 +401,16 @@ fn undo_and_redo_args_accept_stat_and_patch_across_modes() {
 
     let cases: &[(&[&str], bool, bool)] = &[
         (&["undo", "--stat"], true, false),
+        (&["undo", "--yes"], false, false),
+        (&["undo", "-y", "--stat"], true, false),
         (&["undo", "--patch"], false, true),
         (&["undo", "-p"], false, true),
         (&["undo", "--stat", "-p"], true, true),
-        (&["undo", "--op", "abcd", "--stat", "--patch"], true, true),
+        (
+            &["undo", "--op", "abcd", "--yes", "--stat", "--patch"],
+            true,
+            true,
+        ),
         (
             &["undo", "--op", "abcd", "--selective", "--stat", "-p"],
             true,

@@ -92,7 +92,7 @@ fn op_restore_dry_run_is_read_only_and_restore_appends_verified_forward_op() {
 
     // Real restore appends a signed forward OP_RESTORE and restores target.output_view.
     let restored = ok(
-        ord.run_in_process(["op", "restore", &save_a_id]),
+        ord.run_in_process(["op", "restore", &save_a_id, "--yes"]),
         "op restore",
     );
     assert!(restored.contains("restored operation"), "{restored}");
@@ -176,7 +176,7 @@ fn op_restore_json_emits_envelope_for_dry_run_and_apply_with_branch_deltas() {
     );
 
     let apply_out = ok(
-        ord.run_in_process(["--json", "op", "restore", &save_a_id]),
+        ord.run_in_process(["--json", "op", "restore", &save_a_id, "--yes"]),
         "op restore --json",
     );
     assert!(

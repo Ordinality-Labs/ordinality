@@ -220,6 +220,8 @@ pub(super) fn build_op_restore_args(
     let mut out = vec!["op".to_owned(), "restore".to_owned()];
     if opt_bool(map, "dry_run")? {
         out.push("--dry-run".to_owned());
+    } else {
+        out.push("--yes".to_owned());
     }
     if opt_bool(map, "force")? {
         out.push("--force".to_owned());

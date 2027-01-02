@@ -301,6 +301,12 @@ impl clap::Args for OpRestoreArgs {
     fn augment_args(cmd: clap::Command) -> clap::Command {
         let mut cmd = cmd;
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("op").required(true).value_name("OP").help("Operation to restore (`Op_ID` hex prefix, optional `<alg>:` prefix, or `@` for latest)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("yes")
+                .short('y')
+                .long("yes")
+                .help("Apply the restore without prompting for confirmation"),
+        );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Show what restoring this operation would change without modifying the repository or working copy"));
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::flag("force")
@@ -336,6 +342,7 @@ impl clap::FromArgMatches for OpRestoreArgs {
     fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
         Ok(Self {
             op: pqvcs_cli_runtime::cli_args::take_req(matches, "op")?,
+            yes: pqvcs_cli_runtime::cli_args::take_flag(matches, "yes"),
             dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
             force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
             stat: pqvcs_cli_runtime::cli_args::take_flag(matches, "stat"),

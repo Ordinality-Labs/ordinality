@@ -317,6 +317,8 @@ pub(crate) fn build_op_restore_args(op: &str, dry_run: bool) -> Vec<String> {
     let mut args = vec!["op".to_owned(), "restore".to_owned()];
     if dry_run {
         args.push("--dry-run".to_owned());
+    } else {
+        args.push("--yes".to_owned());
     }
     args.push("--".to_owned());
     args.push(op.to_owned());
