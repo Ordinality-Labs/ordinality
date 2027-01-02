@@ -472,6 +472,16 @@ fn renders_sanitized_changed_files_summary_empty_and_error_states() {
         "rendered:\n{rendered_empty}"
     );
 
+    // Loading state renders compact single-line header.
+    app.log_stat_preview = LogStatPreview::Loading {
+        revision: "rev_render5678".to_owned(),
+    };
+    let loading_rendered = render_text(&app, 120, 20);
+    assert!(
+        loading_rendered.contains("Changed Files: Loading..."),
+        "loading:\n{loading_rendered}"
+    );
+
     // Error state sanitizes message.
     app.request_log_stat("rev_render5678".to_owned());
     let err_id = app.latest_log_stat_req.unwrap();

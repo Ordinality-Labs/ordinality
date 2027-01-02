@@ -210,19 +210,6 @@ fn append_log_stat_lines<'a>(
                 }
             }
         }
-        LogStatPreview::Loading { revision } if revision == selected_revision => {
-            detail_lines.push(Line::from(""));
-            detail_lines.push(Line::from(Span::styled(
-                "Changed Files:",
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            )));
-            detail_lines.push(Line::from(Span::styled(
-                "  Loading changed files...",
-                Style::default().fg(theme.muted),
-            )));
-        }
         LogStatPreview::Error { revision, message } if revision == selected_revision => {
             detail_lines.push(Line::from(""));
             detail_lines.push(Line::from(Span::styled(
@@ -236,18 +223,21 @@ fn append_log_stat_lines<'a>(
                 Style::default().fg(theme.error),
             )));
         }
-        _ if app.is_log_stat_loading() => {
+        _ if matches!(
+            &app.log_stat_preview,
+            LogStatPreview::Loading { revision } if revision == selected_revision
+        ) || app.is_log_stat_loading() =>
+        {
             detail_lines.push(Line::from(""));
-            detail_lines.push(Line::from(Span::styled(
-                "Changed Files:",
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            )));
-            detail_lines.push(Line::from(Span::styled(
-                "  Loading changed files...",
-                Style::default().fg(theme.muted),
-            )));
+            detail_lines.push(Line::from(vec![
+                Span::styled(
+                    "Changed Files: ",
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("Loading...", Style::default().fg(theme.muted)),
+            ]));
         }
         _ => {}
     }
