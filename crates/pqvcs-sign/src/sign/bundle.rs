@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex};
 
 use pqvcs_kernel::artifact::{
     verify_artifact_with_parsed_key, ArtifactDigest, ParsedVerifyKey, SignatureFile, VerifyScratch,
@@ -36,12 +36,12 @@ use super::tlog_batch::{
     TlogSubmissionOutcome,
 };
 
-struct StagedBundle {
-    tmp: PathBuf,
-    digest: String,
+pub(super) struct StagedBundle {
+    pub(super) tmp: PathBuf,
+    pub(super) digest: String,
 }
 
-enum BundleWorkerItem {
+pub(super) enum BundleWorkerItem {
     /// `tlog_url` is unset: `.pqbundle` temp file was staged by the worker.
     Staged(StagedBundle),
     /// `tlog_url` is set: `.pqsig` was signed, self-verified, and dispatched
@@ -277,49 +277,21 @@ fn sign_bundles_batch<'a>(
             }
         }
         Some(outcomes) => {
-            for ((i, bp), (stage_result, tlog_result)) in plans
-                .iter()
-                .enumerate()
-                .zip(worker_items.into_iter().zip(outcomes))
-            {
-                let (digest, sig_bytes) = match stage_result {
-                    Ok(BundleWorkerItem::AwaitingTlog { digest, sig_bytes }) => (digest, sig_bytes),
-                    Ok(BundleWorkerItem::Staged(item)) => {
-                        let _ = fs::remove_file(&item.tmp);
-                        failed_at = Some((
-                            i,
-                            ToolError::Bundle("unexpected pre-staged bundle item".to_owned()),
-                        ));
-                        break;
-                    }
+            let workers = bundle_worker_count(plans.len());
+            let staged_tlog = stage_tlog_bundles_with_workers(
+                plans,
+                worker_items,
+                outcomes,
+                base_vm,
+                defer_file_sync,
+                workers,
+            );
+            let mut iter = plans.iter().enumerate().zip(staged_tlog);
+            while let Some(((i, bp), stage_result)) = iter.next() {
+                match stage_result {
+                    Ok(item) => valid_prefix.push((i, bp, item)),
                     Err(e) => {
-                        failed_at = Some((i, e));
-                        break;
-                    }
-                };
-                let (proof_json, _verified) = match tlog_result {
-                    Ok(res) => res,
-                    Err(e) => {
-                        failed_at = Some((i, e));
-                        break;
-                    }
-                };
-                let proof_val = match parse_json(&proof_json) {
-                    Ok(val) => val,
-                    Err(e) => {
-                        failed_at = Some((
-                            i,
-                            ToolError::Bundle(format!("invalid tlog proof JSON: {e}")),
-                        ));
-                        break;
-                    }
-                };
-                let mut vm = base_vm.clone();
-                vm.tlog_proof = Some(proof_val);
-                let bundle = PqBundle::from_signature(sig_bytes, vm);
-                match stage_bundle_file(&bp.plan, &bundle.to_json_string(), defer_file_sync) {
-                    Ok(tmp) => valid_prefix.push((i, bp, StagedBundle { tmp, digest })),
-                    Err(e) => {
+                        cleanup_staged_bundles(iter.filter_map(|(_, res)| res.ok()));
                         failed_at = Some((i, e));
                         break;
                     }
@@ -480,6 +452,14 @@ fn sign_bundles_batch<'a>(
     Ok(())
 }
 
+fn bundle_worker_count(item_count: usize) -> usize {
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(item_count)
+        .max(1)
+}
+
 fn stage_bundle_batch(
     plans: &[BatchPlan<'_>],
     key: &dyn SignerBackend,
@@ -489,11 +469,7 @@ fn stage_bundle_batch(
     tlog: Option<TlogPipeline<'_>>,
     defer_file_sync: bool,
 ) -> BundleStageOutput {
-    let workers = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1)
-        .min(plans.len())
-        .max(1);
+    let workers = bundle_worker_count(plans.len());
     let order = lpt_order(plans.iter().map(|bp| bp.size));
     let next = AtomicUsize::new(0);
     let (worker_results, tlog_outcomes) = std::thread::scope(|scope| {
@@ -711,4 +687,102 @@ fn cleanup_staged_bundles(items: impl IntoIterator<Item = StagedBundle>) {
     for item in items {
         let _ = fs::remove_file(&item.tmp);
     }
+}
+
+pub(super) fn stage_tlog_bundles_with_workers(
+    plans: &[BatchPlan<'_>],
+    worker_items: Vec<Result<BundleWorkerItem, ToolError>>,
+    outcomes: Vec<TlogSubmissionOutcome>,
+    base_vm: &BundleVerificationMaterial,
+    defer_file_sync: bool,
+    workers: usize,
+) -> Vec<Result<StagedBundle, ToolError>> {
+    let jobs: Vec<_> = plans
+        .iter()
+        .enumerate()
+        .zip(worker_items.into_iter().zip(outcomes))
+        .map(|((orig_idx, bp), (stage_res, tlog_res))| (orig_idx, &bp.plan, stage_res, tlog_res))
+        .collect();
+    let total = jobs.len();
+    let workers = workers.min(total).max(1);
+    if workers <= 1 {
+        return jobs
+            .into_iter()
+            .map(|(_, p, s, t)| stage_one_tlog_bundle(p, s, t, base_vm, defer_file_sync))
+            .collect();
+    }
+
+    let queue = Mutex::new(jobs.into_iter());
+    let run_worker = || {
+        let mut local = Vec::new();
+        while let Some((orig_idx, plan, stage_res, tlog_res)) =
+            queue.lock().ok().and_then(|mut guard| guard.next())
+        {
+            let res = stage_one_tlog_bundle(plan, stage_res, tlog_res, base_vm, defer_file_sync);
+            local.push((orig_idx, res));
+        }
+        local
+    };
+
+    let worker_results = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers.saturating_sub(1))
+            .map(|_| scope.spawn(run_worker))
+            .collect();
+        let mut all = Vec::with_capacity(workers);
+        all.push(run_worker());
+        for handle in handles {
+            match handle.join() {
+                Ok(res) => all.push(res),
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+        all
+    });
+
+    let mut slots: Vec<Option<Result<StagedBundle, ToolError>>> =
+        std::iter::repeat_with(|| None).take(total).collect();
+    for batch in worker_results {
+        for (orig_idx, outcome) in batch {
+            if let Some(slot) = slots.get_mut(orig_idx) {
+                *slot = Some(outcome);
+            }
+        }
+    }
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.unwrap_or_else(|| {
+                Err(ToolError::Bundle(
+                    "tlog bundle staging worker did not produce a result".to_owned(),
+                ))
+            })
+        })
+        .collect()
+}
+
+fn stage_one_tlog_bundle(
+    plan: &Plan<'_>,
+    stage_result: Result<BundleWorkerItem, ToolError>,
+    tlog_result: TlogSubmissionOutcome,
+    base_vm: &BundleVerificationMaterial,
+    defer_file_sync: bool,
+) -> Result<StagedBundle, ToolError> {
+    let (digest, sig_bytes) = match stage_result {
+        Ok(BundleWorkerItem::AwaitingTlog { digest, sig_bytes }) => (digest, sig_bytes),
+        Ok(BundleWorkerItem::Staged(item)) => {
+            let _ = fs::remove_file(&item.tmp);
+            return Err(ToolError::Bundle(
+                "unexpected pre-staged bundle item".to_owned(),
+            ));
+        }
+        Err(e) => return Err(e),
+    };
+    let (proof_json, _verified) = tlog_result?;
+    let proof_val = parse_json(&proof_json)
+        .map_err(|e| ToolError::Bundle(format!("invalid tlog proof JSON: {e}")))?;
+    let mut vm = base_vm.clone();
+    vm.tlog_proof = Some(proof_val);
+    let bundle = PqBundle::from_signature(sig_bytes, vm);
+    let tmp = stage_bundle_file(plan, &bundle.to_json_string(), defer_file_sync)?;
+    Ok(StagedBundle { tmp, digest })
 }

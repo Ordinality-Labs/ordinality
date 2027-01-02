@@ -29,6 +29,8 @@ fn compact_title(title: &str) -> String {
         .replace("Conflict File ", "")
         .replace("Conflict Side for File", "Side")
         .replace("Conflict ", "")
+        .replace("Next Hunk", "Next")
+        .replace("Previous Hunk", "Prev")
         .replace("Toggle Live Watch Stream", "Watch")
         .replace("Toggle Watch Filter", "Filter")
         .replace("Clear Watch Events", "Clear")
@@ -39,6 +41,17 @@ fn compact_title(title: &str) -> String {
         .replace(" Selected PR", " PR")
         .replace(" Pull Request", " PR")
         .replace(" Readiness", "")
+        .replace("Cycle Detail View", "View")
+        .replace("View Diff", "Diff")
+        .replace("View Review Threads", "Threads")
+        .replace("Submit Review", "Review")
+        .replace("Reply to Selected Thread", "Reply")
+        .replace("Resolve / Unresolve Selected Thread", "Resolve")
+        .replace("Mark Ready / Draft", "Ready/Draft")
+        .replace("Run Check", "Check")
+        .replace("Checkout PR", "Checkout")
+        .replace("Create PR", "Create")
+        .replace("Merge PR", "Merge")
         .replace(" Winning Run", "")
         .replace(" Two Runs", "")
         .replace(" Dead Run", "")
@@ -195,7 +208,7 @@ impl Keymap {
         self.format_catalog_chunks("Agents", "Agents", 6, &mut lines);
         self.format_catalog_chunks("Workspaces", "Workspaces", 5, &mut lines);
         self.format_catalog_chunks("Remote & Git", "Remote", 5, &mut lines);
-        self.format_catalog_chunks("Pull Requests", "PRs", 5, &mut lines);
+        self.format_catalog_chunks("Pull Requests", "PRs", 6, &mut lines);
 
         // Pin tools/clipboard, mouse, error inspector, and quit at the bottom of the help overlay.
         lines.push(row(

@@ -40,15 +40,14 @@ from typing import Any
 
 try:
     from scripts.automation import (
-        site_audit,
-        storefront_token_diagnostics,
-        storefront_workflow_runs,
+        production_site_env, site_audit, storefront_token_diagnostics, storefront_workflow_runs,
     )
     from scripts.automation.github_api import (
         github_api_get_paginated as _github_api_get_paginated,
         github_api_request_with_headers,
     )
 except ModuleNotFoundError:
+    import production_site_env  # type: ignore[no-redef]
     import site_audit  # type: ignore[no-redef]
     import storefront_token_diagnostics  # type: ignore[no-redef]
     import storefront_workflow_runs  # type: ignore[no-redef]
@@ -856,6 +855,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     drift.extend(find_contact_email_mx_drift())
     drift.extend(site_audit.find_site_drift(check_live=True))
+    drift.extend(production_site_env.find_production_site_env_drift(repo=args.repo, token=token, api_url=base))
 
     branch_summary_path: Path | None = None
     if args.branch_report_dir is not None and (
