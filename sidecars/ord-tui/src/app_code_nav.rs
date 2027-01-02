@@ -194,11 +194,27 @@ impl App {
         match_chars: usize,
     ) {
         let viewport = usize::from(self.viewport_height.get().max(1));
-        let (match_row, total_rows, is_split_diff) = if tab == Tab::Diff {
+        let (match_row, total_rows, is_split_view) = if tab == Tab::Diff {
             let width = self.diff_right_pane_inner_width();
             let projected = crate::ui_diff::project_selected_diff_patch(self, &self.theme, width);
             let is_split =
                 projected.effective_layout == crate::ui_diff_split::EffectiveDiffLayout::SideBySide;
+            if projected.paragraph_wrap {
+                let prefix = m.line.min(projected.lines.len());
+                let row = crate::ui_modals::wrapped_lines_rows(&projected.lines[..prefix], width);
+                let total = row.saturating_add(crate::ui_modals::wrapped_lines_rows(
+                    &projected.lines[prefix..],
+                    width,
+                ));
+                (row, total, is_split)
+            } else {
+                (m.line, projected.lines.len(), is_split)
+            }
+        } else if tab == Tab::Conflicts {
+            let width = self.diff_right_pane_inner_width();
+            let projected = crate::ui_conflicts::project_conflict_preview(self, &self.theme, width);
+            let is_split = projected.effective_layout
+                == crate::ui_conflicts_split::EffectiveConflictLayout::SideBySide;
             if projected.paragraph_wrap {
                 let prefix = m.line.min(projected.lines.len());
                 let row = crate::ui_modals::wrapped_lines_rows(&projected.lines[..prefix], width);
@@ -229,7 +245,10 @@ impl App {
             self.blame_line_selected = m.line.min(self.blame.lines.len().saturating_sub(1));
         }
 
-        if !self.wrap_code && !is_split_diff && matches!(tab, Tab::Diff | Tab::Blame) {
+        if !self.wrap_code
+            && !is_split_view
+            && matches!(tab, Tab::Diff | Tab::Blame | Tab::Conflicts)
+        {
             let pane_width = self
                 .mouse
                 .layout
@@ -239,6 +258,7 @@ impl App {
             let hscroll_slot = match tab {
                 Tab::Diff => &mut self.diff_hscroll,
                 Tab::Blame => &mut self.blame_hscroll,
+                Tab::Conflicts => &mut self.conflict_hscroll,
                 _ => return,
             };
             let cur_h = usize::from(*hscroll_slot);
@@ -262,6 +282,7 @@ impl App {
         match self.active_tab {
             Tab::Diff => Some(&mut self.diff_hscroll),
             Tab::Blame => Some(&mut self.blame_hscroll),
+            Tab::Conflicts => Some(&mut self.conflict_hscroll),
             _ => None,
         }
     }
@@ -273,9 +294,10 @@ impl App {
         if let Some(hscroll) = self.active_hscroll_mut() {
             *hscroll = hscroll.saturating_sub(HSCROLL_STEP);
         }
-        if self.active_tab == Tab::Diff && self.diff_layout == crate::config::DiffLayout::SideBySide
+        if matches!(self.active_tab, Tab::Diff | Tab::Conflicts)
+            && self.diff_layout == crate::config::DiffLayout::SideBySide
         {
-            self.refresh_pane_search_on_content_change(Tab::Diff);
+            self.refresh_pane_search_on_content_change(self.active_tab);
         }
     }
 
@@ -286,9 +308,10 @@ impl App {
         if let Some(hscroll) = self.active_hscroll_mut() {
             *hscroll = hscroll.saturating_add(HSCROLL_STEP);
         }
-        if self.active_tab == Tab::Diff && self.diff_layout == crate::config::DiffLayout::SideBySide
+        if matches!(self.active_tab, Tab::Diff | Tab::Conflicts)
+            && self.diff_layout == crate::config::DiffLayout::SideBySide
         {
-            self.refresh_pane_search_on_content_change(Tab::Diff);
+            self.refresh_pane_search_on_content_change(self.active_tab);
         }
     }
 
@@ -296,9 +319,10 @@ impl App {
         if let Some(hscroll) = self.active_hscroll_mut() {
             *hscroll = 0;
         }
-        if self.active_tab == Tab::Diff && self.diff_layout == crate::config::DiffLayout::SideBySide
+        if matches!(self.active_tab, Tab::Diff | Tab::Conflicts)
+            && self.diff_layout == crate::config::DiffLayout::SideBySide
         {
-            self.refresh_pane_search_on_content_change(Tab::Diff);
+            self.refresh_pane_search_on_content_change(self.active_tab);
         }
     }
 
@@ -306,8 +330,11 @@ impl App {
         self.wrap_code = !self.wrap_code;
         self.clear_cached_pane_scroll_bounds();
         self.resync_diff_scroll_after_wrap_toggle();
+        self.resync_conflict_scroll_after_layout_change();
         if self.active_tab == Tab::Diff {
             self.refresh_pane_search_on_content_change(Tab::Diff);
+        } else if self.active_tab == Tab::Conflicts {
+            self.refresh_pane_search_on_content_change(Tab::Conflicts);
         } else if self.active_tab == Tab::Blame {
             self.ensure_blame_line_visible();
         }
@@ -316,10 +343,19 @@ impl App {
     pub(crate) fn toggle_diff_layout(&mut self) {
         self.diff_layout = self.diff_layout.toggle();
         self.diff_hscroll = 0;
+        self.conflict_hscroll = 0;
         self.clear_cached_pane_scroll_bounds();
         self.resync_diff_scroll_after_wrap_toggle();
-        self.refresh_pane_search_on_content_change(Tab::Diff);
-        self.set_info(format!("diff layout: {}", self.diff_layout.label()));
+        self.resync_conflict_scroll_after_layout_change();
+        if matches!(self.active_tab, Tab::Diff | Tab::Conflicts) {
+            self.refresh_pane_search_on_content_change(self.active_tab);
+        }
+        let prefix = if self.active_tab == Tab::Conflicts {
+            "conflict layout"
+        } else {
+            "diff layout"
+        };
+        self.set_info(format!("{prefix}: {}", self.diff_layout.label()));
     }
 
     /// Returns the currently selected blame line in the right pane, if any.

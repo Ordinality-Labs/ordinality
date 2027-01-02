@@ -60,6 +60,8 @@ mod toml_parse;
 pub mod ui;
 mod ui_blame;
 mod ui_conflicts;
+mod ui_conflicts_parse;
+mod ui_conflicts_split;
 mod ui_detail_lines;
 mod ui_diff;
 mod ui_diff_cells;

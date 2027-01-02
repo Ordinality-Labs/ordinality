@@ -22,16 +22,39 @@ fn append_wc_change_lines(lines: &mut Vec<String>, changes: &[UndoFilePlan]) {
 
 impl App {
     pub(crate) fn conflict_block_scroll_offsets(&self) -> Vec<u16> {
-        let Some(entry) = self.conflict_preview.as_ref() else {
-            return Vec::new();
-        };
-        let right_pane = self.mouse.layout.borrow().right_pane;
-        if let Some(area) = right_pane {
-            let inner_width = area.width.saturating_sub(2).max(1);
-            crate::ui_conflicts::conflict_block_wrapped_offsets(self, inner_width)
-        } else {
-            crate::ui_conflicts::conflict_block_offsets(entry)
+        let width = self.diff_right_pane_inner_width();
+        crate::ui_conflicts::project_conflict_preview(self, &self.theme, width).hunk_row_offsets
+    }
+
+    pub(crate) fn conflict_rendered_line_count(&self) -> usize {
+        let width = self.diff_right_pane_inner_width();
+        crate::ui_conflicts::project_conflict_preview(self, &self.theme, width)
+            .lines
+            .len()
+            .max(1)
+    }
+
+    pub(crate) fn resync_conflict_scroll_after_layout_change(&mut self) {
+        if self.active_tab != crate::app::Tab::Conflicts {
+            return;
         }
+        let width = self.diff_right_pane_inner_width();
+        let projected = crate::ui_conflicts::project_conflict_preview(self, &self.theme, width);
+        let total_rows = if projected.paragraph_wrap {
+            crate::ui_modals::wrapped_lines_rows(&projected.lines, width)
+        } else {
+            projected.lines.len().max(1)
+        };
+        let viewport = usize::from(self.viewport_height.get().max(1));
+        let max_scroll = u16::try_from(total_rows.saturating_sub(viewport)).unwrap_or(u16::MAX);
+        if projected.hunk_row_offsets.is_empty() {
+            self.conflict_scroll = self.conflict_scroll.min(max_scroll);
+            return;
+        }
+        let idx = self
+            .conflict_hunk_selected
+            .min(projected.hunk_row_offsets.len() - 1);
+        self.conflict_scroll = projected.hunk_row_offsets[idx].min(max_scroll);
     }
 
     fn scroll_to_conflict_hunk(&mut self, target_idx: usize) {
