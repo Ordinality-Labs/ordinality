@@ -5,6 +5,12 @@ config:
   ordinality-infra:spannerConfig: regional-us-central1
   ordinality-infra:budgetAmountUsd: "10"
   ordinality-infra:billingAccountId: 0128D6-5A1E26-C741E7
+  # Keep pqvcs-billing-service Cloud Run, Artifact Registry, GCS, Secret Manager, and DNS
+  # decoupled from SpannerCG/Stitch WIF provisioning. Set to "true" only when deploying billing.
+  ordinality-infra:manageBillingService: "false"
+  # Operator-configured WIF & Stitch keys (set via `pulumi config set`, never commit secrets):
+  #   pulumi config set wifPoolName projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL_ID>
+  #   pulumi config set stitchApiUrl https://<YOUR_STITCH_INGESTION_HOST>/v1/snapshots
   gcp:billingProject: ordinality-spannercg
   gcp:userProjectOverride: "true"
 environment:

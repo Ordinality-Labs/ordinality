@@ -492,7 +492,7 @@ jobs:
           SPANNERCG_SPANNER_BACKEND: cloud
           SPANNERCG_SPANNER_PROJECT: ${{ vars.SPANNERCG_PROJECT || 'ordinality-spannercg' }}
           SPANNERCG_SPANNER_INSTANCE: ${{ vars.SPANNERCG_INSTANCE || 'spannercg-free' }}
-          SPANNERCG_SPANNER_DATABASE: ${{ vars.SPANNERCG_DATABASE || '' }}
+          SPANNERCG_DATABASE_OVERRIDE: ${{ vars.SPANNERCG_DATABASE }}
           SPANNERCG_REGISTRY_REPO_ID: ${{ vars.SPANNERCG_REPO_ID || 'Ordinality-Labs/ordinality' }}
           SPANNERCG_REPO_ID: ${{ vars.SPANNERCG_REPO_ID || 'Ordinality-Labs/ordinality' }}
           SPANNERCG_IGNORE_FILE: ${{ vars.SPANNERCG_IGNORE_FILE || '.spannercgignore' }}
@@ -500,6 +500,9 @@ jobs:
           SPANNER_DISABLE_BUILTIN_METRICS: 'true'
         run: |
           set -euo pipefail
+          if [[ -n "${SPANNERCG_DATABASE_OVERRIDE:-}" ]]; then
+            export SPANNERCG_SPANNER_DATABASE="${SPANNERCG_DATABASE_OVERRIDE}"
+          fi
           trap 'rm -f "${GOOGLE_GHA_CREDS_PATH:-}"' EXIT
           scip_dir="${RUNNER_TEMP}/scip-indexes"
           for expected_scip in \

@@ -195,11 +195,13 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             ".spannercgignore",
             "HAS_WIF_INDEX_SA: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' }}",
             "service_account: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT }}",
-            "SPANNERCG_SPANNER_DATABASE: ${{ vars.SPANNERCG_DATABASE || '' }}",
+            "SPANNERCG_DATABASE_OVERRIDE: ${{ vars.SPANNERCG_DATABASE }}",
+            'export SPANNERCG_SPANNER_DATABASE="${SPANNERCG_DATABASE_OVERRIDE}"',
             "SPANNERCG_REGISTRY_REPO_ID: ${{ vars.SPANNERCG_REPO_ID || 'Ordinality-Labs/ordinality' }}",
             "SPANNER_DISABLE_BUILTIN_METRICS: 'true'",
         ):
             self.assertIn(expected, wf_text)
+        self.assertNotIn("SPANNERCG_SPANNER_DATABASE: ${{ vars.SPANNERCG_DATABASE || '' }}", wf_text)
         self.assertNotIn("rustup component add rust-analyzer", wf_text)
         self.assertNotIn("npx --yes", wf_text)
         self.assertLess(
