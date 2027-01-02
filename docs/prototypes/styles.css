@@ -89,16 +89,6 @@ pre,
   padding: 0 var(--space-3);
 }
 
-.topbar-left {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-3);
-  min-height: 48px;
-  height: auto;
-  min-width: 0;
-}
-
 .brand {
   font-size: var(--text-lg);
   line-height: 1.375;
@@ -147,29 +137,6 @@ pre,
   background: transparent;
 }
 
-.topbar-right {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.repo-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  padding: var(--space-1) var(--space-2);
-  background: var(--surface-low);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  line-height: 1.45;
-  color: var(--ink);
-  white-space: nowrap;
-}
-
 .icon-btn {
   display: inline-flex;
   align-items: center;
@@ -202,12 +169,6 @@ pre,
   flex-shrink: 0;
 }
 
-.icon-svg-sm {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-}
-
 /* ── View Visibility ───────────────────────────────────────────────────── */
 
 .view-panel { display: none; flex: 1; }
@@ -226,15 +187,6 @@ pre,
 }
 h2.section-label { font-size: var(--text-h2); line-height: 18px; font-weight: 600; }
 h3.section-label { font-size: var(--text-h3); line-height: 16px; font-weight: 500; }
-
-.panel-heading {
-  font-size: var(--text-base);
-  line-height: 20px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--ink);
-  margin: 0;
-}
 
 .code-chip {
   display: inline-block;
@@ -260,12 +212,6 @@ h3.section-label { font-size: var(--text-h3); line-height: 16px; font-weight: 50
   white-space: nowrap;
 }
 
-.badge-accent {
-  background: var(--accent-fixed);
-  border-color: var(--accent-border);
-  color: var(--accent);
-}
-
 .badge-warn {
   background: var(--warn-fixed);
   border-color: var(--warn-border);
@@ -277,18 +223,6 @@ h3.section-label { font-size: var(--text-h3); line-height: 16px; font-weight: 50
 button.badge { border-color: var(--control-border); }
 button.badge.badge-ok { border-color: var(--ok-control-border); }
 button.badge.badge-danger { border-color: var(--danger-border); }
-
-.badge-refused {
-  background: var(--del-bg);
-  border-color: var(--del-num);
-  color: var(--del-fg);
-}
-
-.badge-incomplete {
-  background: var(--warn-tint);
-  border-color: var(--warn-border);
-  color: var(--warn);
-}
 
 .badge-mono {
   font-family: var(--font-mono);
@@ -339,21 +273,6 @@ button.badge.badge-danger { border-color: var(--danger-border); }
   height: auto;
   padding: var(--space-0-5) var(--space-2);
   font-size: var(--text-xs);
-}
-
-.card-header .btn-sm,
-.cli-strip-head .btn-sm,
-.rail-header .btn-sm {
-  white-space: nowrap;
-  overflow-wrap: normal;
-  flex-shrink: 0;
-}
-
-.btn-full {
-  width: 100%;
-  min-height: 34px;
-  height: auto;
-  font-size: var(--text-md);
 }
 
 .file-header-left {
@@ -409,59 +328,8 @@ button.badge.badge-danger { border-color: var(--danger-border); }
 
 .settings-popover.is-open { display: block; }
 
-.text-right {
-  text-align: right;
-}
-
-.text-muted {
-  color: var(--ink-muted);
-}
-
-.text-accent {
-  color: var(--accent);
-}
-
-.mt-2 {
-  margin-top: var(--space-2);
-}
-
 .mb-2 {
   margin-bottom: var(--space-2);
-}
-
-/* ── Additional Semantic Badges & Controls ─────────────────────────────── */
-
-.badge-danger {
-  background: var(--del-bg);
-  border-color: var(--del-border);
-  color: var(--del-fg);
-}
-
-.compact-select {
-  height: 26px; min-width: 0; max-width: 100%;
-  padding: var(--space-0-5) var(--space-2);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--ink);
-  background: var(--panel);
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius-sm);
-}
-
-.inline-controls {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  flex-wrap: wrap;
-}
-
-.checkbox-label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  font-size: var(--text-xs);
-  color: var(--ink-secondary);
-  cursor: pointer;
 }
 
 /* ── Unified Two-Row 1280px Header (Matches Approved Design) ───────────── */

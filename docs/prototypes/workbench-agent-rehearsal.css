@@ -254,4 +254,11 @@
   align-items: center;
   gap: var(--space-1-5);
 }
+
+.matrix-table td.p-5 { padding: var(--space-5); }
+.evolog-head.mb-0 { margin-bottom: 0; }
+.scope-chip-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); min-width: var(--target-size-min); min-height: var(--target-size-min); padding: var(--space-0-5) var(--space-2); border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 500; cursor: pointer; }
+.scope-chip-btn:hover { background: var(--surface-low); border-color: var(--control-border-hover); }
+.scope-chip-btn.is-active { background: var(--accent-tint); border-color: var(--accent); color: var(--accent); }
+.deny-rule-btn.is-disabled-rule { background: var(--surface); color: var(--ink-muted); border-style: dashed; }
 }

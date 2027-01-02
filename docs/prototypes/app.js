@@ -469,11 +469,11 @@
     var allChunks = coreHelpers.prependCoreLazyChunks(chunks, shellBus);
     var stylesReady = !loader || typeof loader.isStyleLoaded !== 'function' || (styles || []).every(function (s) { return loader.isStyleLoaded(s); });
     var runtimeReady = !loader || (window.OrdCommandRouter && shellBus.saveStateSnapshot && window.OrdFocusManager);
-    var mod = ensureFn();
+    coreHelpers.mountLazyTemplates(loader, viewName, ensureWorkbenchExtensions); var mod = ensureFn();
     if (mod && stylesReady && runtimeReady) return mod[method].apply(null, args);
     if (loader && state.activeView === viewName) {
       var token = viewSwitchToken;
-      coreHelpers.loadChunkWithRecovery(allChunks, { styles: styles, label: (VIEW_LABELS[viewName] || viewName) + ' view', isStale: function () { return token !== viewSwitchToken || state.activeView !== viewName; }, container: function () { var p = document.getElementById('view-' + viewName); return (p && p.querySelector('.workbench-container')) || p || document.getElementById('main-content'); }, onLoaded: function () { var loaded = ensureFn(); if (loaded && token === viewSwitchToken && state.activeView === viewName) { loaded[method](); if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } }, onRetry: function () { runLazyView(chunks, styles, ensureFn, method, viewName, args); } });
+      coreHelpers.loadChunkWithRecovery(allChunks, { styles: styles, label: (VIEW_LABELS[viewName] || viewName) + ' view', isStale: function () { return token !== viewSwitchToken || state.activeView !== viewName; }, container: function () { var p = document.getElementById('view-' + viewName); return (p && p.querySelector('.workbench-container')) || p || document.getElementById('main-content'); }, onLoaded: function () { coreHelpers.mountLazyTemplates(loader, viewName, ensureWorkbenchExtensions); var loaded = ensureFn(); if (loaded && token === viewSwitchToken && state.activeView === viewName) { loaded[method](); if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } }, onRetry: function () { runLazyView(chunks, styles, ensureFn, method, viewName, args); } });
     } else if (mod) {
       return mod[method].apply(null, args);
     }

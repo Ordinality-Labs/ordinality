@@ -438,6 +438,47 @@
   }
 }
 
+/* ── Interactive Conflict Resolver Proof Receipt Rows ─────────────────── */
+.resolver-proof-body { display: flex; flex-direction: column; min-height: 0; }
+.receipt-list { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2-5) var(--space-3); border-bottom: 1px solid var(--border); }
+.receipt-row { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); }
+.receipt-row-split { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-2-5); }
+.receipt-row-stack { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+.receipt-row-label { font-size: var(--text-xs); line-height: 14px; color: var(--ink-muted); }
+.receipt-row-val { font-family: var(--font-mono); font-size: var(--text-sm); line-height: 16px; font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
+.receipt-row-btn { width: 100%; min-height: var(--target-size-min, 24px); padding: var(--space-2) var(--space-2-5); border: none; border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); text-align: left; cursor: pointer; }
+.receipt-row-btn:hover { background: var(--surface-low); }
+.receipt-row-btn:focus-visible, .receipt-copy-btn:focus-visible { outline: 2px solid var(--cobalt); outline-offset: -2px; }
+.receipt-row-title { font-size: var(--text-xs); line-height: 15px; font-weight: 500; color: var(--ink); }
+.receipt-row-meta { display: inline-flex; align-items: center; gap: var(--space-1-5); flex-shrink: 0; }
+.receipt-row-action { font-size: var(--text-xs); font-weight: 500; color: var(--ink-muted); }
+.receipt-row-link { font-size: var(--text-xs); font-weight: 600; color: var(--cobalt); white-space: nowrap; }
+.receipt-row-chevron { font-size: var(--text-xs); color: var(--ink-muted); }
+.receipt-row-detail { padding: var(--space-2) var(--space-2-5); border-top: 1px solid var(--border); background: var(--surface); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 15px; color: var(--ink-secondary); overflow-wrap: anywhere; }
+.receipt-row-detail[hidden] { display: none; }
+
+/* ── Inline Steppers, Chips & Action Buttons (WCAG 2.2 SC 2.5.8 >= 24px) ── */
+.inline-stepper { display: inline-flex; align-items: center; border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--panel); }
+.stepper-btn { min-width: var(--target-size-min); min-height: var(--target-size-min); padding: 0 var(--space-1-5); border: none; border-right: 1px solid var(--border-strong); background: var(--surface); color: var(--ink); font-family: var(--font-mono); font-size: var(--text-sm); font-weight: 600; line-height: 1; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.stepper-btn:first-child { border-radius: calc(var(--radius-sm) - 1px) 0 0 calc(var(--radius-sm) - 1px); }
+.stepper-btn:last-child { border-right: none; border-radius: 0 calc(var(--radius-sm) - 1px) calc(var(--radius-sm) - 1px) 0; }
+.stepper-btn:hover:not(:disabled) { background: var(--surface-low); }
+.stepper-btn:disabled { color: var(--ink-subtle); cursor: not-allowed; }
+.inline-link-btn { min-width: var(--target-size-min); min-height: var(--target-size-min); padding: var(--space-0-5) var(--space-1-5); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--accent); font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 500; cursor: pointer; text-align: right; }
+.inline-link-btn:hover { background: var(--accent-tint); border-color: var(--accent-border); text-decoration: underline; }
+.inline-copy-btn { min-width: var(--target-size-min); min-height: var(--target-size-min); padding: var(--space-0-5) var(--space-1-5); border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 500; cursor: pointer; text-align: right; overflow-wrap: anywhere; max-width: 100%; }
+.inline-copy-btn:hover { background: var(--surface-low); border-color: var(--control-border-hover); }
+.inline-copy-btn.is-revealed { background: var(--accent-tint); border-color: var(--accent); color: var(--accent); }
+.policy-toggle-chip, .inline-chip-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); min-width: var(--target-size-min); min-height: var(--target-size-min); padding: var(--space-0-5) var(--space-2); border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 500; cursor: pointer; }
+.policy-toggle-chip:hover, .inline-chip-btn:hover { background: var(--surface-low); border-color: var(--control-border-hover); }
+.policy-toggle-chip.is-active, .inline-chip-btn.is-active { background: var(--accent-tint); border-color: var(--accent); color: var(--accent); }
+.policy-toggle-chip.is-off { background: var(--surface); border-color: var(--border-strong); color: var(--ink-muted); text-decoration: line-through; }
+.badge-btn { cursor: pointer; border: 1px solid var(--control-border); }
+.badge-btn:hover { border-color: var(--accent); }
+.blame-rev-btn { min-width: var(--target-size-min); min-height: var(--target-size-min); padding: var(--space-px) var(--space-1-5); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--accent); font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 600; cursor: pointer; }
+.blame-rev-btn:hover { background: var(--accent-tint); border-color: var(--accent-border); text-decoration: underline; }
+.blame-rev-btn.is-active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+
 @media (max-width: 640px) {
   .matrix-wrap {
     padding: var(--space-2);
@@ -452,4 +493,6 @@
   border-color: var(--accent);
   color: var(--on-accent);
 }
+
+.stepper-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; position: relative; z-index: 1; }
 }
