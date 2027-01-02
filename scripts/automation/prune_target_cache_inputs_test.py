@@ -22,6 +22,8 @@ _INCLUDE_MACRO_RE = re.compile(
 
 def _extract_include_macro_paths(source: str) -> list[str]:
     """Extract string literal paths from single- and multi-line include_str!/include_bytes! calls."""
+    if "include_str!" not in source and "include_bytes!" not in source:
+        return []
     paths: list[str] = []
     for match in _INCLUDE_MACRO_RE.finditer(source):
         path = match.group("std")
@@ -41,6 +43,27 @@ def _git_ls_files_z(repo: Path, *pathspecs: str) -> list[str]:
     return [entry.decode("utf-8") for entry in proc.stdout.split(b"\x00") if entry]
 
 
+def _git_grep_files_z(repo: Path, pattern: str, *pathspecs: str) -> list[str]:
+    cmd = ["git", "-C", str(repo), "grep", "-l", "-z", "-E", "-e", pattern]
+    if pathspecs:
+        cmd.extend(["--", *pathspecs])
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode == 1:
+        return []
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(
+            proc.returncode,
+            cmd,
+            output=proc.stdout,
+            stderr=proc.stderr,
+        )
+    return [entry.decode("utf-8") for entry in proc.stdout.split(b"\x00") if entry]
+
+
 def _git_dirty_files_z(repo: Path) -> set[str]:
     proc = subprocess.run(
         ["git", "-C", str(repo), "diff", "--name-only", "--no-renames", "-z", "HEAD"],
@@ -54,6 +77,10 @@ def _git_dirty_files_z(repo: Path) -> set[str]:
 
 class PruneTargetCacheInputsMixin:
     def test_extract_include_macro_paths_handles_multiline_and_bytes_literals(self) -> None:
+        self.assertEqual(
+            _extract_include_macro_paths('pub fn main() { println!("hello"); }\n'),
+            [],
+        )
         sample = """
         const A: &str = include_str!("../../../scripts/check.sh");
         const B: &str = include_str!(
@@ -73,6 +100,71 @@ class PruneTargetCacheInputsMixin:
                 "../../scripts/check_sh/ci_modes.sh",
             ],
         )
+
+    @unittest.skipUnless(shutil.which("git"), "git grep tests require git")
+    def test_git_grep_files_z_handles_no_matches_errors_and_matches_full_scan(self) -> None:
+        repo = self.tmp_root / "grep-repo"
+        (repo / "crates" / "alpha" / "src").mkdir(parents=True)
+        (repo / "sidecars" / "beta" / "src").mkdir(parents=True)
+        (repo / "docs").mkdir(parents=True)
+
+        files = {
+            "crates/alpha/src/lib.rs": (
+                'pub const A: &str = include_str!("../data.txt");\n'
+                "pub const B: &str = include_str!(\n"
+                '    r#"../raw.txt"#\n'
+                ");\n"
+            ),
+            "crates/alpha/src/plain.rs": 'pub fn plain() -> &\'static str { "no macros here" }\n',
+            "sidecars/beta/src/main.rs": (
+                "pub const BIN: &[u8] = include_bytes!(\n"
+                '    "../fixture.bin",\n'
+                ");\n"
+            ),
+            "docs/notes.md": 'include_str!("ignored.txt")\n',
+        }
+        for rel, content in files.items():
+            p = repo.joinpath(*rel.split("/"))
+            p.write_text(content, encoding="utf-8")
+
+        self.init_git_repo(repo)
+        self.git_commit_all(repo, "initial")
+
+        # Exit status 1 (no matches) returns an empty list.
+        self.assertEqual(
+            _git_grep_files_z(repo, r"no_such_macro_anywhere!", "crates/*.rs", "sidecars/*.rs"),
+            [],
+        )
+
+        # Exit status >= 2 (e.g. invalid extended regex) raises CalledProcessError.
+        with self.assertRaises(subprocess.CalledProcessError):
+            _git_grep_files_z(repo, r"[unclosed", "crates/*.rs")
+
+        # Prefiltered scan matches the exact same compile-time inputs as a full tracked scan.
+        grep_rs = _git_grep_files_z(
+            repo,
+            r"include_(str|bytes)!",
+            "crates/*.rs",
+            "sidecars/*.rs",
+        )
+        self.assertEqual(
+            sorted(grep_rs),
+            ["crates/alpha/src/lib.rs", "sidecars/beta/src/main.rs"],
+        )
+
+        def collect_inputs(candidates: list[str]) -> dict[str, list[str]]:
+            result: dict[str, list[str]] = {}
+            for rel_rs in sorted(candidates):
+                src = repo.joinpath(*rel_rs.split("/")).read_text(encoding="utf-8")
+                hits = _extract_include_macro_paths(src)
+                if hits:
+                    result[rel_rs] = hits
+            return result
+
+        full_rs = [
+            rel for rel in _git_ls_files_z(repo, "crates", "sidecars") if rel.endswith(".rs")
+        ]
+        self.assertEqual(collect_inputs(grep_rs), collect_inputs(full_rs))
 
     @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
     def test_cargo_pathspecs_skip_non_cargo_files_and_keep_include_str_inputs(self) -> None:
@@ -186,10 +278,16 @@ class PruneTargetCacheInputsMixin:
             set(_git_ls_files_z(repo_root, *mod.CARGO_INPUT_PATHSPECS)) if dirty_files else covered_clean
         )
 
-        rs_files = [
-            rel for rel in _git_ls_files_z(repo_root, "crates", "sidecars") if rel.endswith(".rs")
-        ]
-        self.assertTrue(rs_files, "expected tracked Rust files under crates/ or sidecars/")
+        rs_files = _git_grep_files_z(
+            repo_root,
+            r"include_(str|bytes)!",
+            "crates/*.rs",
+            "sidecars/*.rs",
+        )
+        self.assertTrue(
+            rs_files,
+            "expected tracked Rust files referencing include_str! or include_bytes! under crates/ or sidecars/",
+        )
 
         discovered_inputs: set[str] = set()
         uncovered: list[str] = []
