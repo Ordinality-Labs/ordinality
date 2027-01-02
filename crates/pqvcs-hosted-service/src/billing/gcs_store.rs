@@ -1,32 +1,35 @@
 //! Durable Google Cloud Storage (GCS) JSON-API backend for [`super::store::BillingStore`].
 //!
-//! Uses TLS 1.3 (`rustls` + `aws-lc-rs`) with trusted system root certificates
-//! (or an explicit test CA override), GCE Metadata Server OAuth2 tokens on
-//! Cloud Run, and `ifGenerationMatch` optimistic concurrency control so
-//! multiple Cloud Run instances share consistent billing state across restarts
-//! and scaling events.
+//! Uses TLS 1.3 (`rustls` + `aws-lc-rs`) with a cached `ClientConfig` and trusted
+//! system root certificates (or an explicit test CA override), cached GCE Metadata
+//! Server OAuth2 tokens on Cloud Run, pooled HTTP/1.1 keep-alive connections,
+//! conditional `If-None-Match` reads, and `ifGenerationMatch` optimistic concurrency
+//! control so multiple Cloud Run instances share consistent billing state across
+//! restarts and scaling events.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use serde_json::Value;
 
-use super::stripe::{
-    build_tls13_root_store, decode_chunked_body, form_urlencode, read_bounded_tls_response,
-    split_http_response,
-};
+use super::stripe::{build_tls13_root_store, form_urlencode, split_http_response};
 use super::BillingError;
 
 const DEFAULT_GCS_HOST: &str = "storage.googleapis.com";
 const DEFAULT_GCS_PORT: u16 = 443;
 const DEFAULT_GCS_OBJECT: &str = "billing-state.json";
 const MAX_GCS_STATE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_GCS_HEADER_BYTES: usize = 16 * 1024;
 const METADATA_TOKEN_HOST: &str = "metadata.google.internal";
+const METADATA_TOKEN_PORT: u16 = 80;
 const METADATA_TOKEN_PATH: &str = "/computeMetadata/v1/instance/service-accounts/default/token";
+const TOKEN_REFRESH_MARGIN: Duration = Duration::from_secs(60);
+const MAX_IDLE_CONNECTIONS: usize = 8;
+const MAX_IDLE_AGE: Duration = Duration::from_secs(60);
 
 /// Configuration for persisting [`super::BillingService`] state in a GCS bucket.
 #[derive(Debug, Clone)]
@@ -61,18 +64,66 @@ impl GcsStoreConfig {
     }
 }
 
+/// Result of conditionally reading a billing state snapshot from GCS.
+pub(super) enum GcsReadOutcome {
+    /// Object was downloaded (HTTP 200).
+    Modified {
+        bytes: Vec<u8>,
+        generation: u64,
+        etag: Option<String>,
+    },
+    /// Object matched `If-None-Match` (HTTP 304); local state is still current.
+    NotModified,
+    /// Object does not exist yet (HTTP 404).
+    NotFound,
+}
+
 /// Result of writing a billing state snapshot to GCS with `ifGenerationMatch`.
 pub(super) enum GcsWriteOutcome {
-    /// Object was written cleanly and now has the returned generation number.
-    Written(u64),
+    /// Object was written cleanly and now has the returned generation and ETag.
+    Written {
+        generation: u64,
+        etag: Option<String>,
+    },
     /// Another Cloud Run instance updated the object concurrently (HTTP 412).
     PreconditionFailed,
 }
 
-/// Minimal TLS 1.3 GCS JSON-API client with optimistic concurrency (`ifGenerationMatch`).
 #[derive(Debug, Clone)]
+struct CachedToken {
+    token: String,
+    expires_at: Instant,
+}
+
+struct PooledTlsStream {
+    stream: StreamOwned<ClientConnection, TcpStream>,
+    last_used: Instant,
+}
+
+enum SendError {
+    StaleConnection,
+    Fatal(BillingError),
+}
+
+struct HttpResponse {
+    status: u16,
+    headers: String,
+    body: Vec<u8>,
+    keep_alive: bool,
+}
+
+/// TLS 1.3 GCS JSON-API client with cached TLS config, cached GCE metadata
+/// OAuth2 tokens, keep-alive connection pooling, conditional reads, and
+/// `ifGenerationMatch` optimistic concurrency.
 pub(super) struct GcsStateClient {
     config: GcsStoreConfig,
+    tls_config: Arc<ClientConfig>,
+    server_name: ServerName<'static>,
+    host_header: String,
+    metadata_host: String,
+    metadata_port: u16,
+    token_cache: Mutex<Option<CachedToken>>,
+    pool: Mutex<Vec<PooledTlsStream>>,
 }
 
 impl GcsStateClient {
@@ -87,21 +138,53 @@ impl GcsStateClient {
                 "GCS billing state object name must not be empty".to_owned(),
             ));
         }
-        Ok(Self { config })
+        let roots = build_tls13_root_store(config.ca_cert_pem.as_deref())?;
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls_cfg = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|err| BillingError::Upstream(format!("GCS TLS 1.3 config failed: {err}")))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let server_name = ServerName::try_from(config.api_host.clone())
+            .map_err(|_| BillingError::Upstream("invalid GCS API host".to_owned()))?;
+        let host_header = if config.api_port == 443 {
+            config.api_host.clone()
+        } else {
+            format!("{}:{}", config.api_host, config.api_port)
+        };
+        let (metadata_host, metadata_port) = resolve_metadata_endpoint();
+
+        Ok(Self {
+            config,
+            tls_config: Arc::new(tls_cfg),
+            server_name,
+            host_header,
+            metadata_host,
+            metadata_port,
+            token_cache: Mutex::new(None),
+            pool: Mutex::new(Vec::new()),
+        })
     }
 
-    /// Reads the current billing state object and its GCS generation.
-    /// Returns `Ok(None)` if the object does not exist yet (HTTP 404).
-    pub(super) fn read_state(&self) -> Result<Option<(Vec<u8>, u64)>, BillingError> {
-        let token = self.access_token()?;
+    /// Reads the current billing state object conditionally using `If-None-Match`.
+    /// Returns [`GcsReadOutcome::NotModified`] on HTTP 304 and
+    /// [`GcsReadOutcome::NotFound`] on HTTP 404.
+    pub(super) fn read_state_if_changed(
+        &self,
+        if_none_match: Option<&str>,
+    ) -> Result<GcsReadOutcome, BillingError> {
         let path = format!(
             "/storage/v1/b/{}/o/{}?alt=media",
             form_urlencode(&self.config.bucket),
             form_urlencode(&self.config.object),
         );
-        let (status, headers, body) = self.request("GET", &path, &token, None, None)?;
+        let (status, headers, body) =
+            self.request_with_auth("GET", &path, None, None, if_none_match)?;
+        if status == 304 {
+            return Ok(GcsReadOutcome::NotModified);
+        }
         if status == 404 {
-            return Ok(None);
+            return Ok(GcsReadOutcome::NotFound);
         }
         if !(200..300).contains(&status) {
             return Err(BillingError::Upstream(format!(
@@ -109,7 +192,12 @@ impl GcsStateClient {
             )));
         }
         let generation = parse_header_u64(&headers, "x-goog-generation").unwrap_or(0);
-        Ok(Some((body, generation)))
+        let etag = parse_header_str(&headers, "etag").map(ToOwned::to_owned);
+        Ok(GcsReadOutcome::Modified {
+            bytes: body,
+            generation,
+            etag,
+        })
     }
 
     /// Atomically writes `payload` only if the current GCS object generation
@@ -119,19 +207,13 @@ impl GcsStateClient {
         payload: &[u8],
         expected_generation: u64,
     ) -> Result<GcsWriteOutcome, BillingError> {
-        let token = self.access_token()?;
         let path = format!(
             "/upload/storage/v1/b/{}/o?uploadType=media&name={}&ifGenerationMatch={expected_generation}",
             form_urlencode(&self.config.bucket),
             form_urlencode(&self.config.object),
         );
-        let (status, headers, body) = self.request(
-            "POST",
-            &path,
-            &token,
-            Some("application/json"),
-            Some(payload),
-        )?;
+        let (status, headers, body) =
+            self.request_with_auth("POST", &path, Some("application/json"), Some(payload), None)?;
         if status == 412 {
             return Ok(GcsWriteOutcome::PreconditionFailed);
         }
@@ -140,9 +222,10 @@ impl GcsStateClient {
                 "GCS write billing state returned HTTP {status}"
             )));
         }
-        let new_gen = parse_header_u64(&headers, "x-goog-generation")
+        let parsed_body = serde_json::from_slice::<Value>(&body).ok();
+        let generation = parse_header_u64(&headers, "x-goog-generation")
             .or_else(|| {
-                serde_json::from_slice::<Value>(&body).ok().and_then(|v| {
+                parsed_body.as_ref().and_then(|v| {
                     v.get("generation").and_then(|g| {
                         g.as_u64()
                             .or_else(|| g.as_str().and_then(|s| s.parse().ok()))
@@ -150,14 +233,62 @@ impl GcsStateClient {
                 })
             })
             .unwrap_or(expected_generation.saturating_add(1));
-        Ok(GcsWriteOutcome::Written(new_gen))
+        let etag = parse_header_str(&headers, "etag")
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                parsed_body
+                    .as_ref()
+                    .and_then(|v| v.get("etag"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(normalize_etag)
+            });
+        Ok(GcsWriteOutcome::Written { generation, etag })
     }
 
-    fn access_token(&self) -> Result<String, BillingError> {
+    fn access_token(&self, stale_token: Option<&str>) -> Result<String, BillingError> {
         if let Some(tok) = &self.config.bearer_token_override {
             return Ok(tok.clone());
         }
-        fetch_gce_metadata_token()
+        let mut guard = self
+            .token_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        if let Some(cached) = guard.as_ref() {
+            let matches_stale = stale_token.is_some_and(|stale| cached.token == stale);
+            let still_fresh = now
+                .checked_add(TOKEN_REFRESH_MARGIN)
+                .is_some_and(|deadline| deadline < cached.expires_at);
+            if !matches_stale && still_fresh {
+                return Ok(cached.token.clone());
+            }
+        }
+        let (token, expires_in_secs) =
+            fetch_gce_metadata_token(&self.metadata_host, self.metadata_port)?;
+        let expires_at = Instant::now() + Duration::from_secs(expires_in_secs);
+        *guard = Some(CachedToken {
+            token: token.clone(),
+            expires_at,
+        });
+        Ok(token)
+    }
+
+    fn request_with_auth(
+        &self,
+        method: &str,
+        path: &str,
+        content_type: Option<&str>,
+        body: Option<&[u8]>,
+        if_none_match: Option<&str>,
+    ) -> Result<(u16, String, Vec<u8>), BillingError> {
+        let token = self.access_token(None)?;
+        let resp = self.request(method, path, &token, content_type, body, if_none_match)?;
+        if resp.0 == 401 && self.config.bearer_token_override.is_none() {
+            let refreshed = self.access_token(Some(&token))?;
+            return self.request(method, path, &refreshed, content_type, body, if_none_match);
+        }
+        Ok(resp)
     }
 
     fn request(
@@ -167,36 +298,19 @@ impl GcsStateClient {
         bearer_token: &str,
         content_type: Option<&str>,
         body: Option<&[u8]>,
+        if_none_match: Option<&str>,
     ) -> Result<(u16, String, Vec<u8>), BillingError> {
-        let roots = build_tls13_root_store(self.config.ca_cert_pem.as_deref())?;
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let tls_cfg = ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|err| BillingError::Upstream(format!("GCS TLS 1.3 config failed: {err}")))?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let server_name = ServerName::try_from(self.config.api_host.clone())
-            .map_err(|_| BillingError::Upstream("invalid GCS API host".to_owned()))?;
-        let tcp = TcpStream::connect((self.config.api_host.as_str(), self.config.api_port))
-            .map_err(|err| BillingError::Upstream(format!("connect GCS API: {err}")))?;
-        let _ = tcp.set_read_timeout(Some(Duration::from_secs(15)));
-        let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
-        let conn = ClientConnection::new(Arc::new(tls_cfg), server_name)
-            .map_err(|err| BillingError::Upstream(format!("init GCS TLS: {err}")))?;
-        let mut tls = StreamOwned::new(conn, tcp);
-
-        let host_header = if self.config.api_port == 443 {
-            self.config.api_host.clone()
-        } else {
-            format!("{}:{}", self.config.api_host, self.config.api_port)
-        };
         let payload = body.unwrap_or(&[]);
         let mut head = format!(
             "{method} {path} HTTP/1.1\r\n\
-             Host: {host_header}\r\n\
+             Host: {}\r\n\
              Authorization: Bearer {bearer_token}\r\n\
-             Connection: close\r\n"
+             Connection: keep-alive\r\n",
+            self.host_header,
         );
+        if let Some(etag) = if_none_match {
+            head.push_str(&format!("If-None-Match: {etag}\r\n"));
+        }
         if let Some(ct) = content_type {
             head.push_str(&format!("Content-Type: {ct}\r\n"));
         }
@@ -205,49 +319,379 @@ impl GcsStateClient {
         }
         head.push_str("\r\n");
 
-        tls.write_all(head.as_bytes())
-            .and_then(|()| {
-                if payload.is_empty() {
-                    Ok(())
-                } else {
-                    tls.write_all(payload)
+        if let Some(mut pooled) = self.take_pooled_connection() {
+            match send_http11_request(&mut pooled, head.as_bytes(), payload, true) {
+                Ok(resp) => {
+                    if resp.keep_alive {
+                        self.return_pooled_connection(pooled);
+                    }
+                    return Ok((resp.status, resp.headers, resp.body));
                 }
-            })
-            .and_then(|()| tls.flush())
-            .map_err(|err| BillingError::Upstream(format!("write GCS request: {err}")))?;
+                Err(SendError::StaleConnection) => {
+                    // Pooled socket was closed or reset while idle; dial fresh below.
+                }
+                Err(SendError::Fatal(err)) => return Err(err),
+            }
+        }
 
-        let raw = read_bounded_tls_response(&mut tls, MAX_GCS_STATE_BYTES + 16 * 1024)?;
-        let (head_str, raw_body) = split_http_response(&raw)?;
-        let status = head_str
-            .lines()
-            .next()
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|code| code.parse::<u16>().ok())
-            .ok_or_else(|| BillingError::Upstream("invalid GCS HTTP status line".to_owned()))?;
-        let is_chunked = head_str.lines().skip(1).any(|line| {
-            line.split_once(':').is_some_and(|(k, v)| {
-                k.trim().eq_ignore_ascii_case("transfer-encoding")
-                    && v.to_ascii_lowercase().contains("chunked")
-            })
-        });
-        let decoded = if is_chunked {
-            decode_chunked_body(raw_body, MAX_GCS_STATE_BYTES)?
-        } else {
-            raw_body.to_vec()
-        };
-        Ok((status, head_str.to_owned(), decoded))
+        let mut fresh = self.dial_tls_connection()?;
+        match send_http11_request(&mut fresh, head.as_bytes(), payload, false) {
+            Ok(resp) => {
+                if resp.keep_alive {
+                    self.return_pooled_connection(fresh);
+                }
+                Ok((resp.status, resp.headers, resp.body))
+            }
+            Err(SendError::Fatal(err)) => Err(err),
+            Err(SendError::StaleConnection) => Err(BillingError::Upstream(
+                "GCS connection closed before response".to_owned(),
+            )),
+        }
+    }
+
+    fn take_pooled_connection(&self) -> Option<StreamOwned<ClientConnection, TcpStream>> {
+        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        while let Some(entry) = pool.pop() {
+            if now.saturating_duration_since(entry.last_used) <= MAX_IDLE_AGE {
+                return Some(entry.stream);
+            }
+        }
+        None
+    }
+
+    fn return_pooled_connection(&self, stream: StreamOwned<ClientConnection, TcpStream>) {
+        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        if pool.len() < MAX_IDLE_CONNECTIONS {
+            pool.push(PooledTlsStream {
+                stream,
+                last_used: Instant::now(),
+            });
+        }
+    }
+
+    fn dial_tls_connection(
+        &self,
+    ) -> Result<StreamOwned<ClientConnection, TcpStream>, BillingError> {
+        let tcp = TcpStream::connect((self.config.api_host.as_str(), self.config.api_port))
+            .map_err(|err| BillingError::Upstream(format!("connect GCS API: {err}")))?;
+        let _ = tcp.set_read_timeout(Some(Duration::from_secs(15)));
+        let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
+        let _ = tcp.set_nodelay(true);
+        let conn = ClientConnection::new(Arc::clone(&self.tls_config), self.server_name.clone())
+            .map_err(|err| BillingError::Upstream(format!("init GCS TLS: {err}")))?;
+        Ok(StreamOwned::new(conn, tcp))
     }
 }
 
-fn fetch_gce_metadata_token() -> Result<String, BillingError> {
-    let mut tcp = TcpStream::connect((METADATA_TOKEN_HOST, 80)).map_err(|err| {
+fn send_http11_request<S: Read + Write>(
+    stream: &mut S,
+    head: &[u8],
+    payload: &[u8],
+    allow_stale_retry: bool,
+) -> Result<HttpResponse, SendError> {
+    let write_res = stream
+        .write_all(head)
+        .and_then(|()| {
+            if payload.is_empty() {
+                Ok(())
+            } else {
+                stream.write_all(payload)
+            }
+        })
+        .and_then(|()| stream.flush());
+    if let Err(err) = write_res {
+        if allow_stale_retry {
+            return Err(SendError::StaleConnection);
+        }
+        return Err(SendError::Fatal(BillingError::Upstream(format!(
+            "write GCS request: {err}"
+        ))));
+    }
+
+    read_http11_response(stream, allow_stale_retry)
+}
+
+fn read_http11_response<R: Read>(
+    reader: &mut R,
+    allow_stale_retry: bool,
+) -> Result<HttpResponse, SendError> {
+    let mut header_buf = Vec::with_capacity(512);
+    let mut scratch = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = find_header_end(&header_buf) {
+            break pos;
+        }
+        if header_buf.len() >= MAX_GCS_HEADER_BYTES {
+            return Err(SendError::Fatal(BillingError::Upstream(
+                "GCS HTTP response headers exceed maximum allowed size".to_owned(),
+            )));
+        }
+        let max_read = (MAX_GCS_HEADER_BYTES - header_buf.len()).min(scratch.len());
+        match reader.read(&mut scratch[..max_read]) {
+            Ok(0) => {
+                if allow_stale_retry && header_buf.is_empty() {
+                    return Err(SendError::StaleConnection);
+                }
+                return Err(SendError::Fatal(BillingError::Upstream(
+                    "GCS connection closed while reading response headers".to_owned(),
+                )));
+            }
+            Ok(n) => header_buf.extend_from_slice(&scratch[..n]),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => {
+                if allow_stale_retry && header_buf.is_empty() {
+                    return Err(SendError::StaleConnection);
+                }
+                return Err(SendError::Fatal(BillingError::Upstream(format!(
+                    "read GCS response headers: {err}"
+                ))));
+            }
+        }
+    };
+
+    let head_str = std::str::from_utf8(&header_buf[..header_end])
+        .map_err(|_| {
+            SendError::Fatal(BillingError::Upstream(
+                "non-UTF-8 GCS HTTP headers".to_owned(),
+            ))
+        })?
+        .to_owned();
+    let leftover = &header_buf[header_end + 4..];
+
+    let status = head_str
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| {
+            SendError::Fatal(BillingError::Upstream(
+                "invalid GCS HTTP status line".to_owned(),
+            ))
+        })?;
+
+    let server_closes = parse_header_str(&head_str, "connection")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("close"));
+    let is_chunked = parse_header_str(&head_str, "transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    let content_length =
+        parse_header_u64(&head_str, "content-length").and_then(|v| usize::try_from(v).ok());
+
+    let no_body_status = status == 304 || status == 204 || (100..200).contains(&status);
+    if no_body_status {
+        return Ok(HttpResponse {
+            status,
+            headers: head_str,
+            body: Vec::new(),
+            keep_alive: !server_closes && leftover.is_empty(),
+        });
+    }
+
+    if is_chunked {
+        let body =
+            read_chunked_stream(reader, leftover, MAX_GCS_STATE_BYTES).map_err(SendError::Fatal)?;
+        return Ok(HttpResponse {
+            status,
+            headers: head_str,
+            body,
+            keep_alive: !server_closes,
+        });
+    }
+
+    if let Some(len) = content_length {
+        if len > MAX_GCS_STATE_BYTES {
+            return Err(SendError::Fatal(BillingError::Upstream(
+                "GCS HTTP response body exceeds maximum allowed size".to_owned(),
+            )));
+        }
+        let mut body = Vec::with_capacity(len);
+        let copy_len = leftover.len().min(len);
+        body.extend_from_slice(&leftover[..copy_len]);
+        let extra_bytes = leftover.len() > len;
+        let remaining = len - copy_len;
+        if remaining > 0 {
+            let start = body.len();
+            body.resize(len, 0);
+            reader.read_exact(&mut body[start..]).map_err(|err| {
+                SendError::Fatal(BillingError::Upstream(format!(
+                    "read GCS HTTP response body: {err}"
+                )))
+            })?;
+        }
+        return Ok(HttpResponse {
+            status,
+            headers: head_str,
+            body,
+            keep_alive: !server_closes && !extra_bytes,
+        });
+    }
+
+    // Close-delimited fallback when neither Content-Length nor Transfer-Encoding is sent.
+    let mut body = Vec::from(leftover);
+    if body.len() > MAX_GCS_STATE_BYTES {
+        return Err(SendError::Fatal(BillingError::Upstream(
+            "GCS HTTP response body exceeds maximum allowed size".to_owned(),
+        )));
+    }
+    loop {
+        match reader.read(&mut scratch) {
+            Ok(0) => break,
+            Ok(n) => {
+                if body.len().saturating_add(n) > MAX_GCS_STATE_BYTES {
+                    return Err(SendError::Fatal(BillingError::Upstream(
+                        "GCS HTTP response body exceeds maximum allowed size".to_owned(),
+                    )));
+                }
+                body.extend_from_slice(&scratch[..n]);
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(err) => {
+                return Err(SendError::Fatal(BillingError::Upstream(format!(
+                    "read GCS HTTP response body: {err}"
+                ))));
+            }
+        }
+    }
+    Ok(HttpResponse {
+        status,
+        headers: head_str,
+        body,
+        keep_alive: false,
+    })
+}
+
+fn read_chunked_stream<R: Read>(
+    reader: &mut R,
+    initial_leftover: &[u8],
+    max_bytes: usize,
+) -> Result<Vec<u8>, BillingError> {
+    let mut cursor = ChunkCursor {
+        reader,
+        buf: initial_leftover,
+    };
+    let mut out = Vec::new();
+    loop {
+        let size_line = cursor.read_crlf_line(128)?;
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let chunk_len = usize::from_str_radix(size_hex, 16)
+            .map_err(|_| BillingError::Upstream("invalid chunked hex length".to_owned()))?;
+        if chunk_len == 0 {
+            // Drain optional trailer headers until the terminating empty CRLF line.
+            loop {
+                let trailer = cursor.read_crlf_line(4096)?;
+                if trailer.is_empty() {
+                    break;
+                }
+            }
+            break;
+        }
+        if out.len().saturating_add(chunk_len) > max_bytes {
+            return Err(BillingError::Upstream(
+                "chunked HTTP response exceeds maximum allowed size".to_owned(),
+            ));
+        }
+        let start = out.len();
+        out.resize(start + chunk_len, 0);
+        cursor.read_exact(&mut out[start..])?;
+        let mut crlf = [0u8; 2];
+        cursor.read_exact(&mut crlf)?;
+        if &crlf != b"\r\n" {
+            return Err(BillingError::Upstream(
+                "malformed chunked HTTP framing".to_owned(),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+struct ChunkCursor<'a, R: Read> {
+    reader: &'a mut R,
+    buf: &'a [u8],
+}
+
+impl<R: Read> ChunkCursor<'_, R> {
+    fn read_byte(&mut self) -> Result<u8, BillingError> {
+        if let Some((&b, rest)) = self.buf.split_first() {
+            self.buf = rest;
+            return Ok(b);
+        }
+        let mut one = [0u8; 1];
+        self.reader
+            .read_exact(&mut one)
+            .map_err(|err| BillingError::Upstream(format!("read chunked GCS response: {err}")))?;
+        Ok(one[0])
+    }
+
+    fn read_exact(&mut self, mut dst: &mut [u8]) -> Result<(), BillingError> {
+        if !self.buf.is_empty() {
+            let take = self.buf.len().min(dst.len());
+            dst[..take].copy_from_slice(&self.buf[..take]);
+            self.buf = &self.buf[take..];
+            dst = &mut dst[take..];
+        }
+        if !dst.is_empty() {
+            self.reader.read_exact(dst).map_err(|err| {
+                BillingError::Upstream(format!("read chunked GCS response: {err}"))
+            })?;
+        }
+        Ok(())
+    }
+
+    fn read_crlf_line(&mut self, max_len: usize) -> Result<String, BillingError> {
+        let mut line = Vec::new();
+        loop {
+            let b = self.read_byte()?;
+            line.push(b);
+            if line.ends_with(b"\r\n") {
+                line.truncate(line.len() - 2);
+                return String::from_utf8(line).map_err(|_| {
+                    BillingError::Upstream("invalid UTF-8 in chunked framing".to_owned())
+                });
+            }
+            if line.len() > max_len {
+                return Err(BillingError::Upstream(
+                    "chunked header line exceeds limit".to_owned(),
+                ));
+            }
+        }
+    }
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn resolve_metadata_endpoint() -> (String, u16) {
+    if let Ok(raw) = std::env::var("GCE_METADATA_HOST") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            if let Some((host, port_str)) = trimmed.rsplit_once(':')
+                && let Ok(port) = port_str.parse::<u16>()
+                && !host.is_empty()
+            {
+                return (host.to_owned(), port);
+            }
+            return (trimmed.to_owned(), METADATA_TOKEN_PORT);
+        }
+    }
+    (METADATA_TOKEN_HOST.to_owned(), METADATA_TOKEN_PORT)
+}
+
+fn fetch_gce_metadata_token(host: &str, port: u16) -> Result<(String, u64), BillingError> {
+    let mut tcp = TcpStream::connect((host, port)).map_err(|err| {
         BillingError::Upstream(format!("connect GCE metadata server for GCS token: {err}"))
     })?;
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
+    let host_header = if port == 80 {
+        host.to_owned()
+    } else {
+        format!("{host}:{port}")
+    };
     let req = format!(
         "GET {METADATA_TOKEN_PATH} HTTP/1.1\r\n\
-         Host: {METADATA_TOKEN_HOST}\r\n\
+         Host: {host_header}\r\n\
          Metadata-Flavor: Google\r\n\
          Connection: close\r\n\r\n"
     );
@@ -270,22 +714,43 @@ fn fetch_gce_metadata_token() -> Result<String, BillingError> {
     }
     let val: Value = serde_json::from_slice(body)
         .map_err(|err| BillingError::Upstream(format!("parse GCE metadata token JSON: {err}")))?;
-    val.get("access_token")
+    let token = val
+        .get("access_token")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
         .ok_or_else(|| {
             BillingError::Upstream("GCE metadata response missing `access_token`".to_owned())
-        })
+        })?;
+    let expires_in = val.get("expires_in").and_then(Value::as_u64).unwrap_or(0);
+    Ok((token, expires_in))
 }
 
-fn parse_header_u64(headers: &str, name: &str) -> Option<u64> {
+fn normalize_etag(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('"') || trimmed.starts_with("W/\"") {
+        trimmed.to_owned()
+    } else {
+        format!("\"{trimmed}\"")
+    }
+}
+
+fn parse_header_str<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
     headers.lines().skip(1).find_map(|line| {
         let (k, v) = line.split_once(':')?;
         if k.trim().eq_ignore_ascii_case(name) {
-            v.trim().parse::<u64>().ok()
+            let val = v.trim();
+            if val.is_empty() {
+                None
+            } else {
+                Some(val)
+            }
         } else {
             None
         }
     })
+}
+
+fn parse_header_u64(headers: &str, name: &str) -> Option<u64> {
+    parse_header_str(headers, name).and_then(|v| v.parse::<u64>().ok())
 }
