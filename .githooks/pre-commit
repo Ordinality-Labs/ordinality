@@ -168,6 +168,14 @@ $staged_files
 EOF
 }
 
+run_site_audit_py() {
+    (
+        PYTHONPATH=.
+        export PYTHONPATH
+        without_hook_git_environment "$python_bin" site/site_audit.py "$@"
+    )
+}
+
 run_site_parity_checks() {
     if [ "$site_scope_full" = "false" ] \
         && [ "$site_has_site_files" = "false" ] \
@@ -177,7 +185,7 @@ run_site_parity_checks() {
             cli_contract_audit_ran=true
         fi
         if [ -f "site/site_audit.py" ]; then
-            step "Site parity audit (site/site_audit.py --skip-build)" without_hook_git_environment "$python_bin" site/site_audit.py --skip-build
+            step "Site parity audit (site/site_audit.py --skip-build)" run_site_audit_py --skip-build
         fi
         return 0
     fi
@@ -188,9 +196,9 @@ run_site_parity_checks() {
     fi
     if [ -f "site/site_audit.py" ]; then
         if [ "${site_worker_built:-false}" = "true" ]; then
-            step "Site parity audit (site/site_audit.py --reuse-build)" without_hook_git_environment "$python_bin" site/site_audit.py --reuse-build
+            step "Site parity audit (site/site_audit.py --reuse-build)" run_site_audit_py --reuse-build
         else
-            step "Site parity audit (site/site_audit.py)" without_hook_git_environment "$python_bin" site/site_audit.py
+            step "Site parity audit (site/site_audit.py)" run_site_audit_py
         fi
     fi
     if { [ "$site_scope_full" = "true" ] || [ "$site_has_site_files" = "true" ]; } && [ -d "site" ]; then
@@ -267,7 +275,7 @@ staged_has_scripts_python() {
     printf '%s\n' "$staged_files" | (
         while IFS= read -r _path; do
             case "$_path" in
-                scripts/*.py) exit 0 ;;
+                scripts/*.py|site/*.py) exit 0 ;;
             esac
         done
         exit 1

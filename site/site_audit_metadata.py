@@ -581,9 +581,6 @@ def audit_cli_contract(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]
     verifier = repo_root / "scripts" / "cli_contract_audit.py"
     resolved_root = repo_root.resolve()
     if resolved_root == REPO_ROOT.resolve() and verifier.is_file():
-        root_str = str(resolved_root)
-        if root_str not in sys.path:
-            sys.path.insert(0, root_str)
         try:
             from scripts.cli_contract_audit import audit_directory
 
