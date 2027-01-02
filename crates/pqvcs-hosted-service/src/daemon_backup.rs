@@ -12,7 +12,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use aws_lc_rs::hmac;
+use aws_lc_rs::{digest, hmac};
 use pqvcs_hosted_net::{HostedRequest, HostedResponse, PeerRole, ServiceHandler, TransportError};
 use pqvcs_server_foundation::rec_codec::{put_b, put_u64, Reader};
 use pqvcs_wire::sha384;
@@ -114,6 +114,14 @@ impl JournalHead {
             count,
         })
     }
+}
+
+struct RestoreVerifyPlan {
+    scope: [u8; 48],
+    snapshot: [u8; 48],
+    through_sequence: u64,
+    head: Result<Option<JournalHead>, TransportError>,
+    floors: Result<Vec<u8>, TransportError>,
 }
 
 /// File-backed backup custody service state. The outer service serializes it;
@@ -286,16 +294,21 @@ impl BackupCustodyDaemon {
         Ok(false)
     }
 
-    fn read_object(&self, path: &Path) -> Result<Vec<u8>, TransportError> {
+    fn read_object_with_digest(&self, path: &Path) -> Result<(Vec<u8>, [u8; 48]), TransportError> {
         let bytes = read_bounded(path, MAX_READ_BYTES)
             .map_err(|_| rejected("ERR_M8_BACKUP_OBJECT_ABSENT"))?;
         let digest_path = path.with_extension("sha384");
         let expected = read_bounded(&digest_path, 48)
             .map_err(|_| rejected("ERR_M8_BACKUP_STORE_UNAVAILABLE"))?;
-        if expected.len() != 48 || sha384(&bytes).as_slice() != expected.as_slice() {
+        let actual = sha384(&bytes);
+        if expected.len() != 48 || actual.as_slice() != expected.as_slice() {
             return Err(rejected("ERR_M8_BACKUP_OBJECT_CORRUPT"));
         }
-        Ok(bytes)
+        Ok((bytes, actual))
+    }
+
+    fn read_object(&self, path: &Path) -> Result<Vec<u8>, TransportError> {
+        self.read_object_with_digest(path).map(|(bytes, _)| bytes)
     }
 
     fn read_head(&self, scope: &[u8; 48]) -> Result<Option<JournalHead>, TransportError> {
@@ -489,9 +502,10 @@ impl BackupCustodyDaemon {
             return Err(TransportError::ScopeDenied);
         }
         let sequence = ru(reader, "sequence")?;
-        let bytes = self.read_object(&self.journal_path(&scope, sequence))?;
+        let (bytes, entry_digest) =
+            self.read_object_with_digest(&self.journal_path(&scope, sequence))?;
         let mut out = response_start(ACTION_READ_JOURNAL);
-        pb(&mut out, &sha384(&bytes))?;
+        pb(&mut out, &entry_digest)?;
         pb(&mut out, &bytes)?;
         Ok(out)
     }
@@ -554,11 +568,11 @@ impl BackupCustodyDaemon {
         Ok(out)
     }
 
-    fn restore_verify(
+    fn prepare_restore_verify(
         &self,
         reader: &mut Reader<'_>,
         expected_scope: &[u8; 48],
-    ) -> Result<Vec<u8>, TransportError> {
+    ) -> Result<RestoreVerifyPlan, TransportError> {
         let scope = rk(reader, "scope")?;
         if scope != *expected_scope {
             return Err(TransportError::ScopeDenied);
@@ -568,30 +582,43 @@ impl BackupCustodyDaemon {
         if scope == [0; 48] || snapshot == [0; 48] || through_sequence == 0 {
             return Err(malformed("restoreVerify"));
         }
-        let snapshot_bytes = self.read_object(&self.snapshot_path(&scope, &snapshot))?;
-        let head = self
-            .read_head(&scope)?
+        Ok(RestoreVerifyPlan {
+            scope,
+            snapshot,
+            through_sequence,
+            head: self.read_head(&scope),
+            floors: read_bounded(&self.floors_path(&scope), MAX_READ_BYTES)
+                .map_err(|_| rejected("ERR_M8_BACKUP_FLOORS_ABSENT")),
+        })
+    }
+
+    fn execute_restore_verify(&self, plan: RestoreVerifyPlan) -> Result<Vec<u8>, TransportError> {
+        let (_, snapshot_digest) =
+            self.read_object_with_digest(&self.snapshot_path(&plan.scope, &plan.snapshot))?;
+        let head = plan
+            .head?
             .ok_or_else(|| rejected("ERR_M8_BACKUP_JOURNAL_ABSENT"))?;
-        if head.sequence < through_sequence {
+        if head.sequence < plan.through_sequence {
             return Err(rejected("ERR_M8_BACKUP_RESTORE_INCOMPLETE"));
         }
-        let mut chain_input = Vec::new();
-        for sequence in 1..=through_sequence {
-            let bytes = self.read_object(&self.journal_path(&scope, sequence))?;
-            chain_input.extend_from_slice(&sha384(&bytes));
+        let mut chain_hasher = digest::Context::new(&digest::SHA384);
+        for sequence in 1..=plan.through_sequence {
+            let (_, entry_digest) =
+                self.read_object_with_digest(&self.journal_path(&plan.scope, sequence))?;
+            chain_hasher.update(&entry_digest);
         }
-        let floors = read_bounded(&self.floors_path(&scope), MAX_READ_BYTES)
-            .map_err(|_| rejected("ERR_M8_BACKUP_FLOORS_ABSENT"))?;
+        let chain_digest = chain_hasher.finish();
+        let floors = plan.floors?;
         let mut fields = Vec::new();
-        pb(&mut fields, &scope)?;
-        pb(&mut fields, &snapshot)?;
-        pb(&mut fields, &sha384(&snapshot_bytes))?;
-        pb(&mut fields, &sha384(&chain_input))?;
+        pb(&mut fields, &plan.scope)?;
+        pb(&mut fields, &plan.snapshot)?;
+        pb(&mut fields, &snapshot_digest)?;
+        pb(&mut fields, chain_digest.as_ref())?;
         pb(&mut fields, &sha384(&floors))?;
-        put_u64(&mut fields, through_sequence);
+        put_u64(&mut fields, plan.through_sequence);
         let mut out = response_start(ACTION_RESTORE_VERIFY);
         pb(&mut out, &self.receipt(ACTION_RESTORE_VERIFY, &fields))?;
-        put_u64(&mut out, through_sequence);
+        put_u64(&mut out, plan.through_sequence);
         Ok(out)
     }
 
@@ -614,7 +641,9 @@ impl BackupCustodyDaemon {
             ACTION_READ_JOURNAL => self.read_journal_response(&mut reader, expected_scope),
             ACTION_PUT_FLOORS => self.put_floors(&mut reader, expected_scope),
             ACTION_READ_FLOORS => self.read_floors(&mut reader, expected_scope),
-            ACTION_RESTORE_VERIFY => self.restore_verify(&mut reader, expected_scope),
+            ACTION_RESTORE_VERIFY => self
+                .prepare_restore_verify(&mut reader, expected_scope)
+                .and_then(|plan| self.execute_restore_verify(plan)),
             _ => Err(malformed("action")),
         }?;
         finish(&reader, payload.len())?;
@@ -678,6 +707,45 @@ impl BackupCustodyService {
     pub fn attest_coverage_statement(&self, statement: &[u8]) -> Result<[u8; 48], TransportError> {
         Ok(self.daemon.attest_coverage_statement(statement))
     }
+
+    fn handle_restore_verify(
+        &self,
+        identity: &str,
+        expected_scope: &[u8; 48],
+        request: &HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        BackupCustodyDaemon::check_payload_scope(&request.payload, expected_scope)?;
+        let retry_key =
+            BackupCustodyDaemon::retry_key(identity, expected_scope, &request.request_id);
+        let plan = {
+            let _guard = self
+                .scope_locks
+                .read(expected_scope)
+                .map_err(|_| rejected("ERR_M8_BACKUP_STORE_UNAVAILABLE"))?;
+            if let Some(response) = self.daemon.read_retry(&retry_key, &request.payload)? {
+                return HostedResponse::new(
+                    request.request_id.clone(),
+                    "host-inert-retry",
+                    response,
+                );
+            }
+            let mut reader = Reader::new(&request.payload);
+            reader
+                .tag(BACKUP_REQUEST_TAG)
+                .map_err(|_| malformed("tag"))?;
+            let action = ru(&mut reader, "action")?;
+            debug_assert_eq!(action, ACTION_RESTORE_VERIFY);
+            let plan = self
+                .daemon
+                .prepare_restore_verify(&mut reader, expected_scope)?;
+            finish(&reader, request.payload.len())?;
+            plan
+        };
+        let response = self.daemon.execute_restore_verify(plan)?;
+        self.daemon
+            .write_retry(&retry_key, &request.payload, &response)?;
+        HostedResponse::accepted(request.request_id.clone(), response)
+    }
 }
 
 impl ServiceHandler for BackupCustodyService {
@@ -701,17 +769,15 @@ impl ServiceHandler for BackupCustodyService {
             "archive" | "restore" | "status" => {
                 let expected_scope = canonical_scope_digest(&request.scope);
                 match BackupCustodyDaemon::peek_action(&request.payload).ok() {
-                    Some(
-                        ACTION_JOURNAL_HEAD
-                        | ACTION_READ_JOURNAL
-                        | ACTION_READ_FLOORS
-                        | ACTION_RESTORE_VERIFY,
-                    ) => {
+                    Some(ACTION_JOURNAL_HEAD | ACTION_READ_JOURNAL | ACTION_READ_FLOORS) => {
                         let _guard = self
                             .scope_locks
                             .read(&expected_scope)
                             .map_err(|_| rejected("ERR_M8_BACKUP_STORE_UNAVAILABLE"))?;
                         self.daemon.handle_request(identity, &request)
+                    }
+                    Some(ACTION_RESTORE_VERIFY) => {
+                        self.handle_restore_verify(identity, &expected_scope, &request)
                     }
                     _ => {
                         let _guard = self

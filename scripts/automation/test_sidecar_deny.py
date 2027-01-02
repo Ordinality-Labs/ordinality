@@ -65,7 +65,7 @@ class SidecarDenyCiAndWiringTest(CiScopeTestBase):
         self.assertEqual(tui_policy["rust"], "false")
 
     def test_check_workflow_linux_sidecars_restore_advisory_db_and_run_audit(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow_text = (CHECK_WORKFLOW.parent / "linux-satellites.yml").read_text(encoding="utf-8")
         for job_name, sidecar in (
             ("linux_sentry_sidecar", "sentry-telemetry"),
             ("linux_ord_tui", "ord-tui"),
@@ -76,7 +76,7 @@ class SidecarDenyCiAndWiringTest(CiScopeTestBase):
                 self.assertIn("- name: Restore cargo-deny advisory-db cache", body)
                 self.assertIn("path: ~/.cargo/advisory-dbs", body)
                 self.assertIn(
-                    "key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ needs.scope.outputs.cache_bucket }}",
+                    "key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache_bucket }}",
                     body,
                 )
                 self.assertIn(f"python3 scripts/check-sidecar-deny.py --sidecar {sidecar}", body)

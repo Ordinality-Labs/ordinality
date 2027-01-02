@@ -97,6 +97,26 @@ impl ScopeCondition {
                 .any(|url| remote_pattern_matches(pattern, url)),
         }
     }
+
+    /// Evaluates whether this condition matches an already-normalized
+    /// `normalized_target` path and `remote_urls`.
+    pub(super) fn matches_with_normalized_target(
+        &self,
+        normalized_target: Option<&Path>,
+        remote_urls: &[String],
+    ) -> bool {
+        match self {
+            Self::Path(prefix) => {
+                let Some(norm_target) = normalized_target else {
+                    return false;
+                };
+                path_prefix_matches_normalized(prefix, norm_target)
+            }
+            Self::Remote(pattern) => remote_urls
+                .iter()
+                .any(|url| remote_pattern_matches(pattern, url)),
+        }
+    }
 }
 
 /// A conditional preference block (`[when.path "..."]` or `[when.remote "..."]`)
@@ -249,8 +269,28 @@ pub fn path_prefix_matches(prefix: &str, target: &Path) -> bool {
     let Some(expanded_prefix) = expand_tilde_path(prefix) else {
         return false;
     };
-    let norm_prefix = canonicalize_best_effort(&expanded_prefix);
     let norm_target = canonicalize_best_effort(target);
+    expanded_prefix_matches_normalized(&expanded_prefix, &norm_target)
+}
+
+/// Normalizes a conditional match target once so multiple `[when.path "..."]`
+/// blocks can reuse the canonicalized path without repeated filesystem calls.
+pub(super) fn normalize_match_target(target: &Path) -> PathBuf {
+    canonicalize_best_effort(target)
+}
+
+/// Returns whether an already-normalized `norm_target` path is inside (or
+/// equal to) `prefix`, supporting `~` home expansion and canonical prefix
+/// normalization.
+pub(super) fn path_prefix_matches_normalized(prefix: &str, norm_target: &Path) -> bool {
+    let Some(expanded_prefix) = expand_tilde_path(prefix) else {
+        return false;
+    };
+    expanded_prefix_matches_normalized(&expanded_prefix, norm_target)
+}
+
+fn expanded_prefix_matches_normalized(expanded_prefix: &Path, norm_target: &Path) -> bool {
+    let norm_prefix = canonicalize_best_effort(expanded_prefix);
 
     #[cfg(windows)]
     {
@@ -279,7 +319,25 @@ pub fn path_prefix_matches(prefix: &str, target: &Path) -> bool {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static CANONICALIZE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_canonicalize_calls() {
+    CANONICALIZE_CALLS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn canonicalize_calls() -> usize {
+    CANONICALIZE_CALLS.with(std::cell::Cell::get)
+}
+
 fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    #[cfg(test)]
+    CANONICALIZE_CALLS.with(|c| c.set(c.get().saturating_add(1)));
+
     if let Ok(canon) = fs::canonicalize(path) {
         return crate::helpers::strip_windows_verbatim_prefix(&canon).into_owned();
     }
