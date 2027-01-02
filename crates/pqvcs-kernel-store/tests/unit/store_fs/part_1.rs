@@ -424,6 +424,7 @@ fn batch_empty_finish_is_ok() {
 #[cfg(target_os = "linux")]
 #[test]
 fn batch_finish_sync_failure_removes_every_staged_temp_file() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let dir = TestDir::new("fs-batch-sync-failure");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
     let batch = store.batch();
@@ -435,7 +436,6 @@ fn batch_finish_sync_failure_removes_every_staged_temp_file() {
                 .unwrap(),
         );
     }
-
     // Inject a failure on the single syncfs barrier (call index 0).
     syncfs_hook::fail_on_call(0);
     let err = batch.finish().unwrap_err();
@@ -447,11 +447,11 @@ fn batch_finish_sync_failure_removes_every_staged_temp_file() {
 #[cfg(target_os = "linux")]
 #[test]
 fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let dir = TestDir::new("fs-batch-syncfs-threshold");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
     let objects = dir.path().join("objects");
     let alg_dir = objects.join("sha384");
-
     // Empty batch skips both syncfs and sync_dir calls.
     synced::take();
     syncfs_hook::reset();
@@ -460,7 +460,6 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
     assert_eq!(syncfs_hook::take_count(), 0);
     assert_eq!(sync_data_hook::take_count(), 0);
     assert!(synced::take().is_empty());
-
     // Small batches (below LINUX_SYNCFS_THRESHOLD) use parallel per-file
     // sync_data + targeted sync_dir and zero syncfs calls.
     let mut first_small_bytes = None;
@@ -612,6 +611,7 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
 #[cfg(target_os = "linux")]
 #[test]
 fn batch_finish_small_sync_data_failure_removes_every_staged_temp_file() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let dir = TestDir::new("fs-batch-small-sync-data-failure");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
     let batch = store.batch();

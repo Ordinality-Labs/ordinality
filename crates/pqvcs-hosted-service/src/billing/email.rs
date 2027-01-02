@@ -6,12 +6,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use serde_json::json;
 
+use super::stripe::build_tls13_root_store;
 use super::BillingError;
 
-/// Abstract email delivery provider for billing portal authentication challenges.
+/// Abstract email delivery provider for billing portal and Pilot verification challenges.
 pub trait PortalEmailSender: Send + Sync {
     /// Sends a single-use portal verification code to `to_email` (strictly `customer.billing_email`).
     fn send_portal_challenge(
@@ -21,6 +22,17 @@ pub trait PortalEmailSender: Send + Sync {
         verification_code: &str,
         expires_in_secs: u64,
     ) -> Result<(), BillingError>;
+
+    /// Sends a single-use Pilot work-email verification code to `to_email`.
+    fn send_pilot_challenge(
+        &self,
+        to_email: &str,
+        tenant_id_hex: &str,
+        verification_code: &str,
+        expires_in_secs: u64,
+    ) -> Result<(), BillingError> {
+        self.send_portal_challenge(to_email, tenant_id_hex, verification_code, expires_in_secs)
+    }
 }
 
 /// Fail-closed default [`PortalEmailSender`] used when no email provider is configured.
@@ -49,6 +61,7 @@ pub struct HttpPortalEmailSender {
     api_path: String,
     api_key: String,
     from_email: String,
+    ca_cert_pem: Option<Vec<u8>>,
 }
 
 impl HttpPortalEmailSender {
@@ -90,32 +103,32 @@ impl HttpPortalEmailSender {
             api_path: path_part.to_owned(),
             api_key: api_key.into(),
             from_email: from_email.into(),
+            ca_cert_pem: None,
         })
     }
-}
 
-impl PortalEmailSender for HttpPortalEmailSender {
-    fn send_portal_challenge(
+    /// Configures an explicit PEM CA certificate bundle override for TLS 1.3 verification.
+    pub fn with_ca_cert_pem(mut self, ca_cert_pem: Vec<u8>) -> Self {
+        self.ca_cert_pem = Some(ca_cert_pem);
+        self
+    }
+
+    fn post_email_json(
         &self,
         to_email: &str,
-        tenant_id_hex: &str,
-        verification_code: &str,
-        expires_in_secs: u64,
+        subject: &str,
+        text: String,
     ) -> Result<(), BillingError> {
         let payload = json!({
             "from": self.from_email,
             "to": to_email,
-            "subject": "Ordinality Billing Portal Verification Code",
-            "text": format!(
-                "Your Ordinality billing portal verification code for tenant {tenant_id_hex} is: {verification_code}\n\n\
-                 This code expires in {} minutes and can only be used once.",
-                expires_in_secs.div_ceil(60).max(1),
-            ),
+            "subject": subject,
+            "text": text,
         });
         let body = serde_json::to_vec(&payload)
             .map_err(|err| BillingError::Upstream(format!("encode portal email JSON: {err}")))?;
 
-        let roots = RootCertStore::empty();
+        let roots = build_tls13_root_store(self.ca_cert_pem.as_deref())?;
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let tls_cfg = ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -168,5 +181,43 @@ impl PortalEmailSender for HttpPortalEmailSender {
             )));
         }
         Ok(())
+    }
+}
+
+impl PortalEmailSender for HttpPortalEmailSender {
+    fn send_portal_challenge(
+        &self,
+        to_email: &str,
+        tenant_id_hex: &str,
+        verification_code: &str,
+        expires_in_secs: u64,
+    ) -> Result<(), BillingError> {
+        self.post_email_json(
+            to_email,
+            "Ordinality Billing Portal Verification Code",
+            format!(
+                "Your Ordinality billing portal verification code for tenant {tenant_id_hex} is: {verification_code}\n\n\
+                 This code expires in {} minutes and can only be used once.",
+                expires_in_secs.div_ceil(60).max(1),
+            ),
+        )
+    }
+
+    fn send_pilot_challenge(
+        &self,
+        to_email: &str,
+        tenant_id_hex: &str,
+        verification_code: &str,
+        expires_in_secs: u64,
+    ) -> Result<(), BillingError> {
+        self.post_email_json(
+            to_email,
+            "Ordinality 30-Day Pilot Verification Code",
+            format!(
+                "Your Ordinality 30-day Pilot verification code for tenant {tenant_id_hex} is: {verification_code}\n\n\
+                 This code expires in {} minutes and can only be used once.",
+                expires_in_secs.div_ceil(60).max(1),
+            ),
+        )
     }
 }

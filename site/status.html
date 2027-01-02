@@ -81,7 +81,7 @@
       <tr data-status-category="core">
         <th scope="row">Agent runs &amp; selective undo</th>
         <td>
-          <div>Scope coding agents with <code>ord agent --scope &lt;glob&gt; -- &lt;cmd&gt;</code> / <code>--deny-path</code> and roll back a run with <code>ord undo --run &lt;run-id&gt; --dry-run</code></div>
+          <div>Scope coding agents with <code>ord agent --scope &lt;glob&gt; -- &lt;cmd&gt;</code> / <code>--deny-path</code> under fail-closed OS sandboxing (Linux <code>userns</code>/<code>bwrap</code>, macOS Seatbelt, Windows AppContainer; <code>--sandbox</code>, <code>--network</code>), try <a href="{{repo}}/blob/main/examples/parallel-agents-demo/README.md"><code>examples/parallel-agents-demo</code> &#8599;</a>, and roll back with <code>ord undo --run &lt;run-id&gt; --dry-run</code></div>
           <div class="capability-actions">
             <button type="button" class="pill-control capability-probe" data-probe-cmd="undo" data-probe-cli="ord undo --run 8f2a --dry-run" aria-expanded="false" aria-controls="probe-panel-undo">Try probe</button>
             <a class="inline capability-wb-link" href="/workbench/#action-log">Open Action Log <span aria-hidden="true">&#8599;</span></a>
@@ -107,7 +107,7 @@
       <tr data-status-category="signing">
         <th scope="row">Offline change proofs</th>
         <td>
-          <div>Create and verify portable <code>.ocp</code> proof bundles offline with <code>ord proof verify &lt;proof.ocp&gt; --trust-anchors &lt;dir&gt;</code></div>
+          <div>Create and verify portable <code>.ocp</code> proof bundles offline with <code>ord proof verify &lt;proof.ocp&gt; --trust-anchors &lt;dir&gt;</code> or in CI via <a href="{{repo}}/blob/main/actions/verify-proof/README.md"><code>actions/verify-proof</code> &#8599;</a></div>
           <div class="capability-actions">
             <button type="button" class="pill-control capability-probe" data-probe-cmd="proof-verify" data-probe-cli="ord proof verify change.ocp --trust-anchors signers" aria-expanded="false" aria-controls="probe-panel-proof">Try probe</button>
             <a class="inline capability-wb-link" href="/workbench/#offline-proofs">Open Offline Proofs <span aria-hidden="true">&#8599;</span></a>
@@ -133,7 +133,7 @@
       <tr data-status-category="signing">
         <th scope="row">Release artifact signing</th>
         <td>
-          <div>Sign and verify build artifacts with <code>pqvcs-sign</code> and the <code>actions/sign</code> workflow action</div>
+          <div>Sign and verify build artifacts with <code>pqvcs-sign</code>, <a href="{{repo}}/blob/main/actions/sign/README.md"><code>actions/sign</code> &#8599;</a>, <a href="{{repo}}/blob/main/actions/verify-provenance/README.md"><code>actions/verify-provenance</code> &#8599;</a>, and <a href="{{repo}}/tree/main/examples/ci"><code>examples/ci/</code> &#8599;</a></div>
           <div class="capability-actions">
             <button type="button" class="pill-control capability-probe" data-probe-cmd="pqvcs-sign" data-probe-cli="pqvcs-sign verify ord-v0.1.0-preview.1-x86_64-unknown-linux-gnu.tar.gz --key a1b2c3d40090000000000000000000000000000000000000000000000000000000000000000000000000000000000090 --json" data-default-format="json" aria-expanded="false" aria-controls="probe-panel-signing">Try probe</button>
             <a class="inline capability-wb-link" href="/workbench/#key-trust-blame">Open Key Trust &amp; Blame <span aria-hidden="true">&#8599;</span></a>
@@ -308,11 +308,15 @@
         </div>
       </div>
     </div>
-    <p class="readiness-note" id="status-readiness-summary" role="status" aria-live="polite">macOS + Composite ML-DSA-87 + P-384: Clear Gatekeeper quarantine for ad-hoc signed archives; device keys remain software-only and formats are unfrozen drafts.</p>
+    <p class="readiness-note" id="status-readiness-summary" role="status" aria-live="polite">macOS + Composite ML-DSA-87 + P-384: Clear Gatekeeper quarantine for ad-hoc signed archives; ord agent uses macOS Seatbelt (sandbox-exec) by default (--sandbox off opts out); device keys are software-only and formats are unfrozen drafts.</p>
     <dl>
       <div data-caveat-id="preview">
         <dt>Early developer preview (0.1.0)</dt>
         <dd>Default <code>ord</code> is local-first software with zero hosted network calls and no background daemon. Prebuilt <code>v0.1.0-preview.N</code> archives (including ad-hoc signed / unsigned macOS binaries, not Apple Developer notarized) and GHCR evaluation containers are for evaluation only&mdash;not a numbered stable release or compatibility promise.</dd>
+      </div>
+      <div data-caveat-id="agent-sandbox">
+        <dt>Agent OS sandboxing prerequisites</dt>
+        <dd><code>ord agent -- &lt;cmd&gt;</code> fails closed by default if native OS containment cannot be enforced: Linux requires unprivileged <code>userns</code> (<code>kernel.unprivileged_userns_clone=1</code> / AppArmor userns) or <code>bwrap</code>; macOS uses Seatbelt (<code>sandbox-exec</code>); Windows uses AppContainer plus Job Objects (preview). Pass <code>--sandbox off</code> to opt out explicitly and <code>--network</code> to control outbound access.</dd>
       </div>
       <div data-caveat-id="draft-formats">
         <dt>Unfrozen draft file formats</dt>

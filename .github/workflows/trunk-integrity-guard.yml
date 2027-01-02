@@ -35,6 +35,9 @@ jobs:
           import sys
 
 
+          MAX_GITHUB_PR_FILES = 3000
+
+
           def is_protected_ci_path(raw_path: str) -> bool:
               path = raw_path.strip().replace("\\", "/")
               while path.startswith("./"):
@@ -43,8 +46,12 @@ jobs:
               return (
                   path == ".github/workflows"
                   or path.startswith(".github/workflows/")
-                  or path.startswith("scripts/ci-scope")
-                  or path.startswith("scripts/ci_scope")
+                  or path == "actions"
+                  or path.startswith("actions/")
+                  or path == "scripts"
+                  or path.startswith("scripts/")
+                  or path == "site/site_audit.py"
+                  or path == ".gitleaks.toml"
               )
 
 
@@ -59,6 +66,60 @@ jobs:
           if head_repo and head_repo.lower() == gh_repo.lower():
               print(f"Same-repository PR #{pr_number} ({head_repo}): trunk integrity guard passed.")
               sys.exit(0)
+
+          meta_proc = subprocess.run(
+              [
+                  "gh",
+                  "api",
+                  f"repos/{gh_repo}/pulls/{pr_number}",
+              ],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          if meta_proc.returncode != 0:
+              print(
+                  f"ERROR: failed to query pull request metadata for PR #{pr_number} via GitHub API: "
+                  f"{meta_proc.stderr.strip()}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          try:
+              pr_meta = json.loads(meta_proc.stdout or "")
+          except json.JSONDecodeError as exc:
+              print(
+                  f"ERROR: invalid PR metadata JSON from GitHub API: {exc}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          if not isinstance(pr_meta, dict):
+              print(
+                  f"ERROR: unexpected PR metadata payload for PR #{pr_number}: expected JSON object.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          changed_files = pr_meta.get("changed_files")
+          if isinstance(changed_files, bool) or not isinstance(changed_files, int) or changed_files < 0:
+              print(
+                  f"ERROR: PR #{pr_number} metadata is missing a valid changed_files count; "
+                  "failing closed.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          if changed_files >= MAX_GITHUB_PR_FILES:
+              origin = head_repo or "<deleted-fork>"
+              print(
+                  f"ERROR: Fork pull request #{pr_number} from {origin} reports "
+                  f"changed_files={changed_files}, reaching or exceeding GitHub's "
+                  f"{MAX_GITHUB_PR_FILES}-file API cap; failing closed because protected CI "
+                  "edits beyond the API limit cannot be verified.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
 
           proc = subprocess.run(
               [
@@ -86,19 +147,31 @@ jobs:
               print(f"ERROR: invalid JSON from GitHub API: {exc}", file=sys.stderr)
               sys.exit(1)
 
+          if not isinstance(pages, list):
+              print(
+                  f"ERROR: unexpected changed-files payload for PR #{pr_number}: expected JSON list.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
           entries = []
-          if isinstance(pages, list):
-              for item in pages:
-                  if isinstance(item, list):
-                      entries.extend(item)
-                  elif isinstance(item, dict):
-                      entries.append(item)
+          for item in pages:
+              if isinstance(item, list):
+                  entries.extend(entry for entry in item if isinstance(entry, dict))
+              elif isinstance(item, dict):
+                  entries.append(item)
+
+          if len(entries) < changed_files:
+              print(
+                  f"ERROR: GitHub API returned {len(entries)} file entries for PR #{pr_number}, "
+                  f"fewer than authoritative changed_files={changed_files}; failing closed.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
 
           protected: list[str] = []
           seen: set[str] = set()
           for entry in entries:
-              if not isinstance(entry, dict):
-                  continue
               for key in ("filename", "previous_filename"):
                   value = entry.get(key)
                   if isinstance(value, str) and value and is_protected_ci_path(value):
@@ -110,22 +183,22 @@ jobs:
               origin = head_repo or "<deleted-fork>"
               print(
                   f"ERROR: Fork pull request #{pr_number} from {origin} modifies protected CI "
-                  "workflow or scoping files:",
+                  "workflows, actions, scripts, or scanner configs:",
                   file=sys.stderr,
               )
               for path in protected:
                   print(f"  - {path}", file=sys.stderr)
               print(
-                  "Fork pull requests cannot modify .github/workflows/ or scripts/ci-scope* "
-                  "directly. A maintainer must apply workflow or CI scope changes on an "
-                  "internal branch.",
+                  "Fork pull requests cannot modify .github/workflows/, actions/, scripts/, "
+                  "site/site_audit.py, or .gitleaks.toml directly. A maintainer must apply "
+                  "CI workflow, action, script, or scanner config changes on an internal branch.",
                   file=sys.stderr,
               )
               sys.exit(1)
 
           origin = head_repo or "<deleted-fork>"
           print(
-              f"Fork PR #{pr_number} from {origin} touches no protected CI workflow or "
-              "scoping files: trunk integrity guard passed."
+              f"Fork PR #{pr_number} from {origin} touches no protected CI workflows, actions, "
+              "scripts, or scanner configs: trunk integrity guard passed."
           )
           PY

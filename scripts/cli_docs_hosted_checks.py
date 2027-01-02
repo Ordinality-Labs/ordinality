@@ -241,3 +241,238 @@ def check_hosted_diagnostics_docs_parity(
                     )
 
     return errors
+
+
+_FENCE_LINE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_CMD_SECTION_HEADING_RE = re.compile(r"^(#{2,4})\s+`ord\s+([a-z][a-z0-9-]*)([^`]*)`(.*)$")
+_STANDALONE_LONG_FLAG_RE = re.compile(r"`(--[a-z][a-z0-9-]*)(?:[\s=<][^`]*)?`")
+_FLAG_BULLET_LINE_RE = re.compile(r"^\s*-\s+(?:`-[A-Za-z][^`]*`\s*/\s*)?`--[a-z][a-z0-9-]*")
+_EXTERNAL_TOOL_FLAGS: frozenset[str] = frozenset({"--features", "--force-with-lease"})
+_SHIPPED_AGENT_FLAGS_RE = re.compile(r"^###\s+Shipped\s+`ord\s+agent`\s+flags\s*$", re.MULTILINE)
+_PREF_KEYS_RESOLUTION_RE = re.compile(r"^###\s+Preference\s+keys\s+and\s+resolution\s+order\s*$", re.MULTILINE)
+_SANDBOX_PRECEDENCE_KEYS: tuple[str, ...] = (
+    "sandbox", "network", "network_allowlist", "allow_read", "allow_write", "allow_env",
+)
+_SANDBOX_PRECEDENCE_FLAGS: tuple[str, ...] = (
+    "--sandbox", "--network", "--allow-host", "--allow-read", "--allow-write", "--allow-env",
+)
+
+
+def _collect_all_ord_flags(global_flags: Mapping[str, Any], commands: Mapping[str, Any]) -> set[str]:
+    all_flags: set[str] = set(global_flags.keys())
+    stack = list(commands.values())
+    while stack:
+        spec = stack.pop()
+        all_flags.update(getattr(spec, "flags", {}).keys())
+        stack.extend(getattr(spec, "subcommands", {}).values())
+    return all_flags
+
+
+def check_command_section_standalone_flags(
+    guides: tuple[Path, ...],
+    root: Path,
+    global_flags: Mapping[str, Any],
+    commands: Mapping[str, Any],
+) -> list[str]:
+    """Validate standalone backticked `--flag` references inside command-scoped user guide sections."""
+    errors: list[str] = []
+    all_ord_flags = _collect_all_ord_flags(global_flags, commands)
+
+    for guide in guides:
+        if not guide.is_file():
+            continue
+        try:
+            rel = guide.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            rel = guide.as_posix()
+
+        fence_char: str | None = None
+        fence_len = 0
+        cur_cmd: str | None = None
+        cur_sub: str | None = None
+        cur_level = 0
+
+        for lineno, line in enumerate(guide.read_text(encoding="utf-8").splitlines(), start=1):
+            fm = _FENCE_LINE_RE.match(line)
+            if fm:
+                marker = fm.group(1)
+                if fence_char is None:
+                    fence_char, fence_len = marker[0], len(marker)
+                elif marker[0] == fence_char and len(marker) >= fence_len and not line[fm.end() :].strip():
+                    fence_char, fence_len = None, 0
+                continue
+            if fence_char is not None:
+                continue
+
+            hm = re.match(r"^(#{1,6})\s+(.*)$", line)
+            if hm:
+                level = len(hm.group(1))
+                cm = _CMD_SECTION_HEADING_RE.match(line)
+                if cm:
+                    cur_cmd = cm.group(2)
+                    rest_tokens = cm.group(3).strip().split()
+                    spec = commands.get(cur_cmd)
+                    first_tok = rest_tokens[0] if rest_tokens else ""
+                    cur_sub = first_tok if (spec is not None and first_tok in getattr(spec, "subcommands", {})) else None
+                    cur_level = level
+                elif cur_cmd is not None and level <= cur_level:
+                    cur_cmd, cur_sub, cur_level = None, None, 0
+                continue
+
+            if cur_cmd is None:
+                continue
+            spec = commands.get(cur_cmd)
+            if spec is None:
+                continue
+
+            allowed: set[str] = set(global_flags.keys()) | set(getattr(spec, "flags", {}).keys())
+            if cur_sub is not None and cur_sub in getattr(spec, "subcommands", {}):
+                allowed.update(getattr(spec.subcommands[cur_sub], "flags", {}).keys())
+            else:
+                stack = list(getattr(spec, "subcommands", {}).values())
+                while stack:
+                    sub_spec = stack.pop()
+                    allowed.update(getattr(sub_spec, "flags", {}).keys())
+                    stack.extend(getattr(sub_spec, "subcommands", {}).values())
+
+            is_bullet = bool(_FLAG_BULLET_LINE_RE.match(line))
+            cmd_label = f"ord {cur_cmd}" + (f" {cur_sub}" if cur_sub else "")
+            for bm in _STANDALONE_LONG_FLAG_RE.finditer(line):
+                flag = bm.group(1)
+                if flag in _EXTERNAL_TOOL_FLAGS or flag in allowed:
+                    continue
+                if not is_bullet and flag in all_ord_flags:
+                    continue
+                errors.append(
+                    f"{rel}:{lineno}: unknown standalone flag `{flag}` in `{cmd_label}` guide section."
+                )
+    return errors
+
+
+def scope_subcommand_section(cmd: str, section_blob: str) -> str:
+    """Narrow a top-level command guide blob to a multi-word subcommand heading or bullet."""
+    hdr_m = re.search(rf"^#{{2,4}}\s+`ord\s+{re.escape(cmd)}\b[^\n]*$", section_blob, re.MULTILINE)
+    if hdr_m:
+        after_hdr = section_blob[hdr_m.start() :]
+        next_hdr = re.search(r"^#{1,4}\s+", after_hdr[len(hdr_m.group(0)) :], re.MULTILINE)
+        return after_hdr[: len(hdr_m.group(0)) + next_hdr.start()] if next_hdr else after_hdr
+    sub_m = re.search(rf"^-\s+`ord\s+{re.escape(cmd)}\b[^\n]*(?:\n(?:  |\t)[^\n]*)*", section_blob, re.MULTILINE)
+    return sub_m.group(0) if sub_m else section_blob
+
+
+def _parse_remote_actions_default(agent_policy_rs: Path, agent_prefs_rs: Path) -> tuple[str | None, bool, list[str]]:
+    """Return (expected_default_str, has_cli_override, errors) from agent_policy.rs and prefs/agent.rs."""
+    policy_src = _strip_comments(agent_policy_rs.read_text(encoding="utf-8"))
+    m = re.search(
+        r"resolve_layered_field\s*\([^;]*?PrefKey::AgentRemoteActions\s*,\s*AgentProfileField::RemoteActions\s*,\s*RemoteActionsPolicy::([A-Za-z0-9_]+)",
+        policy_src,
+        re.DOTALL,
+    )
+    if not m:
+        return None, False, [f"Could not locate `PrefKey::AgentRemoteActions` default in {agent_policy_rs.as_posix()}."]
+    token = m.group(1)
+    has_cli_override = bool(re.search(r"\boverrides\.remote_actions\b", policy_src))
+    if token != "DEFAULT":
+        return token.lower(), has_cli_override, []
+    prefs_src = _strip_comments(agent_prefs_rs.read_text(encoding="utf-8"))
+    impl_m = re.search(r"impl\s+RemoteActionsPolicy\s*\{", prefs_src)
+    if not impl_m:
+        return None, has_cli_override, [f"Could not locate `impl RemoteActionsPolicy` in {agent_prefs_rs.as_posix()}."]
+    impl_body = _extract_balanced(prefs_src, impl_m.end() - 1)
+    def_m = re.search(r"\bconst\s+DEFAULT\s*:\s*Self\s*=\s*Self::([A-Za-z0-9_]+)\s*;", impl_body)
+    if not def_m:
+        return None, has_cli_override, [f"Could not locate `RemoteActionsPolicy::DEFAULT` in {agent_prefs_rs.as_posix()}."]
+    return def_m.group(1).lower(), has_cli_override, []
+
+
+def check_agent_workflows_policy_precedence(
+    agent_policy_rs: Path,
+    agent_prefs_rs: Path,
+    agent_workflows_md: Path,
+    commands: Mapping[str, Any] | None = None,
+    global_flags: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """Validate `docs/guides/agent-workflows.md` standalone flags, `remote_actions` default, and sandbox precedence."""
+    for label, path in (
+        ("agent_policy.rs", agent_policy_rs),
+        ("prefs/agent.rs", agent_prefs_rs),
+        ("docs/guides/agent-workflows.md", agent_workflows_md),
+    ):
+        if not path.is_file():
+            return [f"Expected file not found for agent policy precedence check ({label}): {path.as_posix()}"]
+
+    expected_default, has_cli_override, errors = _parse_remote_actions_default(agent_policy_rs, agent_prefs_rs)
+    if expected_default is None:
+        return errors
+
+    guide_text = agent_workflows_md.read_text(encoding="utf-8")
+    pref_section = _extract_section(guide_text, _PREF_KEYS_RESOLUTION_RE)
+    if pref_section is None:
+        return ["docs/guides/agent-workflows.md is missing the `### Preference keys and resolution order` section."]
+
+    if commands is not None and "agent" in commands:
+        agent_allowed = set((global_flags or {}).keys()) | set(getattr(commands["agent"], "flags", {}).keys()) | {"--json", "--quiet", "--verbose", "--help", "--version"}
+        for sec_label, heading_re in (
+            ("`### Shipped `ord agent` flags`", _SHIPPED_AGENT_FLAGS_RE),
+            ("`### Preference keys and resolution order`", _PREF_KEYS_RESOLUTION_RE),
+        ):
+            sec_text = _extract_section(guide_text, heading_re)
+            if not sec_text:
+                continue
+            in_fence = False
+            for line in sec_text.splitlines():
+                if _FENCE_LINE_RE.match(line):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
+                for bm in _STANDALONE_LONG_FLAG_RE.finditer(line):
+                    flag = bm.group(1)
+                    if flag not in agent_allowed:
+                        errors.append(
+                            f"docs/guides/agent-workflows.md {sec_label} lists unknown `ord agent` flag `{flag}`."
+                        )
+
+    prec_m = re.search(r"Resolution precedence[\s\S]*?(?=\n\nDeny paths|\Z)", pref_section)
+    if not prec_m:
+        errors.append("docs/guides/agent-workflows.md `### Preference keys and resolution order` is missing the resolution precedence list.")
+        return errors
+    prec_block = prec_m.group(0)
+
+    def_item_m = re.search(r"^1\.\s+Built-in defaults\b[^\n]*(?:\n(?:   |\t)[^\n]*)*", prec_block, re.MULTILINE)
+    if not def_item_m:
+        errors.append("docs/guides/agent-workflows.md resolution precedence is missing item `1. Built-in defaults`.")
+    else:
+        def_blob = def_item_m.group(0)
+        ra_m = re.search(r"`remote_actions`\s*:\s*`([a-z]+)`", def_blob)
+        if not ra_m:
+            errors.append(
+                f"docs/guides/agent-workflows.md built-in defaults must explicitly document `` `remote_actions`: `{expected_default}` ``."
+            )
+        elif ra_m.group(1) != expected_default:
+            errors.append(
+                f"docs/guides/agent-workflows.md documents `remote_actions` default `{ra_m.group(1)}`, "
+                f"but agent_policy.rs resolves `RemoteActionsPolicy::DEFAULT` to `{expected_default}`."
+            )
+        for key, val in (("sandbox", "workspace"), ("network", "off")):
+            if not re.search(rf"`{key}`\s*:\s*`{val}`", def_blob):
+                errors.append(
+                    f"docs/guides/agent-workflows.md built-in defaults omits `` `{key}`: `{val}` ``."
+                )
+
+    for key in _SANDBOX_PRECEDENCE_KEYS:
+        if not re.search(rf"(?<![a-z0-9_]){re.escape(key)}(?![a-z0-9_])", prec_block):
+            errors.append(
+                f"docs/guides/agent-workflows.md resolution precedence omits sandbox/network key `{key}`."
+            )
+    for flag in _SANDBOX_PRECEDENCE_FLAGS:
+        if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", prec_block):
+            errors.append(
+                f"docs/guides/agent-workflows.md resolution precedence omits CLI flag `{flag}`."
+            )
+    if not has_cli_override and "--remote-actions" in prec_block:
+        errors.append(
+            "docs/guides/agent-workflows.md resolution precedence lists nonexistent `--remote-actions` flag."
+        )
+
+    return errors

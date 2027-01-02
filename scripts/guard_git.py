@@ -310,12 +310,15 @@ def check_section_cap_increases(
     base_ref: str,
     *,
     unit: str = "",
+    allowed_new_caps: Mapping[str, int] | None = None,
 ) -> list[str]:
     """Return violations for entries added or raised relative to `prior` at `base_ref`."""
     suffix = f" {unit}" if unit else ""
     violations: list[str] = []
     for key, cap in sorted(current.items()):
         if key not in prior:
+            if allowed_new_caps is not None and key in allowed_new_caps and cap <= allowed_new_caps[key]:
+                continue
             violations.append(
                 f"{key}: new {section_name} entry (cap {cap}{suffix}) cannot be added relative to {base_ref}"
             )

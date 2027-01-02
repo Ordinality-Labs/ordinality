@@ -25,4 +25,5 @@ mod record_identity_backend_tests;
 mod record_localop_backend_tests;
 mod record_stored_backend_tests;
 mod root_backend_tests;
+mod sync_policy_tests;
 mod verify_backend_tests;

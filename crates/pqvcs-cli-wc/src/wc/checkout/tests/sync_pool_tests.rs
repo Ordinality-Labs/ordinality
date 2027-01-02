@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn sync_pool_reuses_workers_and_reports_first_error() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let f = setup();
     let r = root(&f);
 
@@ -101,6 +102,7 @@ fn sync_pool_reuses_workers_and_reports_first_error() {
 
 #[test]
 fn sync_pool_concurrent_callers_isolate_errors_and_complete_all_tasks() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let f = setup();
     let r = root(&f);
     let pool = SyncPool::new_isolated();
@@ -115,6 +117,7 @@ fn sync_pool_concurrent_callers_isolate_errors_and_complete_all_tasks() {
             let dir = r.join(format!("t{tid}"));
             fs::create_dir_all(&dir).unwrap();
             handles.push(scope.spawn(move || {
+                let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
                 for round in 0..rounds {
                     // Valid file sync batch must succeed even while sibling
                     // threads are hitting errors on the shared pool.
@@ -203,6 +206,7 @@ fn sync_pool_concurrent_callers_isolate_errors_and_complete_all_tasks() {
 #[cfg(windows)]
 #[test]
 fn sync_pool_sync_files_captures_windows_metadata_for_inline_and_pooled_batches() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let f = setup();
     let r = root(&f);
     let pool = SyncPool::new_isolated();

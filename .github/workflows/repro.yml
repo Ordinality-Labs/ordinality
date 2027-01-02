@@ -100,7 +100,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: repro-${{ ((github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'run-repro'))) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}
+  group: repro-${{ (github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'run-repro'))) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -126,7 +126,7 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
           - target: x86_64-apple-darwin
-            os: macos-15-intel
+            os: macos-15
           - target: aarch64-apple-darwin
             os: macos-15
           - target: x86_64-pc-windows-msvc
@@ -171,12 +171,14 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
+        with:
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.env == 'a' && ((runner.os == 'Linux' && runner.arch == 'ARM64') || (runner.os == 'Windows' && runner.arch == 'ARM64')) }}
       - name: Restore packed Cargo registry cache
         id: cargo_registry_cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          # Cache only packed Cargo registry/index/git directories; windows_static populates on main.
+          # Cache only packed Cargo registry/index/git directories; check.yml populates X64/macOS-ARM64 and matrix.env == 'a' populates Linux-ARM64/Windows-ARM64 on main.
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
@@ -227,6 +229,16 @@ jobs:
             --out "record-${TARGET}-${REPRO_ENV}.txt" \
             --summary-out "record-${TARGET}-${REPRO_ENV}.summary.txt" \
             --sign-summary-out "record-${TARGET}-${REPRO_ENV}.pqvcs-sign.summary.txt"
+      - name: Save packed Cargo registry cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.env == 'a' && ((runner.os == 'Linux' && runner.arch == 'ARM64') || (runner.os == 'Windows' && runner.arch == 'ARM64')) && steps.cargo_registry_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: ${{ steps.cargo_registry_cache.outputs.cache-primary-key }}
       - name: Upload Windows build record
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

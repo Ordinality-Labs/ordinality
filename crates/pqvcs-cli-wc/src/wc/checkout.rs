@@ -29,9 +29,7 @@
 //! The invariant: no byte that isn't in the Object_Store is replaced or
 //! removed, and nothing is written outside the Working_Copy root.
 
-#[cfg(test)]
-use std::collections::HashSet;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::Metadata;
 #[cfg(test)]
 use std::fs::{self, File};
@@ -383,6 +381,10 @@ struct Ctx<'a> {
     /// Step 3 file fingerprints for regular files read during this checkout.
     #[cfg(any(unix, windows))]
     prepass_files: HashMap<Vec<u8>, dir_cache::PrepassFile>,
+    /// Write targets observed as absent in Step 3 (`Action::Proceed`, no
+    /// differently-cased sibling) that can attempt an atomic no-replace rename
+    /// in Step 4 before falling back to `recheck_attempt`.
+    prepass_absent: HashSet<Vec<u8>>,
     /// Shared pack-index snapshot captured once before Step 3 prepass so
     /// settled packed files avoid per-file loose `statx` and packs-dir probes.
     #[cfg(any(unix, windows))]
@@ -398,6 +400,8 @@ struct Ctx<'a> {
 
 pub(crate) mod dir_cache;
 mod fs_ops;
+mod lazy_batch;
+mod no_replace;
 mod parents;
 pub(crate) mod plan;
 mod prepass;
@@ -418,9 +422,17 @@ mod dir_cache_tests;
 #[cfg(test)]
 mod journal_tests;
 #[cfg(test)]
+mod no_replace_tests;
+#[cfg(test)]
 mod plan_reuse_tests;
 #[cfg(test)]
 mod plan_tests;
+#[cfg(test)]
+mod prefetch_tests;
+#[cfg(test)]
+mod retry_pending_tests;
+#[cfg(test)]
+mod step5_prune_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod syncfs_tests;
 #[cfg(test)]

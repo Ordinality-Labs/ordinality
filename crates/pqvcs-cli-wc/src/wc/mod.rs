@@ -6,6 +6,7 @@ pub mod materialize;
 pub mod overlay;
 pub mod resolution_cache;
 pub mod scan;
+pub(crate) mod sync_policy;
 pub mod tree_merge;
 
 pub use pqvcs_cli_core::wc::{

@@ -44,8 +44,8 @@ jobs:
           set -euo pipefail
           node site/build.mjs
           node site/smoke.mjs
-          python3 site/site_audit.py --check-links
-          python3 site/site_audit.py --json > /dev/null
+          PYTHONPATH=. python3 site/site_audit.py --check-links
+          PYTHONPATH=. python3 site/site_audit.py --json > /dev/null
           python3 scripts/automation/site_audit.py
           PYTHONDONTWRITEBYTECODE=1 python3 site/run_tests.py
           python3 docs/prototypes/prototype_audit.py
@@ -152,7 +152,7 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in 1 2 3; do
-            if python3 site/site_audit.py --check-live; then
+            if PYTHONPATH=. python3 site/site_audit.py --check-live; then
               exit 0
             fi
             if [ "${attempt}" -lt 3 ]; then
@@ -188,7 +188,7 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in 1 2 3; do
-            if python3 site/site_audit.py --check-live; then
+            if PYTHONPATH=. python3 site/site_audit.py --check-live; then
               exit 0
             fi
             if [ "${attempt}" -lt 3 ]; then

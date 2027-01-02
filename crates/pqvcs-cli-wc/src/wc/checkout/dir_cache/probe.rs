@@ -96,6 +96,16 @@ pub(in crate::wc::checkout) fn note_plan_run() {
 #[inline]
 pub(in crate::wc::checkout) fn note_plan_run() {}
 
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_step5_prune_tree_lookup() {
+    checkout_probe::note_step5_prune_tree_lookup();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_step5_prune_tree_lookup() {}
+
 #[cfg(all(test, target_os = "linux"))]
 #[inline]
 pub(in crate::wc::checkout) fn note_staged_file_fstat() {
@@ -165,6 +175,46 @@ pub(in crate::wc::checkout) fn note_windows_inspect_metadata_open() {
 #[cfg(all(not(test), windows))]
 #[inline]
 pub(in crate::wc::checkout) fn note_windows_inspect_metadata_open() {}
+
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_no_replace_rename_hit() {
+    checkout_probe::note_no_replace_rename_hit();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_no_replace_rename_hit() {}
+
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_no_replace_rename_fallback() {
+    checkout_probe::note_no_replace_rename_fallback();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_no_replace_rename_fallback() {}
+
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_recheck_inspect() {
+    checkout_probe::note_recheck_inspect();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_recheck_inspect() {}
+
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_recheck_batch_alloc() {
+    checkout_probe::note_recheck_batch_alloc();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_recheck_batch_alloc() {}
 
 #[cfg(test)]
 pub(in crate::wc::checkout) fn configured_blob_cache_budget() -> (usize, usize) {

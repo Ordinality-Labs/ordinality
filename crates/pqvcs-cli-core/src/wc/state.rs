@@ -531,7 +531,7 @@ impl WcState {
             match OpenOptions::new().append(true).open(&jpath) {
                 Ok(mut file) => {
                     file.write_all(&frame)
-                        .and_then(|()| file.sync_data())
+                        .and_then(|()| pqvcs_kernel::sync_policy::sync_file_data(&file))
                         .map_err(|e| CliError::io(jpath.as_path(), e))?;
                     self.journal_meta = Some(JournalMeta {
                         journal_exists: true,
@@ -563,7 +563,7 @@ impl WcState {
         let written = file
             .write_all(&header)
             .and_then(|()| file.write_all(&frame))
-            .and_then(|()| file.sync_all());
+            .and_then(|()| pqvcs_kernel::sync_policy::sync_file_all(&file));
         drop(file);
         let renamed =
             written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &jpath));

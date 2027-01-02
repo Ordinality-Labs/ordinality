@@ -9,6 +9,8 @@ try:
     from scripts.automation.githooks_test_support import (
         NOREPLY_EMAIL,
         ROOT,
+        fast_import_branches,
+        fast_import_head,
         git,
         write_executable,
         write_text,
@@ -17,6 +19,8 @@ except ModuleNotFoundError:
     from githooks_test_support import (
         NOREPLY_EMAIL,
         ROOT,
+        fast_import_branches,
+        fast_import_head,
         git,
         write_executable,
         write_text,
@@ -42,8 +46,12 @@ class PreCommitPythonImportsHooksMixin:
     def test_pre_commit_runs_python_imports_only_for_scripts_python_and_fail_open(self) -> None:
         self.init_hook_repo(cargo_env_fails=True)
         _install_python_imports_logger_stub(self.repo)
-        git(self.repo, "add", "scripts/check-python-imports.py")
-        git(self.repo, "commit", "-m", "install python imports stub")
+        fast_import_head(
+            self.repo,
+            {"scripts/check-python-imports.py": (self.repo / "scripts" / "check-python-imports.py").read_text(encoding="utf-8")},
+            "install python imports stub",
+            sync_index=True,
+        )
 
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "py_imports_pre_commit_cargo.log"
@@ -80,6 +88,17 @@ class PreCommitPythonImportsHooksMixin:
         self.assertIn("FAILED [pre-commit]: python import hygiene check", fail_res.stderr)
         self.assertEqual(py_log.read_text(encoding="utf-8").splitlines(), ["ran"])
 
+        # 5. Staged Python file under site/ also triggers scripts/check-python-imports.py.
+        git(self.repo, "reset", "--quiet", "HEAD", "--", "scripts/automation/helper_tool.py")
+        py_log.unlink()
+        write_text(self.repo / "site" / "helper_tool.py", "VALUE = 2\n")
+        git(self.repo, "add", "site/helper_tool.py")
+        site_res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(site_res.returncode, 0, site_res.stdout + site_res.stderr)
+        self.assertIn("python import hygiene check", site_res.stdout)
+        self.assertEqual(py_log.read_text(encoding="utf-8").splitlines(), ["ran"])
+        self.assertFalse(cargo_log.exists())
+
     def test_pre_commit_initial_commit_fails_open_to_python_imports(self) -> None:
         git(self.repo, "init")
         git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -106,9 +125,36 @@ class PrePushPythonImportsHooksMixin:
     def test_pre_push_runs_python_imports_only_for_scripts_python_and_fail_open(self) -> None:
         self.init_hook_repo(cargo_env_fails=True)
         _install_python_imports_logger_stub(self.repo)
-        git(self.repo, "add", "scripts/check-python-imports.py")
-        git(self.repo, "commit", "-m", "install python imports stub")
-        base_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = fast_import_head(
+            self.repo,
+            {"scripts/check-python-imports.py": (self.repo / "scripts" / "check-python-imports.py").read_text(encoding="utf-8")},
+            "install python imports stub",
+        )
+        shas = fast_import_branches(
+            self.repo,
+            [
+                ("docs-only", base_sha, {"docs/note.md": "docs change\n"}, "docs only"),
+                ("py-helper", "docs-only", {"scripts/automation/helper.py": "X = 1\n"}, "add scripts python helper"),
+                (
+                    "py-bad",
+                    "py-helper",
+                    {"scripts/automation/bad_import.py": "import sys\nsys.path.insert(0, '.')\n"},
+                    "add real import guard and violation",
+                ),
+                ("site-py", "docs-only", {"site/helper.py": "Y = 2\n"}, "add site python helper"),
+                (
+                    "site-py-bad",
+                    "site-py",
+                    {"site/bad_import.py": "import sys\nsys.path.insert(0, '.')\n"},
+                    "add site python violation",
+                ),
+            ],
+        )
+        docs_sha = shas["docs-only"]
+        py_sha = shas["py-helper"]
+        bad_sha = shas["py-bad"]
+        site_py_sha = shas["site-py"]
+        site_bad_sha = shas["site-py-bad"]
 
         bin_dir = self.make_cargo_stubs()
         write_executable(
@@ -120,10 +166,6 @@ class PrePushPythonImportsHooksMixin:
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log, HOOK_TEST_PY_IMPORTS_LOG=py_log)
 
         # 1. Docs-only push skips scripts/check-python-imports.py.
-        write_text(self.repo / "docs" / "note.md", "docs change\n")
-        git(self.repo, "add", "docs/note.md")
-        git(self.repo, "commit", "-m", "docs only")
-        docs_sha = git(self.repo, "rev-parse", "HEAD")
         docs_res = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -135,10 +177,6 @@ class PrePushPythonImportsHooksMixin:
         self.assertNotIn("python import hygiene check", docs_res.stdout)
 
         # 2. Pushed Python change under scripts/automation/ runs scripts/check-python-imports.py without check.sh.
-        write_text(self.repo / "scripts" / "automation" / "helper.py", "X = 1\n")
-        git(self.repo, "add", "scripts/automation/helper.py")
-        git(self.repo, "commit", "-m", "add scripts python helper")
-        py_sha = git(self.repo, "rev-parse", "HEAD")
         ok_res = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -147,6 +185,19 @@ class PrePushPythonImportsHooksMixin:
         )
         self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
         self.assertIn("python import hygiene check", ok_res.stdout)
+        self.assertEqual(py_log.read_text(encoding="utf-8").splitlines(), ["ran"])
+        self.assertFalse(check_log.exists())
+
+        # 2b. Pushed Python change under site/ also triggers scripts/check-python-imports.py.
+        py_log.unlink()
+        site_ok_res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {site_py_sha} refs/heads/main {docs_sha}\n",
+            "origin",
+        )
+        self.assertEqual(site_ok_res.returncode, 0, site_ok_res.stdout + site_ok_res.stderr)
+        self.assertIn("python import hygiene check", site_ok_res.stdout)
         self.assertEqual(py_log.read_text(encoding="utf-8").splitlines(), ["ran"])
         self.assertFalse(check_log.exists())
 
@@ -173,9 +224,6 @@ class PrePushPythonImportsHooksMixin:
         shutil.copy2(ROOT / "scripts" / "check-python-imports.py", self.repo / "scripts" / "check-python-imports.py")
         shutil.copy2(ROOT / "scripts" / "check_python_imports.py", self.repo / "scripts" / "check_python_imports.py")
         write_text(self.repo / "scripts" / "automation" / "bad_import.py", "import sys\nsys.path.insert(0, '.')\n")
-        git(self.repo, "add", "scripts/check-python-imports.py", "scripts/check_python_imports.py", "scripts/automation/bad_import.py")
-        git(self.repo, "commit", "-m", "add real import guard and violation")
-        bad_sha = git(self.repo, "rev-parse", "HEAD")
         real_fail = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -185,3 +233,17 @@ class PrePushPythonImportsHooksMixin:
         self.assertNotEqual(real_fail.returncode, 0)
         self.assertIn("FAILED [pre-push]: python import hygiene check", real_fail.stderr)
         self.assertIn("sys.path.insert", real_fail.stderr)
+
+        # 6. Real scripts/check-python-imports.py catches a disallowed sys.path mutation under site/.
+        (self.repo / "scripts" / "automation" / "bad_import.py").unlink()
+        write_text(self.repo / "site" / "bad_import.py", "import sys\nsys.path.insert(0, '.')\n")
+        site_real_fail = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {site_bad_sha} refs/heads/main {site_py_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(site_real_fail.returncode, 0)
+        self.assertIn("FAILED [pre-push]: python import hygiene check", site_real_fail.stderr)
+        self.assertIn("site/bad_import.py", site_real_fail.stderr)
+        self.assertIn("sys.path.insert", site_real_fail.stderr)

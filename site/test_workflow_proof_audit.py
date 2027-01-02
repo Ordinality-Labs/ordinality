@@ -5,18 +5,15 @@ from __future__ import annotations
 import copy
 import json
 import shutil
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from site_audit_fixture_specs import audit_workflow_proof_fixtures
+from site_audit_sandbox import _extract_rust_brace_block
+
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
-if str(SITE_DIR) not in sys.path:
-    sys.path.insert(0, str(SITE_DIR))
-
-from site_audit_fixture_specs import audit_workflow_proof_fixtures  # noqa: E402
-from site_audit_sandbox import _extract_rust_brace_block  # noqa: E402
 
 
 class WorkflowProofAuditTest(unittest.TestCase):

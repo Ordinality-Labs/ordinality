@@ -653,13 +653,8 @@ class MergifyRequeueWorkflowContractTest(unittest.TestCase):
         text = WORKFLOW_PATH.read_text(encoding="utf-8")
 
         triggers = wf_concurrency.extract_on_triggers(text)
-        self.assertEqual(set(triggers.keys()), {"schedule", "workflow_run", "workflow_dispatch"})
+        self.assertEqual(set(triggers.keys()), {"schedule", "workflow_dispatch"})
         self.assertIn("*/10 * * * *", "\n".join(triggers["schedule"]))
-
-        workflow_run_text = "\n".join(triggers["workflow_run"])
-        for wf_name in ("check", "Privacy Guard", "Gitleaks"):
-            self.assertIn(wf_name, workflow_run_text)
-        self.assertIn("completed", workflow_run_text)
 
         dispatch_text = "\n".join(triggers["workflow_dispatch"])
         for input_name in ("dry_run", "max_requeues_per_run", "max_attempts_per_sha"):
@@ -700,26 +695,20 @@ class MergifyRequeueWorkflowContractTest(unittest.TestCase):
         )
 
         job_block = extract_workflow_job_block(text, "requeue-stranded-prs")
-        self.assertIn("cancelled", extract_job_property(job_block, "if") or "")
+        self.assertEqual(
+            extract_job_property(job_block, "if"),
+            "github.event_name == 'workflow_dispatch' || vars.MERGIFY_REQUEUE_ENABLED == 'true'",
+        )
         job_text = "\n".join(job_block)
         self.assertIn("scripts/automation/mergify_requeue_reconciler.py", job_text)
         self.assertIn("--dry-run", job_text)
-        self.assertIn("--skip-if-unconfigured", job_text)
+        self.assertNotIn("--skip-if-unconfigured", job_text)
+        self.assertNotIn("workflow_run", job_text)
         self.assertIn("MERGIFY_REQUEUE_TOKEN", job_text)
         self.assertIn("GITHUB_STEP_SUMMARY", job_text)
 
         dispatch_marker = 'if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then'
-        automated_marker = (
-            'elif [ "${EVENT_NAME}" = "schedule" ] || [ "${EVENT_NAME}" = "workflow_run" ]; then'
-        )
         self.assertIn(dispatch_marker, job_text)
-        self.assertIn(automated_marker, job_text)
-        dispatch_branch, automated_tail = job_text.split(dispatch_marker, 1)[1].split(
-            automated_marker, 1
-        )
-        automated_branch = automated_tail.split("python3 scripts/automation/mergify_requeue_reconciler.py", 1)[0]
-        self.assertNotIn("--skip-if-unconfigured", dispatch_branch)
-        self.assertIn("--skip-if-unconfigured", automated_branch)
 
 
 if __name__ == "__main__":

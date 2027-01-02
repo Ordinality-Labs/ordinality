@@ -72,28 +72,37 @@ const pages = [
     getSocialCard('/portal/').alt,
     true],
   ['/docs/', 'docs', "Ordinality docs | Guides, Git colocation, and proof tools",
-    "Browse repository docs, built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft format specs.",
+    "Browse Ordinality guides, Git colocation, CI verification actions, ord-tui, ord-mcp, editors/vscode, editors/neovim, demos, and format specs.",
     'article',
     getSocialCard('/docs/').alt,
     true],
   ['/status/', 'status', "Project status | Ordinality",
-    "Ordinality 0.1.0 early developer preview status for macOS, Linux, and Windows: Git colocation, ord-tui, VS Code, and draft format limits.",
+    "Ordinality 0.1.0 preview status for macOS, Linux, Windows: CI verification actions, ord-tui, ord-mcp, editors/neovim, and sandbox caveats.",
     'article',
     getSocialCard('/status/').alt,
     true]
 ];
+const blob = `${repo}/blob/main`;
 const repoDocEntries = [
   ['Repository documentation index', `${docs}/index.md`, 'Repository documentation covering tutorials, CLI reference, Git colocation, proofs, and draft file formats.'],
   ['Five-minute onboarding tutorial', `${docs}/guides/tutorial.md`, 'Step-by-step guide to initializing a repository and recording signed changes.'],
   ['Five-minute proof demo', `${docs}/guides/five-minute-demo.md`, 'End-to-end demonstration of creating and verifying portable .ocp proof bundles offline.'],
+  ['Parallel agents sandbox demo (examples/parallel-agents-demo)', `${blob}/examples/parallel-agents-demo/README.md`, 'Runnable local multi-agent workspace and guardrail demo.'],
   ['CLI command reference', `${docs}/reference/cli-commands.md`, 'Reference for ord commands, flags, and ordinality.cli.v1 JSON envelopes.'],
   ['Local CLI guide', `${docs}/m2/README.md`, 'Local history, agent runs, and selective undo guide.'],
   ['Git colocation guide', `${docs}/m3/README.md`, 'Using ord init beside .git with ord git sync and ord git mapping.'],
   ['Core format specification (DRAFT)', `${docs}/format-spec/README.md`, 'Unfrozen draft file format specification.'],
   ['Interactive browser walkthrough', `${origin}${walkthrough}`, 'Zero-install client-side walkthrough built from docs/prototypes/.'],
-  ['MCP stdio server (ord-mcp)', `${repo}/blob/main/sidecars/ord-mcp/README.md`, 'Standalone local-first MCP JSON-RPC 2.0 server over stdio backed by ord --json.'],
-  ['Neovim plugin (editors/neovim)', `${repo}/blob/main/editors/neovim/README.md`, 'Dependency-light Neovim 0.10+ Lua plugin (ordinality.nvim) backed by ord --json.'],
-  ['GitHub repository', repo, 'Source code, releases, ord-tui, ord-mcp, editors/vscode, and editors/neovim companion tools.']
+  ['GitHub proof verification Action (actions/verify-proof)', `${blob}/actions/verify-proof/README.md`, 'Composite GitHub Action verifying portable .ocp change proofs in CI.'],
+  ['GitHub provenance verification Action (actions/verify-provenance)', `${blob}/actions/verify-provenance/README.md`, 'Composite GitHub Action verifying signed release provenance in CI.'],
+  ['Starter CI workflows (examples/ci/)', `${repo}/tree/main/examples/ci`, 'Starter GitHub Actions workflows for artifact signing, proof checks, and provenance verification.'],
+  ['Self-hosted governance appliance (deploy/appliance)', `${blob}/deploy/appliance/README.md`, 'Early preview single-tenant self-hosted governance appliance deployment guide.'],
+  ['Kubernetes Helm chart (deploy/helm/ordinality-appliance)', `${blob}/deploy/helm/ordinality-appliance/README.md`, 'Helm chart for deploying the self-hosted governance appliance on Kubernetes.'],
+  ['Commercial license terms (LICENSE-COMMERCIAL)', `${blob}/LICENSE-COMMERCIAL`, 'Commercial license terms for the self-hosted enterprise governance appliance.'],
+  ['Support and contact paths (SUPPORT.md)', `${blob}/SUPPORT.md`, 'Community support, security reporting, and commercial licensing contact paths.'],
+  ['MCP stdio server (ord-mcp)', `${blob}/sidecars/ord-mcp/README.md`, 'Standalone local-first MCP JSON-RPC 2.0 server over stdio backed by ord --json.'],
+  ['Neovim plugin (editors/neovim)', `${blob}/editors/neovim/README.md`, 'Dependency-light Neovim 0.10+ Lua plugin (ordinality.nvim) backed by ord --json.'],
+  ['GitHub repository', repo, 'Source code, releases, CI verification actions, demos, ord-tui, ord-mcp, editors/vscode, and editors/neovim companion tools.']
 ];
 const billingRoutes = new Set(['/pricing/', '/portal/']);
 const layout = read('layout.html');
@@ -204,8 +213,8 @@ function extractStatusLimitationsFaq(statusHtml) {
       }
     });
   }
-  if (entries.length !== 5) {
-    throw new Error(`Expected 5 status limitation FAQ entries, found ${entries.length}`);
+  if (entries.length !== 6) {
+    throw new Error(`Expected 6 status limitation FAQ entries, found ${entries.length}`);
   }
   return entries;
 }
@@ -231,112 +240,47 @@ function renderJsonLd(graph) {
 }
 
 const homeDescription = pages[0][3];
+const orgRef = { '@id': `${origin}/#organization` };
+const webRef = { '@id': `${origin}/#website` };
+const swRef = { '@id': `${origin}/#software` };
+const freeOffer = { '@type': 'Offer', price: '0', priceCurrency: 'USD' };
+const howToStep = (position, name, text) => ({ '@type': 'HowToStep', position, name, text });
+const catalogOffer = (name, price, url) => ({ '@type': 'Offer', name, price, priceCurrency: 'USD', url, itemOffered: swRef, seller: orgRef });
 
-function canonicalOrganizationNode() {
-  return {
-    '@type': 'Organization',
-    '@id': `${origin}/#organization`,
-    name: 'Ordinality Labs',
-    url: `${origin}/`,
-    logo: {
-      '@type': 'ImageObject',
-      url: `${origin}/assets/ordinality-logo.png`,
-      width: 512,
-      height: 512
-    },
-    sameAs: [repo]
-  };
-}
-
-function canonicalWebsiteNode(description = homeDescription) {
-  return {
-    '@type': 'WebSite',
-    '@id': `${origin}/#website`,
-    url: `${origin}/`,
-    name: 'Ordinality',
-    description,
-    publisher: { '@id': `${origin}/#organization` },
-    inLanguage: 'en'
-  };
-}
-
-function canonicalSoftwareNode() {
-  return {
-    '@type': ['SoftwareApplication', 'SoftwareSourceCode'],
-    '@id': `${origin}/#software`,
-    name: 'Ordinality',
-    applicationCategory: 'DeveloperApplication',
-    operatingSystem: 'macOS, Linux, Windows',
-    softwareVersion: '0.1.0',
-    url: `${origin}/`,
-    downloadUrl: `${repo}/releases`,
-    codeRepository: repo,
-    license: `${repo}/blob/main/LICENSE`,
-    description: 'Local-first 0.1.0 early developer preview version control for humans and coding agents with signed history, selective undo, Git colocation, and offline proof verification.',
-    author: { '@id': `${origin}/#organization` },
-    publisher: { '@id': `${origin}/#organization` },
-    offers: {
-      '@type': 'Offer',
-      price: '0',
-      priceCurrency: 'USD'
-    }
-  };
-}
-
-function canonicalSiteEntities(websiteDescription = homeDescription) {
+function canonicalSiteEntities(description = homeDescription) {
   return [
-    canonicalOrganizationNode(),
-    canonicalWebsiteNode(websiteDescription),
-    canonicalSoftwareNode()
+    {
+      '@type': 'Organization', '@id': orgRef['@id'], name: 'Ordinality Labs', url: `${origin}/`,
+      logo: { '@type': 'ImageObject', url: `${origin}/assets/ordinality-logo.png`, width: 512, height: 512 },
+      sameAs: [repo]
+    },
+    { '@type': 'WebSite', '@id': webRef['@id'], url: `${origin}/`, name: 'Ordinality', description, publisher: orgRef, inLanguage: 'en' },
+    {
+      '@type': ['SoftwareApplication', 'SoftwareSourceCode'], '@id': swRef['@id'], name: 'Ordinality',
+      applicationCategory: 'DeveloperApplication', operatingSystem: 'macOS, Linux, Windows', softwareVersion: '0.1.0',
+      url: `${origin}/`, downloadUrl: `${repo}/releases`, codeRepository: repo, license: `${blob}/LICENSE`,
+      description: 'Local-first 0.1.0 early developer preview version control for humans and coding agents with signed history, selective undo, Git colocation, and offline proof verification.',
+      author: orgRef, publisher: orgRef, offers: freeOffer
+    }
   ];
 }
 
 function buildRouteJsonLd(path, title, description, mainHtml) {
   if (path === '/404.html') return '';
   const url = `${origin}${path}`;
-  if (path === '/') {
-    return renderJsonLd(canonicalSiteEntities(description));
-  }
+  if (path === '/') return renderJsonLd(canonicalSiteEntities(description));
   if (path === '/how-it-works/') {
     return renderJsonLd([
       {
-        '@type': 'HowTo',
-        '@id': `${url}#howto`,
+        '@type': 'HowTo', '@id': `${url}#howto`,
         name: 'Follow edits from snapshot to selective undo and offline proof verification',
-        description,
-        url,
-        inLanguage: 'en',
+        description, url, inLanguage: 'en',
         step: [
-          {
-            '@type': 'HowToStep',
-            position: 1,
-            name: 'Save dashboard',
-            text: 'Save the initial sales dashboard bar chart as your signed baseline.'
-          },
-          {
-            '@type': 'HowToStep',
-            position: 2,
-            name: 'Try line chart (Agent run 8f2a)',
-            text: 'Let coding agent run 8f2a edit charts/Sales.tsx to try a line chart while Ordinality records its work under that run.'
-          },
-          {
-            '@type': 'HowToStep',
-            position: 3,
-            name: 'Add CSV export',
-            text: 'Add a CSV export feature in toolbar/Export.tsx as a separate human-authored change.'
-          },
-          {
-            '@type': 'HowToStep',
-            position: 4,
-            name: 'Undo run 8f2a (dry-run and selective undo)',
-            text: 'Run ord undo --run 8f2a --dry-run and apply selective undo to revert charts/Sales.tsx while preserving toolbar/Export.tsx.'
-          },
-          {
-            '@type': 'HowToStep',
-            position: 5,
-            name: 'Verify change.ocp offline',
-            text: 'Verify the offline proof file change.ocp to check its ML-DSA-87 + ECDSA P-384 signature profile, intact SHA-384 record, and allowed file scope.'
-          }
+          howToStep(1, 'Save dashboard', 'Save the initial sales dashboard bar chart as your signed baseline.'),
+          howToStep(2, 'Try line chart (Agent run 8f2a)', 'Let coding agent run 8f2a edit charts/Sales.tsx to try a line chart while Ordinality records its work under that run.'),
+          howToStep(3, 'Add CSV export', 'Add a CSV export feature in toolbar/Export.tsx as a separate human-authored change.'),
+          howToStep(4, 'Undo run 8f2a (dry-run and selective undo)', 'Run ord undo --run 8f2a --dry-run and apply selective undo to revert charts/Sales.tsx while preserving toolbar/Export.tsx.'),
+          howToStep(5, 'Verify change.ocp offline', 'Verify the offline proof file change.ocp to check its ML-DSA-87 + ECDSA P-384 signature profile, intact SHA-384 record, and allowed file scope.')
         ]
       },
       breadcrumb('How it works', url)
@@ -345,31 +289,13 @@ function buildRouteJsonLd(path, title, description, mainHtml) {
   if (path === '/try/') {
     return renderJsonLd([
       {
-        '@type': 'HowTo',
-        '@id': `${url}#howto`,
+        '@type': 'HowTo', '@id': `${url}#howto`,
         name: 'Install Ordinality, record a signed change, and verify a proof offline',
-        description,
-        url,
-        inLanguage: 'en',
+        description, url, inLanguage: 'en',
         step: [
-          {
-            '@type': 'HowToStep',
-            position: 1,
-            name: 'Choose your install path',
-            text: 'Install the 0.1.0 early developer preview on macOS, Linux, or Windows using prebuilt v0.1.0-preview.N archives, collision-aware installer scripts (scripts/install-ord.sh or scripts/install-ord.ps1), the GHCR container (ghcr.io/ordinality-labs/ordinality:preview), or a native Cargo source build.'
-          },
-          {
-            '@type': 'HowToStep',
-            position: 2,
-            name: 'Record your first signed change in a Git-colocated repository',
-            text: 'Create a temporary Git repository, initialize Git-colocated Ordinality with ord init, save a file with ord save -m "first signed change", verify the signed history with ord verify, and inspect ord git mapping --json.'
-          },
-          {
-            '@type': 'HowToStep',
-            position: 3,
-            name: 'Create and verify an offline proof bundle',
-            text: 'Produce change.ocp with ord proof create -m "signed change" --output change.ocp, copy change.ocp and .ord/signers into a clean folder, and verify offline with ord proof verify change.ocp --trust-anchors signers --json.'
-          }
+          howToStep(1, 'Choose your install path', 'Install the 0.1.0 early developer preview on macOS, Linux, or Windows using prebuilt v0.1.0-preview.N archives, collision-aware installer scripts (scripts/install-ord.sh or scripts/install-ord.ps1), the GHCR container (ghcr.io/ordinality-labs/ordinality:preview), or a native Cargo source build.'),
+          howToStep(2, 'Record your first signed change in a Git-colocated repository', 'Create a temporary Git repository, initialize Git-colocated Ordinality with ord init, save a file with ord save -m "first signed change", verify the signed history with ord verify, and inspect ord git mapping --json.'),
+          howToStep(3, 'Create and verify an offline proof bundle', 'Produce change.ocp with ord proof create -m "signed change" --output change.ocp, copy change.ocp and .ord/signers into a clean folder, and verify offline with ord proof verify change.ocp --trust-anchors signers --json.')
         ]
       },
       breadcrumb('Try it', url)
@@ -379,44 +305,23 @@ function buildRouteJsonLd(path, title, description, mainHtml) {
     return renderJsonLd([
       ...canonicalSiteEntities(),
       {
-        '@type': 'TechArticle',
-        '@id': `${url}#article`,
-        headline: title,
-        description,
-        url,
-        inLanguage: 'en',
-        author: { '@id': `${origin}/#organization` },
-        publisher: { '@id': `${origin}/#organization` },
-        isPartOf: { '@id': `${origin}/#website` },
-        about: { '@id': `${origin}/#software` },
-        articleSection: [
-          'Signed history',
-          'Portable proofs',
-          'Artifact signing',
-          'File formats (Draft)',
-          'Git colocation',
-          'TUI, editor & walkthrough',
-          'Interactive workbench'
-        ]
+        '@type': 'TechArticle', '@id': `${url}#article`, headline: title, description, url, inLanguage: 'en',
+        author: orgRef, publisher: orgRef, isPartOf: webRef, about: swRef,
+        articleSection: ['Signed history', 'Portable proofs', 'Artifact signing', 'File formats (Draft)', 'Git colocation', 'TUI, editor & walkthrough', 'Interactive workbench']
       },
       breadcrumb('Docs', url)
     ]);
   }
   if (path === '/pricing/') {
-    const itemOffered = { '@id': `${origin}/#software` };
-    const seller = { '@id': `${origin}/#organization` };
+    const itemOffered = swRef, seller = orgRef;
     return renderJsonLd([
       ...canonicalSiteEntities(),
       {
-        '@type': 'OfferCatalog',
-        '@id': `${url}#catalog`,
-        name: title,
-        description,
-        url,
+        '@type': 'OfferCatalog', '@id': `${url}#catalog`, name: title, description, url,
         itemListElement: [
-          { '@type': 'Offer', name: 'Community', price: '0', priceCurrency: 'USD', url: `${origin}/try/`, itemOffered, seller },
-          { '@type': 'Offer', name: 'Pilot (30-day evaluation)', price: '0', priceCurrency: 'USD', url: `${url}#pilot-trial`, itemOffered, seller },
-          { '@type': 'Offer', name: 'Team (per seat / month, billed annually)', price: '49', priceCurrency: 'USD', url: `${url}#pricing-configurator`, itemOffered, seller },
+          catalogOffer('Community', '0', `${origin}/try/`),
+          catalogOffer('Pilot (30-day evaluation)', '0', `${url}#pilot-trial`),
+          catalogOffer('Team (per seat / month, billed annually)', '49', `${url}#pricing-configurator`),
           { '@type': 'Offer', name: 'Enterprise (per seat / month, custom annual)', price: '99', priceCurrency: 'USD', url, itemOffered, seller }
         ]
       },
@@ -426,29 +331,13 @@ function buildRouteJsonLd(path, title, description, mainHtml) {
   if (path === '/portal/') {
     return renderJsonLd([
       ...canonicalSiteEntities(),
-      {
-        '@type': 'WebPage',
-        '@id': `${url}#webpage`,
-        name: title,
-        description,
-        url,
-        inLanguage: 'en',
-        isPartOf: { '@id': `${origin}/#website` }
-      },
+      { '@type': 'WebPage', '@id': `${url}#webpage`, name: title, description, url, inLanguage: 'en', isPartOf: webRef },
       breadcrumb('License portal', url)
     ]);
   }
   if (path === '/status/') {
     return renderJsonLd([
-      {
-        '@type': 'FAQPage',
-        '@id': `${url}#faq`,
-        name: title,
-        description,
-        url,
-        inLanguage: 'en',
-        mainEntity: extractStatusLimitationsFaq(mainHtml)
-      },
+      { '@type': 'FAQPage', '@id': `${url}#faq`, name: title, description, url, inLanguage: 'en', mainEntity: extractStatusLimitationsFaq(mainHtml) },
       breadcrumb('Project status', url)
     ]);
   }
@@ -460,23 +349,16 @@ function buildWorkbenchJsonLd() {
   return renderJsonLd([
     ...canonicalSiteEntities(),
     {
-      '@type': 'WebApplication',
-      '@id': `${url}#app`,
-      name: 'Ordinality Interactive Desktop Workbench',
-      url,
-      applicationCategory: 'DeveloperApplication',
-      operatingSystem: 'Any (Web Browser)',
-      browserRequirements: 'Requires JavaScript',
-      isAccessibleForFree: true,
+      '@type': 'WebApplication', '@id': `${url}#app`, name: 'Ordinality Interactive Desktop Workbench', url,
+      applicationCategory: 'DeveloperApplication', operatingSystem: 'Any (Web Browser)',
+      browserRequirements: 'Requires JavaScript', isAccessibleForFree: true,
       offers: {
         '@type': 'Offer',
         price: '0',
         priceCurrency: 'USD'
       },
       description: 'Interactive 12-view client-side Ordinality workbench backed by local static fixtures modeled on ord CLI output, with no daemon or server required.',
-      publisher: { '@id': `${origin}/#organization` },
-      isPartOf: { '@id': `${origin}/#website` },
-      about: { '@id': `${origin}/#software` }
+      publisher: orgRef, isPartOf: webRef, about: swRef
     },
     breadcrumb('Workbench', url)
   ]);

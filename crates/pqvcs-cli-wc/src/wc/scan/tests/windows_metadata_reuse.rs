@@ -1,15 +1,22 @@
+use std::ffi::OsStr;
 use std::fs::{self, FileTimes};
 use std::io::Read;
 use std::os::windows::fs::FileTimesExt;
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pqvcs_cli_core::windows_file_info::{regular_file_info_for_file, RegularFileInfoPathWatcher};
+use pqvcs_cli_core::helpers::FsEntryKind;
+use pqvcs_cli_core::windows_file_info::{
+    regular_file_info_for_file, RegularFileInfoPathWatcher, ReparseTagProbeWatcher,
+};
 
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::dir_fd::DirAnchor;
 use crate::wc::scan::meta::{
-    open_regular_file_with_metadata, post_read_file_fingerprint, LazyPath,
+    lazy_path_to_cow_count, list_dir_std, open_regular_file_with_metadata,
+    post_read_file_fingerprint, preclassify_entry, reset_lazy_path_to_cow_count, EntryMeta,
+    LazyPath, PreClassifiedEntry,
 };
 use crate::wc::scan::parallel::last_scan_bg_threads;
 use crate::wc::state::{mtime_ns, WcFingerprint};
@@ -17,7 +24,8 @@ use crate::wc::tree::SnapshotRetention;
 
 use super::{
     file_open_count, reset_file_open_count, root, scan_revision_with_store_and_rules_configured,
-    setup, snap, state, write, ExplicitView, Fixture, GitWcRules, RevisionScan, ScanTimestamp,
+    setup, snap, state, write, EntryKind, ExplicitView, Fixture, GitWcRules, RevisionScan,
+    ScanTimestamp, Warning,
 };
 
 const SETTLED_MTIME_SECS: u64 = 1_700_000_000;
@@ -261,4 +269,217 @@ fn post_read_file_fingerprint_queries_open_handle_without_reopening_path() {
     let fp_unlinked = post_read_file_fingerprint(&file, &open_meta, buf.len() as u64, open_mtime);
     assert_eq!(fp_unlinked, Some(expected_fp));
     assert_eq!(watcher.count(), 0);
+}
+
+fn create_ntfs_junction(link: &Path, target: &Path) -> bool {
+    Command::new("cmd")
+        .args([
+            OsStr::new("/C"),
+            OsStr::new("mklink"),
+            OsStr::new("/J"),
+            link.as_os_str(),
+            target.as_os_str(),
+        ])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn assert_scans_equivalent(serial: &RevisionScan, par: &RevisionScan) {
+    assert_eq!(
+        serial.changed, par.changed,
+        "changed view/revision mismatch"
+    );
+    assert_eq!(
+        serial.report.warnings, par.report.warnings,
+        "warning order/content mismatch"
+    );
+    assert_eq!(
+        serial.report.too_large, par.report.too_large,
+        "too_large mismatch"
+    );
+    assert_eq!(
+        serial.state.records, par.state.records,
+        "WcState records mismatch"
+    );
+    assert_eq!(
+        serial.snapshot_tree.as_ref().map(|s| &s.entries),
+        par.snapshot_tree.as_ref().map(|s| &s.entries),
+        "flattened snapshot tree mismatch"
+    );
+}
+
+#[test]
+fn windows_list_dir_std_metadata_fast_path_and_classify_at_skip_to_cow() {
+    let f = setup();
+    write(&f, "regular.txt", b"hello");
+    let target_dir = root(&f).join("real_dir");
+    fs::create_dir(&target_dir).unwrap();
+    let junction_path = root(&f).join("dir_junction");
+    assert!(
+        create_ntfs_junction(&junction_path, &target_dir),
+        "expected mklink /J to create an NTFS directory junction"
+    );
+
+    let entries = list_dir_std(&root(&f)).unwrap();
+    let file_entry = entries
+        .iter()
+        .find(|e| e.name.as_deref() == Some(b"regular.txt"))
+        .unwrap();
+    let dir_entry = entries
+        .iter()
+        .find(|e| e.name.as_deref() == Some(b"real_dir"))
+        .unwrap();
+    let junction_entry = entries
+        .iter()
+        .find(|e| e.name.as_deref() == Some(b"dir_junction"))
+        .unwrap();
+
+    assert!(file_entry.metadata.is_some());
+    assert!(dir_entry.metadata.is_some());
+    assert!(junction_entry.metadata.is_some());
+
+    // Pre-classification must classify real_dir as RealDir, regular.txt and
+    // dir_junction as PrunableNonDir (never treating a junction as RealDir).
+    assert_eq!(
+        preclassify_entry(file_entry.file_type, file_entry.metadata.as_ref()),
+        PreClassifiedEntry::PrunableNonDir
+    );
+    assert_eq!(
+        preclassify_entry(dir_entry.file_type, dir_entry.metadata.as_ref()),
+        PreClassifiedEntry::RealDir
+    );
+    assert_eq!(
+        preclassify_entry(junction_entry.file_type, junction_entry.metadata.as_ref()),
+        PreClassifiedEntry::PrunableNonDir
+    );
+
+    let root_dir = root(&f);
+    let reparse_watcher = ReparseTagProbeWatcher::under(&root_dir);
+
+    // Regular file: zero to_cow() calls and zero reparse-tag syscalls.
+    reset_lazy_path_to_cow_count();
+    reparse_watcher.reset();
+    let file_meta = EntryMeta::Std(file_entry.metadata.clone().unwrap());
+    let file_lazy = LazyPath::child(&root_dir, &file_entry.os);
+    assert_eq!(file_meta.classify_at(&file_lazy), FsEntryKind::RealFile);
+    assert_eq!(lazy_path_to_cow_count(), 0);
+    assert_eq!(reparse_watcher.count(), 0);
+
+    // Real directory: zero to_cow() calls and zero reparse-tag syscalls.
+    reset_lazy_path_to_cow_count();
+    reparse_watcher.reset();
+    let dir_meta = EntryMeta::Std(dir_entry.metadata.clone().unwrap());
+    let dir_lazy = LazyPath::child(&root_dir, &dir_entry.os);
+    assert_eq!(dir_meta.classify_at(&dir_lazy), FsEntryKind::RealDir);
+    assert_eq!(lazy_path_to_cow_count(), 0);
+    assert_eq!(reparse_watcher.count(), 0);
+
+    // NTFS junction: coarse kind is Symlink, so classify_at materializes the
+    // path once and refines it to ReparsePoint via is_true_symlink_reparse_point.
+    reset_lazy_path_to_cow_count();
+    reparse_watcher.reset();
+    let junction_meta = EntryMeta::Std(junction_entry.metadata.clone().unwrap());
+    let junction_lazy = LazyPath::child(&root_dir, &junction_entry.os);
+    assert_eq!(
+        junction_meta.classify_at(&junction_lazy),
+        FsEntryKind::ReparsePoint
+    );
+    assert_eq!(lazy_path_to_cow_count(), 1);
+    assert_eq!(reparse_watcher.count(), 1);
+
+    let _ = fs::remove_dir(&junction_path);
+}
+
+#[test]
+fn windows_ignored_junctions_and_symlinks_skip_reparse_probes_and_match_parallel() {
+    let mut f = setup();
+    write(&f, "tracked.txt", b"v1");
+    snap(&mut f);
+
+    write(
+        &f,
+        ".gitignore",
+        b"ignored_junction\nignored_link\nignored_file.txt\nignored_dir/\n",
+    );
+    write(&f, "tracked.txt", b"v2");
+    write(&f, "ignored_file.txt", b"skip-me");
+    write(&f, "ignored_dir/secret.txt", b"skip-dir");
+    write(&f, "real_dir/child.txt", b"child");
+
+    let target_dir = root(&f).join("real_dir");
+    let ignored_junction = root(&f).join("ignored_junction");
+    let active_junction = root(&f).join("active_junction");
+    assert!(
+        create_ntfs_junction(&ignored_junction, &target_dir),
+        "expected mklink /J to create ignored_junction"
+    );
+    assert!(
+        create_ntfs_junction(&active_junction, &target_dir),
+        "expected mklink /J to create active_junction"
+    );
+
+    let ignored_link = root(&f).join("ignored_link");
+    let active_link = root(&f).join("active_link");
+    let has_symlinks = std::os::windows::fs::symlink_file("tracked.txt", &ignored_link).is_ok()
+        && std::os::windows::fs::symlink_file("tracked.txt", &active_link).is_ok();
+    let expected_probes = if has_symlinks { 2 } else { 1 };
+
+    let reparse_watcher = ReparseTagProbeWatcher::under(&root(&f));
+
+    // Sequential scan: only non-ignored reparse entries (active_junction, plus
+    // active_link when symlink privileges exist) trigger reparse-tag probes.
+    reparse_watcher.reset();
+    let serial = scan_configured(&f, 1, usize::MAX);
+    assert_eq!(
+        reparse_watcher.count(),
+        expected_probes,
+        "ignored junctions and symlinks must not trigger is_true_symlink_reparse_point in sequential scan"
+    );
+
+    // Parallel scan: identical probe count and identical scan output.
+    reparse_watcher.reset();
+    let par = scan_configured(&f, 2, 1);
+    assert!(
+        last_scan_bg_threads() > 0,
+        "expected parallel scan to spawn background workers"
+    );
+    assert_eq!(
+        reparse_watcher.count(),
+        expected_probes,
+        "ignored junctions and symlinks must not trigger is_true_symlink_reparse_point in parallel scan"
+    );
+
+    assert_scans_equivalent(&serial, &par);
+    assert_eq!(
+        serial.report.warnings,
+        vec![Warning::OtherKind {
+            path: b"active_junction".to_vec(),
+        }],
+        "expected Warning::OtherKind only for non-ignored active_junction"
+    );
+
+    let entries = serial
+        .snapshot_tree
+        .as_ref()
+        .unwrap()
+        .entries
+        .as_ref()
+        .unwrap();
+    assert!(entries.contains_key(b"tracked.txt".as_slice()));
+    assert!(entries.contains_key(b"real_dir/child.txt".as_slice()));
+    assert!(!entries.contains_key(b"ignored_file.txt".as_slice()));
+    assert!(!entries.contains_key(b"ignored_dir/secret.txt".as_slice()));
+    assert!(!entries.contains_key(b"ignored_junction".as_slice()));
+    assert!(!entries.contains_key(b"ignored_junction/child.txt".as_slice()));
+    assert!(!entries.contains_key(b"active_junction/child.txt".as_slice()));
+    assert!(!entries.contains_key(b"ignored_link".as_slice()));
+    if has_symlinks {
+        assert_eq!(
+            entries.get(b"active_link".as_slice()).map(|e| e.kind),
+            Some(EntryKind::Symlink)
+        );
+    }
+
+    let _ = fs::remove_dir(&ignored_junction);
+    let _ = fs::remove_dir(&active_junction);
 }

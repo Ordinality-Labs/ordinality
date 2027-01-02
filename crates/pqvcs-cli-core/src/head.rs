@@ -68,6 +68,9 @@ impl StagedHead {
     /// Flushes the staged temporary file's contents via `sync_all()` on
     /// non-Linux platforms or the Linux `syncfs` fallback path.
     pub fn sync_file(&self) -> Result<(), CliError> {
+        if pqvcs_kernel::sync_policy::skip_os_fsync() {
+            return Ok(());
+        }
         // Windows' `FlushFileBuffers` requires write access (`GENERIC_WRITE`),
         // whereas `File::open` opens read-only and fails with `ERROR_ACCESS_DENIED`.
         let file = fs::OpenOptions::new()

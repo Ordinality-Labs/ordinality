@@ -10,6 +10,8 @@ from pathlib import Path
 try:
     from scripts.automation.githooks_test_support import (
         GitHooksTestBase,
+        fast_import_branches,
+        fast_import_head,
         git,
         make_standalone_minimal_path,
         shell_path,
@@ -26,6 +28,8 @@ try:
 except ModuleNotFoundError:
     from githooks_test_support import (
         GitHooksTestBase,
+        fast_import_branches,
+        fast_import_head,
         git,
         make_standalone_minimal_path,
         shell_path,
@@ -48,7 +52,11 @@ def _setup_ord_mcp_package(
     include_workspace: bool = False,
     include_check_sh: bool = False,
     include_cli_docs_stub: bool = False,
-) -> None:
+) -> str:
+    files: dict[str, str | tuple[str, str]] = {
+        "sidecars/ord-mcp/Cargo.toml": '[package]\nname = "ord-mcp"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n',
+        "sidecars/ord-mcp/src/main.rs": "fn main() {}\n",
+    }
     if include_visual_tools:
         setup_visual_tools_packages(
             repo,
@@ -56,37 +64,15 @@ def _setup_ord_mcp_package(
             include_check_sh=include_check_sh,
         )
     else:
-        add_base: list[str] = []
         if include_workspace:
-            write_text(
-                repo / "Cargo.toml",
-                '[workspace]\nmembers = ["crates/pqvcs-cli"]\n\n[workspace.package]\nedition = "2021"\n',
-            )
-            write_text(
-                repo / "crates" / "pqvcs-cli" / "Cargo.toml",
-                '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n',
-            )
-            write_text(repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
-            add_base.extend(["Cargo.toml", "crates/pqvcs-cli"])
+            files["Cargo.toml"] = '[workspace]\nmembers = ["crates/pqvcs-cli"]\n\n[workspace.package]\nedition = "2021"\n'
+            files["crates/pqvcs-cli/Cargo.toml"] = '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n'
+            files["crates/pqvcs-cli/src/main.rs"] = "fn main() {}\n"
         if include_check_sh:
-            write_executable(
-                repo / "scripts" / "check.sh",
-                '#!/usr/bin/env bash\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\n',
-            )
-            add_base.append("scripts/check.sh")
-        if add_base:
-            git(repo, "add", *add_base)
-            git(repo, "commit", "-m", "add workspace fixtures")
+            files["scripts/check.sh"] = ("100755", '#!/usr/bin/env bash\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\n')
 
-    write_text(
-        repo / "sidecars" / "ord-mcp" / "Cargo.toml",
-        '[package]\nname = "ord-mcp"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n',
-    )
-    write_text(repo / "sidecars" / "ord-mcp" / "src" / "main.rs", "fn main() {}\n")
-    add_paths = ["sidecars/ord-mcp"]
     if include_cli_docs_stub:
-        write_text(
-            repo / "scripts" / "check-cli-docs-coverage.py",
+        files["scripts/check-cli-docs-coverage.py"] = (
             "import os, sys\n"
             "log_path = os.environ.get('HOOK_TEST_DOCS_LOG')\n"
             "if log_path:\n"
@@ -95,28 +81,20 @@ def _setup_ord_mcp_package(
             "        f.write(('cli_docs:' + args if args else 'cli_docs') + '\\n')\n"
             "if os.environ.get('HOOK_FAIL_STEP') == 'cli_docs':\n"
             "    sys.stderr.write('simulated cli_docs failure\\n')\n"
-            "    sys.exit(1)\n",
+            "    sys.exit(1)\n"
         )
-        write_text(
-            repo / "scripts" / "doc_honesty_scanner.py",
+        files["scripts/doc_honesty_scanner.py"] = (
             "import os, sys\n"
             "paths = [line.strip() for line in sys.stdin if line.strip()]\n"
             "log_path = os.environ.get('HOOK_TEST_DOCS_LOG')\n"
             "if log_path:\n"
             "    with open(log_path, 'a', encoding='utf-8') as f:\n"
-            "        f.write('doc_honesty_changed:' + ','.join(paths) + '\\n')\n",
+            "        f.write('doc_honesty_changed:' + ','.join(paths) + '\\n')\n"
         )
-        write_text(
-            repo / "scripts" / "test_doc_honesty.py",
-            "import unittest\nclass Ok(unittest.TestCase):\n    def test_ok(self): pass\n",
+        files["scripts/test_doc_honesty.py"] = (
+            "import unittest\nclass Ok(unittest.TestCase):\n    def test_ok(self): pass\n"
         )
-        add_paths.extend([
-            "scripts/check-cli-docs-coverage.py",
-            "scripts/doc_honesty_scanner.py",
-            "scripts/test_doc_honesty.py",
-        ])
-    git(repo, "add", *add_paths)
-    git(repo, "commit", "-m", "add ord-mcp package")
+    return fast_import_head(repo, files, "add ord-mcp package", sync_index=True)
 
 
 class GitHooksOrdMcpTest(GitHooksTestBase):
@@ -195,13 +173,11 @@ class GitHooksOrdMcpTest(GitHooksTestBase):
 
     def test_pre_push_ord_mcp_source_runs_checks_fallback_and_cli_docs_routing(self) -> None:
         self.init_hook_repo()
-        _setup_ord_mcp_package(self.repo, include_check_sh=True, include_cli_docs_stub=True)
-        base_sha = git(self.repo, "rev-parse", "HEAD")
-
-        write_text(self.repo / "sidecars" / "ord-mcp" / "src" / "main.rs", "fn main() { let _ = 42; }\n")
-        git(self.repo, "add", "sidecars/ord-mcp/src/main.rs")
-        git(self.repo, "commit", "-m", "edit ord-mcp source")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = _setup_ord_mcp_package(self.repo, include_check_sh=True, include_cli_docs_stub=True)
+        head_sha = fast_import_branches(
+            self.repo,
+            [("ord-mcp-edit", base_sha, {"sidecars/ord-mcp/src/main.rs": "fn main() { let _ = 42; }\n"}, "edit ord-mcp source")],
+        )["ord-mcp-edit"]
 
         bin_dir = self.make_cargo_stubs()
         write_sidecar_cargo_stub(bin_dir)
@@ -287,13 +263,31 @@ class GitHooksOrdMcpTest(GitHooksTestBase):
 
     def test_pre_push_shared_ord_build_cli_scoped_full_prepush_and_markdown(self) -> None:
         self.init_hook_repo()
-        _setup_ord_mcp_package(
+        base_sha = _setup_ord_mcp_package(
             self.repo,
             include_visual_tools=True,
             include_workspace=True,
             include_check_sh=True,
         )
-        base_sha = git(self.repo, "rev-parse", "HEAD")
+        shas = fast_import_branches(
+            self.repo,
+            [
+                ("cli-edit", base_sha, {"crates/pqvcs-cli/src/main.rs": "fn main() { let _ = 9; }\n"}, "cli edit triggering ord-mcp"),
+                ("md-edit", "cli-edit", {"sidecars/ord-mcp/README.md": "# ord-mcp\n"}, "ord-mcp readme only"),
+                (
+                    "mixed-edit",
+                    "md-edit",
+                    {
+                        "crates/pqvcs-cli/src/main.rs": "fn main() { let _ = 10; }\n",
+                        "sidecars/ord-mcp/src/main.rs": "fn main() { let _ = 10; }\n",
+                    },
+                    "mixed cli and ord-mcp edit",
+                ),
+            ],
+        )
+        cli_sha = shas["cli-edit"]
+        md_sha = shas["md-edit"]
+        mixed_sha = shas["mixed-edit"]
 
         bin_dir = self.make_cargo_stubs()
         write_sidecar_cargo_stub(bin_dir)
@@ -312,11 +306,6 @@ class GitHooksOrdMcpTest(GitHooksTestBase):
         )
 
         # 1. pqvcs-cli edit builds ord once after worker and runs ord-mcp tests (no fmt/clippy) alongside ord-tui & VS Code.
-        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 9; }\n")
-        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs")
-        git(self.repo, "commit", "-m", "cli edit triggering ord-mcp")
-        cli_sha = git(self.repo, "rev-parse", "HEAD")
-
         res_cli = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -376,10 +365,6 @@ class GitHooksOrdMcpTest(GitHooksTestBase):
         cargo_log.unlink()
         npm_log.unlink()
         check_log.unlink()
-        write_text(self.repo / "sidecars" / "ord-mcp" / "README.md", "# ord-mcp\n")
-        git(self.repo, "add", "sidecars/ord-mcp/README.md")
-        git(self.repo, "commit", "-m", "ord-mcp readme only")
-        md_sha = git(self.repo, "rev-parse", "HEAD")
 
         res_md = self.run_hook(
             ".githooks/pre-push",
@@ -431,11 +416,6 @@ class GitHooksOrdMcpTest(GitHooksTestBase):
         cargo_log.unlink()
         npm_log.unlink()
         check_log.unlink(missing_ok=True)
-        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 10; }\n")
-        write_text(self.repo / "sidecars" / "ord-mcp" / "src" / "main.rs", "fn main() { let _ = 10; }\n")
-        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs", "sidecars/ord-mcp/src/main.rs")
-        git(self.repo, "commit", "-m", "mixed cli and ord-mcp edit")
-        mixed_sha = git(self.repo, "rev-parse", "HEAD")
 
         res_mixed = self.run_hook(
             ".githooks/pre-push",

@@ -157,6 +157,10 @@ class FileSizeRatchetTests(unittest.TestCase):
         self.assertIsNone(self.mod.classify_source("sidecars/ord-tui/other.rs"))
         self.assertEqual(self.mod.classify_source("editors/vscode/src/providers.ts"), "production")
         self.assertEqual(self.mod.classify_source("editors/vscode/src/providers.test.ts"), "test")
+        self.assertEqual(self.mod.classify_source("editors/neovim/lua/ordinality/init.lua"), "production")
+        self.assertEqual(self.mod.classify_source("editors/neovim/plugin/ordinality.lua"), "production")
+        self.assertEqual(self.mod.classify_source("editors/neovim/tests/run_tests.lua"), "test")
+        self.assertIsNone(self.mod.classify_source("crates/demo/script.lua"))
         self.assertEqual(self.mod.classify_source("infra/pulumi/index.ts"), "production")
         self.assertEqual(self.mod.classify_source("infra/pulumi/policy/index.ts"), "production")
         self.assertEqual(self.mod.classify_source("infra/pulumi/tests/stack.spec.ts"), "test")
@@ -172,24 +176,20 @@ class FileSizeRatchetTests(unittest.TestCase):
             self._write_lines(root / "sidecars" / "ord-tui" / "src" / "ui.rs", 1001)
             self._write_lines(root / "sidecars" / "ord-tui" / "tests" / "integration.rs", 1002)
             self._write_lines(root / "editors" / "vscode" / "src" / "providers.ts", 1003)
+            self._write_lines(root / "editors" / "neovim" / "lua" / "ordinality" / "new_mod.lua", 1008)
+            self._write_lines(root / "editors" / "neovim" / "tests" / "new_tests.lua", 1009)
             self._write_lines(root / "infra" / "pulumi" / "index.ts", 1004)
             self._write_lines(root / "actions" / "sign" / "run.sh", 1005)
             self._write_lines(root / "site" / "site.css", 1006)
             self._write_lines(root / "site" / "test_site_audit.py", 1007)
 
             res = self.mod.check_ratchet(root, baseline)
-            self.assertEqual(res.prod_checked, 5)
-            self.assertEqual(res.test_checked, 2)
-            self.assertEqual(len(res.violations), 7)
+            self.assertEqual((res.prod_checked, res.test_checked, len(res.violations)), (6, 3, 9))
             joined = "\n".join(res.violations)
             for rel in (
-                "sidecars/ord-tui/src/ui.rs",
-                "sidecars/ord-tui/tests/integration.rs",
-                "editors/vscode/src/providers.ts",
-                "infra/pulumi/index.ts",
-                "actions/sign/run.sh",
-                "site/site.css",
-                "site/test_site_audit.py",
+                "sidecars/ord-tui/src/ui.rs", "sidecars/ord-tui/tests/integration.rs", "editors/vscode/src/providers.ts",
+                "editors/neovim/lua/ordinality/new_mod.lua", "editors/neovim/tests/new_tests.lua", "infra/pulumi/index.ts",
+                "actions/sign/run.sh", "site/site.css", "site/test_site_audit.py",
             ):
                 self.assertIn(rel, joined)
 

@@ -14,6 +14,7 @@ use pqvcs_cli_core::wc::GitWcRules;
 #[cfg(target_os = "linux")]
 #[test]
 fn dirty_auto_snapshot_coalesces_objects_and_oplog_into_one_syncfs() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     use crate::wc::state::WcState;
     use pqvcs_cli_core::oplog_syncfs_hook;
     use pqvcs_kernel_store::fs::{sync_data_hook, syncfs_hook};
@@ -63,6 +64,7 @@ fn dirty_auto_snapshot_coalesces_objects_and_oplog_into_one_syncfs() {
 #[cfg(target_os = "linux")]
 #[test]
 fn dirty_auto_snapshot_promoted_pack_coalesces_into_two_syncfs() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     use pqvcs_cli_core::oplog_syncfs_hook;
     use pqvcs_kernel_store::fs::{sync_data_hook, syncfs_hook};
 
@@ -120,6 +122,7 @@ fn dirty_auto_snapshot_promoted_pack_coalesces_into_two_syncfs() {
 #[cfg(target_os = "linux")]
 #[test]
 fn dirty_auto_snapshot_falls_back_to_targeted_sync_on_enosys_and_eperm() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     use pqvcs_cli_core::oplog_syncfs_hook;
     use pqvcs_kernel_store::fs::{sync_data_hook, syncfs_hook};
 
@@ -206,6 +209,7 @@ enum DamageKind {
 
 #[test]
 fn crash_recovery_discards_incomplete_uncheckpointed_trailing_snapshot() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let targets = [
         CorruptTarget::View,
         CorruptTarget::Revision,
@@ -340,6 +344,7 @@ fn crash_recovery_discards_incomplete_uncheckpointed_trailing_snapshot() {
 
 #[test]
 fn crash_recovery_never_truncates_checkpointed_snapshot_or_non_snapshot_op() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let mut f = setup();
     write(&f, "a.txt", b"one");
     snap(&mut f);
@@ -415,6 +420,7 @@ fn crash_recovery_never_truncates_checkpointed_snapshot_or_non_snapshot_op() {
 #[cfg(all(debug_assertions, target_os = "linux"))]
 #[test]
 fn deferred_checkpoint_skips_write_on_targeted_sync_failure_and_recovers_missing_object() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     use pqvcs_cli_core::oplog_syncfs_hook;
     use pqvcs_kernel_store::fs::{sync_data_hook, syncfs_hook};
 
@@ -572,6 +578,7 @@ fn deferred_checkpoint_skips_write_on_targeted_sync_failure_and_recovers_missing
 #[cfg(target_os = "linux")]
 #[test]
 fn failed_coalesced_snapshot_cleans_up_staged_wc_state_without_mutating_state_or_journal() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     use crate::wc::state::{self, WcState};
     use pqvcs_cli_core::oplog_syncfs_hook;
 

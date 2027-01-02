@@ -1,6 +1,4 @@
-#[cfg(any(unix, test))]
-use std::collections::HashMap;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,7 +10,7 @@ use pqvcs_cli_core::ops::OpIndex;
 #[cfg(any(unix, test))]
 use pqvcs_cli_core::repo::flush_dir;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::chunk::{read_file, read_file_from_encoded};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 #[cfg(unix)]
@@ -29,6 +27,7 @@ use super::fault::{self, Point};
 use super::marker::{remove_marker, Marker};
 #[cfg(any(unix, test))]
 use super::marker::{write_marker, MarkerDirty};
+use super::no_replace::NoReplaceResult;
 #[cfg(unix)]
 use super::path_helpers::os_name;
 use super::path_helpers::{abs_path, ancestors, depth, dirs_of, is_busy, reason_of, split_last};
@@ -51,7 +50,8 @@ impl<'a> Ctx<'a> {
         path: &[u8],
         e: &Entry,
     ) -> Result<PreparedWrite, CliError> {
-        self.stage_write_with_mode(path, e, false)
+        let empty = HashMap::new();
+        self.stage_write_with_mode(path, e, false, &empty)
     }
 
     /// Returns cached decoded blob bytes for `target` from planning, releasing
@@ -81,6 +81,7 @@ impl<'a> Ctx<'a> {
         path: &[u8],
         e: &Entry,
         use_syncfs: bool,
+        prefetched: &HashMap<&ObjectId, Vec<u8>>,
     ) -> Result<PreparedWrite, CliError> {
         #[cfg(not(target_os = "linux"))]
         let _ = use_syncfs;
@@ -103,7 +104,7 @@ impl<'a> Ctx<'a> {
                 } else {
                     dir_cache::note_blob_handoff_miss();
                     self.stage_object_file_recreating_parents(
-                        path, &abs, &e.target, exec, use_syncfs,
+                        path, &abs, &e.target, exec, use_syncfs, prefetched,
                     )?
                 };
                 let (temp, pending_sync) = match staged {
@@ -128,7 +129,10 @@ impl<'a> Ctx<'a> {
                     b
                 } else {
                     dir_cache::note_blob_handoff_miss();
-                    owned_bytes = read_file(self.store(), &e.target)?;
+                    owned_bytes = match prefetched.get(&e.target) {
+                        Some(encoded) => read_file_from_encoded(self.store(), &e.target, encoded)?,
+                        None => read_file(self.store(), &e.target)?,
+                    };
                     &owned_bytes
                 };
                 if cfg!(windows) && std::str::from_utf8(bytes).is_err() {
@@ -214,11 +218,13 @@ impl<'a> Ctx<'a> {
         target: &ObjectId,
         exec: bool,
         use_syncfs: bool,
+        prefetched: &HashMap<&ObjectId, Vec<u8>>,
     ) -> Result<io::Result<(PathBuf, PendingSync)>, CliError> {
-        let (temp, file, written) = match self.stage_object_file(path, abs, target, exec)? {
-            Ok(staged) => staged,
-            Err(err) => return Ok(Err(err)),
-        };
+        let (temp, file, written) =
+            match self.stage_object_file(path, abs, target, exec, prefetched)? {
+                Ok(staged) => staged,
+                Err(err) => return Ok(Err(err)),
+            };
         Ok(self.finalize_pending_sync(path, temp, file, use_syncfs, written))
     }
 
@@ -301,6 +307,36 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    pub(super) fn finish_committed_write(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        staged_guard: &mut StagedGuard,
+        #[cfg(windows)] captured_metadata: Option<WindowsRecordMetadata>,
+    ) {
+        #[cfg(any(unix, windows))]
+        self.prepass_files.remove(path);
+        self.note_dirty_parent(abs);
+        if let Some(staged) = staged_guard.0.take() {
+            let (st, present) = match staged {
+                Staged::Temp { state, .. } => (state, true),
+                Staged::Absent { state } => (state, false),
+            };
+            #[cfg(windows)]
+            let captured_metadata = if present { captured_metadata } else { None };
+            self.set_record_with_metadata(
+                path,
+                st,
+                #[cfg(unix)]
+                None,
+                #[cfg(windows)]
+                captured_metadata,
+            );
+            self.note_listing(path, present);
+            self.report.written.push(path.to_vec());
+        }
+    }
+
     /// Commits a previously staged (and already synced) write on the main thread
     /// in deterministic order.
     pub(super) fn commit_prepared_write(
@@ -347,9 +383,22 @@ impl<'a> Ctx<'a> {
 
         let mut staged_guard = StagedGuard(Some(staged));
         let mut waits = BACKOFF_MS.iter();
-        let mut retrying = false;
+        let (mut retrying, before_replace_fired) = match self.try_commit_no_replace(
+            path,
+            e,
+            &abs,
+            &mut staged_guard,
+            &mut waits,
+            #[cfg(windows)]
+            captured_metadata,
+        )? {
+            NoReplaceResult::Done => return Ok(()),
+            NoReplaceResult::Skipped => (false, false),
+            NoReplaceResult::Fallback { retrying } => (retrying, true),
+        };
         loop {
-            let Some(mut disk) = self.recheck_attempt(path, retrying)? else {
+            let Some(mut disk) = self.recheck_attempt(path, retrying || before_replace_fired)?
+            else {
                 staged_guard.cleanup();
                 self.leave(path);
                 return Ok(());
@@ -424,27 +473,13 @@ impl<'a> Ctx<'a> {
             };
             match op_res {
                 Ok(()) => {
-                    #[cfg(any(unix, windows))]
-                    self.prepass_files.remove(path);
-                    self.note_dirty_parent(&abs);
-                    if let Some(staged) = staged_guard.0.take() {
-                        let (st, present) = match staged {
-                            Staged::Temp { state, .. } => (state, true),
-                            Staged::Absent { state } => (state, false),
-                        };
+                    self.finish_committed_write(
+                        path,
+                        &abs,
+                        &mut staged_guard,
                         #[cfg(windows)]
-                        let captured_metadata = if present { captured_metadata } else { None };
-                        self.set_record_with_metadata(
-                            path,
-                            st,
-                            #[cfg(unix)]
-                            None,
-                            #[cfg(windows)]
-                            captured_metadata,
-                        );
-                        self.note_listing(path, present);
-                        self.report.written.push(path.to_vec());
-                    }
+                        captured_metadata,
+                    );
                     return Ok(());
                 }
                 Err(err) if is_busy(&err) => {
@@ -679,27 +714,42 @@ pub(super) fn run_with_coalesced(
     }
     let left: HashSet<Vec<u8>> = ctx.report.left.iter().cloned().collect();
     let mut prune_candidates: BTreeSet<Vec<u8>> = BTreeSet::new();
-    for p in plan
-        .diff
-        .keys()
-        .chain(prior_unmat.iter())
-        .chain(plan.unmat.keys())
-    {
-        prune_candidates.insert(p.clone());
+    let mut maybe_add_prune_candidate = |candidate: &[u8]| {
+        let Some(r) = ctx.next_record(candidate) else {
+            return;
+        };
+        if matches!(r.state, PathState::Pending { .. })
+            || left.contains(candidate)
+            || plan.unmat.contains_key(candidate)
+            || plan.diff.get(candidate).is_some_and(|d| d.new.is_some())
+        {
+            return;
+        }
+        if !prune_candidates.contains(candidate) {
+            prune_candidates.insert(candidate.to_vec());
+        }
+    };
+    for (p, diff_entry) in &plan.diff {
+        if diff_entry.new.is_none() {
+            maybe_add_prune_candidate(p);
+        }
         for a in ancestors(p) {
-            prune_candidates.insert(a.to_vec());
+            maybe_add_prune_candidate(a);
+        }
+    }
+    for p in &prior_unmat {
+        maybe_add_prune_candidate(p);
+        for a in ancestors(p) {
+            maybe_add_prune_candidate(a);
+        }
+    }
+    for p in plan.unmat.keys() {
+        for a in ancestors(p) {
+            maybe_add_prune_candidate(a);
         }
     }
     for p in prune_candidates {
-        let Some(r) = ctx.next_record(&p) else {
-            continue;
-        };
-        if matches!(r.state, PathState::Pending { .. })
-            || left.contains(&p)
-            || plan.unmat.contains_key(&p)
-        {
-            continue;
-        }
+        dir_cache::probe::note_step5_prune_tree_lookup();
         let in_to = ctx
             .cache
             .flat_entry_at_with(to, &p, EmptyDirs::Omit)?

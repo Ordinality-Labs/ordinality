@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import os
 import shutil
 import tempfile
@@ -22,19 +23,62 @@ def _copy_site_tree(dst_root: Path) -> Path:
         dst_site,
         ignore=shutil.ignore_patterns("dist", ".wrangler", "__pycache__", "*.pyc"),
     )
-    shutil.copytree(
-        site_audit.REPO_ROOT / "docs",
-        dst_root / "docs",
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-    )
+    src_docs = site_audit.REPO_ROOT / "docs"
+    dst_docs = dst_root / "docs"
+    try:
+        os.symlink(src_docs, dst_docs, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        shutil.copytree(
+            src_docs,
+            dst_docs,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
     return dst_site
+
+
+_SHARED_BUILD_TMPDIR: tempfile.TemporaryDirectory[str] | None = None
+_SHARED_BUILD_RESULT: tuple[tuple[str, ...], Path] | None = None
+
+
+def _cleanup_shared_build_fixture() -> None:
+    global _SHARED_BUILD_TMPDIR, _SHARED_BUILD_RESULT
+    _SHARED_BUILD_RESULT = None
+    if _SHARED_BUILD_TMPDIR is not None:
+        _SHARED_BUILD_TMPDIR.cleanup()
+        _SHARED_BUILD_TMPDIR = None
+
+
+atexit.register(_cleanup_shared_build_fixture)
+
+
+def tearDownModule() -> None:
+    _cleanup_shared_build_fixture()
+
+
+def _get_shared_build_result() -> tuple[list[str], Path]:
+    global _SHARED_BUILD_TMPDIR, _SHARED_BUILD_RESULT
+    if _SHARED_BUILD_RESULT is None:
+        tmp_dir = tempfile.TemporaryDirectory()
+        try:
+            site_dir = _copy_site_tree(Path(tmp_dir.name))
+            with mock.patch.dict(os.environ, {"ORD_ALLOW_SHALLOW_LASTMOD": "1"}):
+                findings = tuple(site_audit.check_site_build(site_dir))
+            worker_path = site_dir / "dist" / "worker.mjs"
+        except BaseException:
+            tmp_dir.cleanup()
+            raise
+        _SHARED_BUILD_TMPDIR = tmp_dir
+        _SHARED_BUILD_RESULT = (findings, worker_path)
+    findings, worker_path = _SHARED_BUILD_RESULT
+    return list(findings), worker_path
 
 
 class SiteAuditRepositoryTests(unittest.TestCase):
     def test_live_site_passes_honesty_content_and_worker_build(self) -> None:
-        with mock.patch.dict(os.environ, {"ORD_ALLOW_SHALLOW_LASTMOD": "1"}):
-            findings = site_audit.find_site_drift(site_audit.DEFAULT_SITE_DIR, run_build=True)
-        self.assertEqual(findings, [], "\n".join(findings))
+        findings = site_audit.find_site_drift(site_audit.DEFAULT_SITE_DIR, run_build=False)
+        build_findings, _ = _get_shared_build_result()
+        all_findings = [*findings, *build_findings]
+        self.assertEqual(all_findings, [], "\n".join(all_findings))
 
 
 class SiteAuditSyntheticTests(unittest.TestCase):
@@ -197,11 +241,9 @@ class SiteAuditSyntheticTests(unittest.TestCase):
         self.assertIn("python3 site/site_audit.py --check-live", text)
 
     def test_build_check_executes_build_mjs_in_isolated_copy(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_dir = _copy_site_tree(Path(tmp))
-            findings = site_audit.check_site_build(site_dir)
-            self.assertEqual(findings, [], "\n".join(findings))
-            self.assertTrue((site_dir / "dist" / "worker.mjs").is_file())
+        findings, worker_path = _get_shared_build_result()
+        self.assertEqual(findings, [], "\n".join(findings))
+        self.assertTrue(worker_path.is_file())
 
 
 if __name__ == "__main__":

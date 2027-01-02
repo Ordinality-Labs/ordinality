@@ -5,6 +5,7 @@ import shutil
 
 from scripts import staged_rustfmt
 from scripts.automation.githooks_test_support import (
+    fast_import_head,
     git,
     shell_path,
     write_executable,
@@ -29,17 +30,16 @@ class RustfmtPreCommitHooksMixin:
             with self.subTest(config=cfg_name):
                 self.setUp()
                 self.init_hook_repo(real_staged_rustfmt=(cfg_name == "rustfmt.toml"))
-                write_text(
-                    self.repo / "Cargo.toml",
-                    '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2024"\n',
+                fast_import_head(
+                    self.repo,
+                    {
+                        "Cargo.toml": '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2024"\n',
+                        "crates/sample/Cargo.toml": '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
+                        cfg_name: 'style_edition = "2021"\n',
+                    },
+                    f"add edition 2024 workspace and {cfg_name}",
+                    sync_index=True,
                 )
-                write_text(
-                    self.repo / "crates" / "sample" / "Cargo.toml",
-                    '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
-                )
-                write_text(self.repo / cfg_name, 'style_edition = "2021"\n')
-                git(self.repo, "add", "Cargo.toml", "crates/sample/Cargo.toml", cfg_name)
-                git(self.repo, "commit", "-m", f"add edition 2024 workspace and {cfg_name}")
 
                 write_text(
                     self.repo / "crates" / "sample" / "src" / "lib.rs",
@@ -124,17 +124,16 @@ class RustfmtPreCommitHooksMixin:
 
     def test_pre_commit_falls_back_on_nested_dual_risky_config_or_invalid_manifests(self):
         self.init_hook_repo(real_staged_rustfmt=True)
-        write_text(
-            self.repo / "Cargo.toml",
-            '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2024"\n',
+        fast_import_head(
+            self.repo,
+            {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2024"\n',
+                "crates/sample/Cargo.toml": '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
+                "crates/sample/src/lib.rs": "pub fn init() {}\n",
+            },
+            "add edition 2024 workspace",
+            sync_index=True,
         )
-        write_text(
-            self.repo / "crates" / "sample" / "Cargo.toml",
-            '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
-        )
-        write_text(self.repo / "crates" / "sample" / "src" / "lib.rs", "pub fn init() {}\n")
-        git(self.repo, "add", "Cargo.toml", "crates/sample/Cargo.toml", "crates/sample/src/lib.rs")
-        git(self.repo, "commit", "-m", "add edition 2024 workspace")
 
         write_text(self.repo / "crates" / "sample" / "src" / "lib.rs", "pub fn changed() {}\n")
         git(self.repo, "add", "crates/sample/src/lib.rs")
@@ -173,10 +172,12 @@ class RustfmtPreCommitHooksMixin:
         nested_cfg.unlink()
 
         # 2. Both rustfmt.toml and .rustfmt.toml at root trigger fallback.
-        write_text(self.repo / "rustfmt.toml", 'style_edition = "2021"\n')
-        write_text(self.repo / ".rustfmt.toml", "max_width = 100\n")
-        git(self.repo, "add", "rustfmt.toml", ".rustfmt.toml")
-        git(self.repo, "commit", "-m", "dual configs")
+        fast_import_head(
+            self.repo,
+            {"rustfmt.toml": 'style_edition = "2021"\n', ".rustfmt.toml": "max_width = 100\n"},
+            "dual configs",
+            sync_index=True,
+        )
         write_text(self.repo / "crates" / "sample" / "src" / "lib.rs", "pub fn dual() {}\n")
         git(self.repo, "add", "crates/sample/src/lib.rs")
         assert_fallback("dual root configs")
@@ -194,9 +195,7 @@ class RustfmtPreCommitHooksMixin:
             "invalid_toml": "max_width = [\n",
         }
         for label, content in bad_configs.items():
-            write_text(self.repo / "rustfmt.toml", content)
-            git(self.repo, "add", "rustfmt.toml")
-            git(self.repo, "commit", "-m", f"bad config {label}")
+            fast_import_head(self.repo, {"rustfmt.toml": content}, f"bad config {label}", sync_index=True)
             write_text(
                 self.repo / "crates" / "sample" / "src" / "lib.rs",
                 f"pub fn bad_{label}() {{}}\n",
@@ -205,9 +204,7 @@ class RustfmtPreCommitHooksMixin:
             assert_fallback(f"risky config {label}")
 
         # Restore safe root rustfmt.toml for manifest checks.
-        write_text(self.repo / "rustfmt.toml", 'style_edition = "2021"\n')
-        git(self.repo, "add", "rustfmt.toml")
-        git(self.repo, "commit", "-m", "restore safe rustfmt.toml")
+        fast_import_head(self.repo, {"rustfmt.toml": 'style_edition = "2021"\n'}, "restore safe rustfmt.toml", sync_index=True)
 
         # 4. Missing edition in [package] triggers fallback.
         write_text(
@@ -232,17 +229,16 @@ class RustfmtPreCommitHooksMixin:
 
     def test_pre_commit_returns_early_for_non_rs_staged_files_under_crates(self):
         self.init_hook_repo()
-        write_text(
-            self.repo / "Cargo.toml",
-            '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2024"\n',
+        fast_import_head(
+            self.repo,
+            {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2024"\n',
+                "crates/sample/Cargo.toml": '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
+                "rustfmt.toml": 'style_edition = "2021"\n',
+            },
+            "add edition 2024 workspace",
+            sync_index=True,
         )
-        write_text(
-            self.repo / "crates" / "sample" / "Cargo.toml",
-            '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
-        )
-        write_text(self.repo / "rustfmt.toml", 'style_edition = "2021"\n')
-        git(self.repo, "add", "Cargo.toml", "crates/sample/Cargo.toml", "rustfmt.toml")
-        git(self.repo, "commit", "-m", "add edition 2024 workspace")
 
         # Even if an untracked nested rustfmt.toml exists, staging only a non-.rs file
         # under crates/ returns early without running rustfmt or falling back.
@@ -266,25 +262,17 @@ class RustfmtPreCommitHooksMixin:
     def test_pre_commit_partial_staging_reads_root_rustfmt_toml_from_index(self):
         real_rustfmt = shutil.which("rustfmt")
         self.init_hook_repo()
-        write_text(
-            self.repo / "Cargo.toml",
-            '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2024"\n',
-        )
-        write_text(
-            self.repo / "crates" / "sample" / "Cargo.toml",
-            '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
-        )
-        write_text(self.repo / "rustfmt.toml", 'style_edition = "2021"\n')
-        write_text(self.repo / "crates" / "sample" / "src" / "lib.rs", "pub fn init() {}\n")
-        git(
+        fast_import_head(
             self.repo,
-            "add",
-            "Cargo.toml",
-            "crates/sample/Cargo.toml",
-            "rustfmt.toml",
-            "crates/sample/src/lib.rs",
+            {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2024"\n',
+                "crates/sample/Cargo.toml": '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
+                "rustfmt.toml": 'style_edition = "2021"\n',
+                "crates/sample/src/lib.rs": "pub fn init() {}\n",
+            },
+            "initial edition 2024 workspace",
+            sync_index=True,
         )
-        git(self.repo, "commit", "-m", "initial edition 2024 workspace")
 
         # Stage formatted .rs, then leave unstaged broken rustfmt.toml and unformatted .rs in worktree.
         write_text(self.repo / "crates" / "sample" / "src" / "lib.rs", "pub fn good() {}\n")

@@ -32,6 +32,10 @@ pub(super) enum JournalRecord {
         stripe_subscription_id: Option<String>,
         subscription_status: String,
     },
+    SessionRevoked {
+        tenant_id_hex: String,
+        session_version: u64,
+    },
 }
 
 /// Result of replaying an existing sibling journal file.
@@ -91,6 +95,14 @@ pub(super) fn encode_journal_line(record: &JournalRecord) -> Result<Vec<u8>, Bil
             "stripe_customer_id": stripe_customer_id,
             "stripe_subscription_id": stripe_subscription_id,
             "subscription_status": subscription_status,
+        }),
+        JournalRecord::SessionRevoked {
+            tenant_id_hex,
+            session_version,
+        } => json!({
+            "type": "session_revoked",
+            "tenant_id_hex": tenant_id_hex,
+            "session_version": session_version,
         }),
     };
     let mut bytes = serde_json::to_vec(&val)
@@ -353,6 +365,29 @@ fn parse_journal_line(line: &[u8]) -> Result<JournalRecord, BillingError> {
                 stripe_customer_id,
                 stripe_subscription_id,
                 subscription_status,
+            })
+        }
+        "session_revoked" => {
+            let tenant_id_hex = val
+                .get("tenant_id_hex")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    BillingError::Upstream(
+                        "session_revoked journal record missing `tenant_id_hex`".to_owned(),
+                    )
+                })?
+                .to_owned();
+            let session_version = val
+                .get("session_version")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    BillingError::Upstream(
+                        "session_revoked journal record missing `session_version`".to_owned(),
+                    )
+                })?;
+            Ok(JournalRecord::SessionRevoked {
+                tenant_id_hex,
+                session_version,
             })
         }
         other => Err(BillingError::Upstream(format!(

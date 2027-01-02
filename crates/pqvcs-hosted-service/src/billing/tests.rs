@@ -140,7 +140,13 @@ fn validate_email_enforces_length_limits_and_work_domain() {
 
 #[test]
 fn portal_token_round_trips_structured_json_claims() {
-    let token = sign_portal_token(SECRET, "billing+ops@acme.example", TENANT_A, 1_700_003_600);
+    let token = sign_portal_token(
+        SECRET,
+        "billing+ops@acme.example",
+        TENANT_A,
+        1_700_003_600,
+        7,
+    );
     let (payload_hex, _) = token.split_once('.').expect("dot separator");
     let payload_json: Value =
         serde_json::from_slice(&hex::decode(payload_hex).expect("hex payload"))
@@ -151,13 +157,18 @@ fn portal_token_round_trips_structured_json_claims() {
             "email": "billing+ops@acme.example",
             "tenant_id_hex": TENANT_A,
             "exp_secs": 1_700_003_600u64,
+            "session_version": 7u64,
         })
     );
 
     let verified = verify_portal_token(SECRET, &token, 1_700_000_000).expect("verify raw token");
     assert_eq!(
         verified,
-        ("billing+ops@acme.example".to_owned(), TENANT_A.to_owned())
+        (
+            "billing+ops@acme.example".to_owned(),
+            TENANT_A.to_owned(),
+            7
+        )
     );
 
     let verified_bearer = verify_portal_token(SECRET, &format!("Bearer {token}"), 1_700_003_600)
@@ -167,7 +178,7 @@ fn portal_token_round_trips_structured_json_claims() {
 
 #[test]
 fn portal_token_rejects_expired_tampered_and_wrong_secret() {
-    let token = sign_portal_token(SECRET, "ops@acme.example", TENANT_A, 1_000);
+    let token = sign_portal_token(SECRET, "ops@acme.example", TENANT_A, 1_000, 0);
     assert!(matches!(
         verify_portal_token(SECRET, &token, 1_001),
         Err(BillingError::Unauthorized(_))
@@ -199,7 +210,7 @@ fn portal_token_rejects_legacy_pipe_delimited_payloads() {
     // Even if a pipe-containing email is passed directly to sign_portal_token,
     // structured JSON prevents field shifting and verify_portal_token rejects it.
     let injected_email = format!("attacker|{TENANT_B}|9999999999@acme.example");
-    let injected_token = sign_portal_token(SECRET, &injected_email, TENANT_A, 2_000);
+    let injected_token = sign_portal_token(SECRET, &injected_email, TENANT_A, 2_000, 0);
     assert!(matches!(
         verify_portal_token(SECRET, &injected_token, 1_000),
         Err(BillingError::Unauthorized(_))
@@ -212,6 +223,7 @@ fn portal_token_rejects_unknown_missing_duplicate_or_malformed_claims() {
         "email": "ops@acme.example",
         "tenant_id_hex": TENANT_A,
         "exp_secs": 2_000u64,
+        "session_version": 0u64,
         "role": "admin"
     }))
     .unwrap();
@@ -222,7 +234,8 @@ fn portal_token_rejects_unknown_missing_duplicate_or_malformed_claims() {
 
     let missing_field = serde_json::to_vec(&json!({
         "email": "ops@acme.example",
-        "tenant_id_hex": TENANT_A
+        "tenant_id_hex": TENANT_A,
+        "exp_secs": 2_000u64
     }))
     .unwrap();
     assert!(matches!(
@@ -231,7 +244,7 @@ fn portal_token_rejects_unknown_missing_duplicate_or_malformed_claims() {
     ));
 
     let duplicate_field = format!(
-        r#"{{"email":"ops@acme.example","tenant_id_hex":"{TENANT_A}","tenant_id_hex":"{TENANT_B}","exp_secs":2000}}"#
+        r#"{{"email":"ops@acme.example","tenant_id_hex":"{TENANT_A}","tenant_id_hex":"{TENANT_B}","exp_secs":2000,"session_version":0}}"#
     );
     assert!(matches!(
         verify_portal_token(
@@ -245,7 +258,8 @@ fn portal_token_rejects_unknown_missing_duplicate_or_malformed_claims() {
     let bad_tenant = serde_json::to_vec(&json!({
         "email": "ops@acme.example",
         "tenant_id_hex": "00000000000000000000000000000000",
-        "exp_secs": 2_000u64
+        "exp_secs": 2_000u64,
+        "session_version": 0u64
     }))
     .unwrap();
     assert!(matches!(
@@ -256,7 +270,8 @@ fn portal_token_rejects_unknown_missing_duplicate_or_malformed_claims() {
     let empty_email = serde_json::to_vec(&json!({
         "email": "",
         "tenant_id_hex": TENANT_A,
-        "exp_secs": 2_000u64
+        "exp_secs": 2_000u64,
+        "session_version": 0u64
     }))
     .unwrap();
     assert!(matches!(

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -141,6 +141,7 @@ impl<'a> Ctx<'a> {
             dir_cache,
             #[cfg(any(unix, windows))]
             prepass_files: HashMap::new(),
+            prepass_absent: HashSet::new(),
             #[cfg(any(unix, windows))]
             prepass_pack_snapshot: None,
             #[cfg(any(unix, windows))]
@@ -319,7 +320,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub(super) fn store(&self) -> &'a dyn ObjectStore {
-        self.repo.store()
+        self.cache.store()
     }
 
     /// The recorded `ObjectId` for `path` when its kind, size, and non-zero

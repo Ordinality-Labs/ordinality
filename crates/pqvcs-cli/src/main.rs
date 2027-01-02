@@ -18,5 +18,7 @@
 #![deny(unsafe_code)]
 
 fn main() -> std::process::ExitCode {
+    #[cfg(feature = "fault-injection")]
+    pqvcs_kernel::sync_policy::disable_test_fsync_bypass_permanently();
     pqvcs_cli::run_binary()
 }

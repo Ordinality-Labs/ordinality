@@ -641,6 +641,13 @@ impl<'a> Ctx<'a> {
                 }
             }
             actions.insert(path.clone(), action);
+            if disk.is_absent()
+                && other_case_path.is_none()
+                && want.is_some()
+                && action == Action::Proceed
+            {
+                self.prepass_absent.insert(path.clone());
+            }
             // Something that isn't a directory where a directory must go.
             if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action)
                 && looked.insert(a.clone())

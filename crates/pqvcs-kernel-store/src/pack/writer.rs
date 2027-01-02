@@ -399,7 +399,7 @@ impl PackEmitter {
             .checked_add(u64::try_from(TRAILER_LEN).unwrap_or(4))
             .ok_or_else(|| invalid_data("pack total length overflow"))?;
         let pack_file = self.pack_writer.into_inner().map_err(|e| e.into_error())?;
-        pack_file.sync_data()?;
+        pqvcs_kernel::sync_policy::sync_file_data(&pack_file)?;
         Ok(PackBuildOutput {
             index_entries: self.index_entries,
             uncompressed_bytes: self.total_uncompressed,
