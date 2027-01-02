@@ -479,8 +479,15 @@ pub(crate) fn build_imported_view(
     state: &super::refs::GitState,
     read_object: GitObjectReader<'_>,
 ) -> Result<pqvcs_kernel::history::View, CliError> {
-    let tag_objects =
-        import_tag_objects(object_store, format, old_view, &tags, state, read_object)?;
+    let tag_objects = import_tag_objects(
+        repo,
+        object_store,
+        format,
+        old_view,
+        &tags,
+        state,
+        read_object,
+    )?;
     Ok(pqvcs_kernel::history::View::new_with_tag_objects(
         old_view.default_working_copy().clone(),
         branches.into_iter().collect(),
@@ -492,6 +499,7 @@ pub(crate) fn build_imported_view(
 }
 
 fn import_tag_objects(
+    repo: &pqvcs_cli_core::repo::Repo,
     object_store: &dyn pqvcs_kernel::store::ObjectStore,
     format: ObjectFormat,
     old_view: &pqvcs_kernel::history::View,
@@ -503,6 +511,8 @@ fn import_tag_objects(
     use pqvcs_kernel::git::{git_object_id, GitObjectType};
     use pqvcs_kernel::tag::Tag;
 
+    use super::tag_oid_cache::{TagOidCache, TagOidEntry};
+
     let mut tag_objects: std::collections::BTreeMap<Vec<u8>, pqvcs_kernel::hash::ObjectId> =
         old_view
             .tag_objects()
@@ -510,6 +520,11 @@ fn import_tag_objects(
             .filter(|(name, _)| tags.contains_key(name.as_slice()))
             .cloned()
             .collect();
+    let mut tag_oid_cache = if tag_objects.is_empty() && state.raw_tag_oids.is_empty() {
+        None
+    } else {
+        Some(TagOidCache::load(repo))
+    };
     let prefetched: Option<std::collections::HashMap<pqvcs_kernel::hash::ObjectId, Vec<u8>>> =
         if tag_objects.is_empty() {
             None
@@ -531,7 +546,7 @@ fn import_tag_objects(
                 .and_then(|bytes| Tag::decode(&bytes).ok())
         }
     };
-    let mut pending_puts: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut pending_puts: Vec<(Vec<u8>, Vec<u8>, GitId, GitId)> = Vec::new();
     for (tag_name, target_rev) in tags {
         let mut ref_name = Vec::with_capacity(10usize.saturating_add(tag_name.len()));
         ref_name.extend_from_slice(b"refs/tags/");
@@ -539,12 +554,23 @@ fn import_tag_objects(
         if let Some(raw_tag_git_id) = state.raw_tag_oids.get(&ref_name) {
             let already_matches = tag_objects
                 .get(tag_name)
-                .and_then(&load_existing)
-                .is_some_and(|existing| {
-                    existing.target == *target_rev
-                        && existing.git_tag_body.as_deref().is_some_and(|body| {
-                            git_object_id(format, GitObjectType::Tag, body) == *raw_tag_git_id
-                        })
+                .and_then(|existing_id| load_existing(existing_id).map(|tag| (existing_id, tag)))
+                .is_some_and(|(existing_id, existing)| {
+                    if existing.target != *target_rev {
+                        return false;
+                    }
+                    if let Some(cache) = tag_oid_cache.as_mut() {
+                        if let Some(cached) = cache.get(existing_id, format) {
+                            return cached.raw_tag_git_id.as_ref() == Some(raw_tag_git_id);
+                        }
+                        let entry = TagOidCache::derive(format, &existing);
+                        let matched = entry.raw_tag_git_id.as_ref() == Some(raw_tag_git_id);
+                        cache.insert(existing_id.clone(), format, entry);
+                        return matched;
+                    }
+                    existing.git_tag_body.as_deref().is_some_and(|body| {
+                        git_object_id(format, GitObjectType::Tag, body) == *raw_tag_git_id
+                    })
                 });
             if !already_matches {
                 let Some((kind, body)) = read_object(raw_tag_git_id)? else {
@@ -561,6 +587,7 @@ fn import_tag_objects(
                     ));
                 }
                 let parsed = parse_git_tag_body(format, &body)?;
+                let parsed_object = parsed.object;
                 let kernel_tag = Tag {
                     target: target_rev.clone(),
                     tagger: parsed.tagger,
@@ -569,12 +596,25 @@ fn import_tag_objects(
                     signature: None,
                     git_tag_body: Some(body),
                 };
-                pending_puts.push((tag_name.clone(), kernel_tag.encode()?));
+                pending_puts.push((
+                    tag_name.clone(),
+                    kernel_tag.encode()?,
+                    raw_tag_git_id.clone(),
+                    parsed_object,
+                ));
             }
         } else if let Some(existing_id) = tag_objects.get(tag_name) {
             let keep = load_existing(existing_id).is_some_and(|existing| {
-                existing.target == *target_rev
-                    && (existing.git_tag_body.is_none() || !state.refs.contains_key(&ref_name))
+                let kept = existing.target == *target_rev
+                    && (existing.git_tag_body.is_none() || !state.refs.contains_key(&ref_name));
+                if kept
+                    && let Some(cache) = tag_oid_cache.as_mut()
+                    && cache.get(existing_id, format).is_none()
+                {
+                    let entry = TagOidCache::derive(format, &existing);
+                    cache.insert(existing_id.clone(), format, entry);
+                }
+                kept
             });
             if !keep {
                 tag_objects.remove(tag_name);
@@ -584,12 +624,28 @@ fn import_tag_objects(
     if !pending_puts.is_empty() {
         let payloads: Vec<&[u8]> = pending_puts
             .iter()
-            .map(|(_, bytes)| bytes.as_slice())
+            .map(|(_, bytes, _, _)| bytes.as_slice())
             .collect();
         let put_ids = object_store.put_batch(&payloads)?;
-        for ((tag_name, _), tag_obj_id) in pending_puts.into_iter().zip(put_ids) {
+        for ((tag_name, _, raw_tag_git_id, parsed_object), tag_obj_id) in
+            pending_puts.into_iter().zip(put_ids)
+        {
+            if let Some(cache) = tag_oid_cache.as_mut() {
+                cache.insert(
+                    tag_obj_id.clone(),
+                    format,
+                    TagOidEntry {
+                        has_git_tag_body: true,
+                        raw_tag_git_id: Some(raw_tag_git_id),
+                        raw_target_commit: Some(parsed_object),
+                    },
+                );
+            }
             tag_objects.insert(tag_name, tag_obj_id);
         }
+    }
+    if let Some(cache) = tag_oid_cache.as_mut() {
+        cache.save_best_effort(repo);
     }
     Ok(tag_objects.into_iter().collect())
 }
