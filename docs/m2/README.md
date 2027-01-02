@@ -504,7 +504,7 @@ Formatter tools are configured via layered preferences (`ord config set`):
 
 Revisions matching `immutable()` are refused before mutating any state. Symlinks, binary or non-UTF-8 files, and conflicted tree entries are skipped safely. Identical file blobs across a stack invoke each matching formatter once via in-memory content-addressed caching, and non-zero formatter exits leave that file unchanged while reporting stderr.
 
-### `ord undo [--op <Op_ID prefix> [--selective] | --run <Run_ID prefix> [--stat] [--patch] | -r <rev> [--parent <N>]] [-y | --yes] [-n | --dry-run] [-f | --force] [--exclude <path>...] [--json] [<path>...]`
+### `ord undo [--op <Op_ID prefix> [--selective] | --run <Run_ID prefix> [--stat] [--patch] | -r <rev> [--parent <N>]] [-i | --interactive] [-y | --yes] [-n | --dry-run] [-f | --force] [--exclude <path>...] [--json] [<path>...]`
 
 Takes back one step, files included, or reverses a specific operation, agent run, or revision.
 
@@ -842,7 +842,7 @@ Inspects signed operations in `.ord/oplog` (`log`, `show`, `diff` under a shared
 
 Subcommands:
 
-- `ord op log [-n <count>] [--json]`: lists signed operations newest first (matching `ord log --ops`). With `--json`, emits an `ordinality.cli.v1` envelope (`"command":"op log"`).
+- `ord op log [-n <count>] [--op-type <type>] [--author <text>] [--since <date>] [--until <date>] [--reverse] [--format <text|dot|mermaid|html>] [--json]`: lists signed operations newest first (matching `ord log --ops`). Filter with `--op-type <type>` (for example `rebase`, `save`, or `run start`), `--author <text>` (matching signer or agent run ID), `--since <date>` / `--until <date>` (UTC date/time or relative duration such as `2026-12-01` or `7d`), and `--reverse` (oldest first). Use `--format <text|dot|mermaid|html>` to select the non-JSON output format (`text` default, `dot` Graphviz digraph, `mermaid` flowchart, or `html` self-contained offline timeline viewer; conflicts with `--json`). With `--json`, emits an `ordinality.cli.v1` envelope (`"command":"op log"`).
 - `ord op show <op> [--stat] [-p | --patch] [--json]`: resolves `<op>` (an `Op_ID` hex prefix, `<alg>:<hex>` prefix, or `@` for the latest operation) and displays operation metadata, signer or agent run, undone state, second input, Git sync summary, created revisions, working-copy change, branch deltas (added/moved/deleted), optional `--stat` working-copy file changes, and optional `-p` / `--patch` unified diffs. With `--json`, emits `"command":"op show"`.
 - `ord op diff --from <op1> [--to <op2>] [--stat] [-p | --patch] [--json]`: compares the output views of two operations (`--to` defaults to `@`), showing working-copy revision changes, branch deltas, optional `--stat` working-copy file changes, and optional `-p` / `--patch` unified diffs. With `--json`, emits `"command":"op diff"`.
 - `ord op restore (<op> | -i | --interactive) [-y | --yes] [-n | --dry-run] [--stat] [-p | --patch] [--force] [--json]`: restores the repository view and working copy to `<op>`'s output state as a new signed `op_restore` operation (without deleting later operations), or opens an interactive operation picker when `-i` / `--interactive` is passed (conflicts with `<op>`, `--dry-run`, and `--json`). Before applying, it prints a preview (including branch deltas and optional `--stat` diffstat or `-p`/`--patch` unified diffs) and prompts `[y/N/d/s]` (`y`/`yes` to apply, `N` to cancel, `d`/`diff` for patch, `s`/`stat` for diffstat) unless `-y`/`--yes` is passed; in `--json` or non-interactive mode, omitting `-y`/`--yes` fails with `NeedsYes` (`confirmation_required`). Pass `-n` / `--dry-run` to preview working-copy and branch changes under a read lock, or `--force` to proceed during an active Git operation. With `--json`, emits `"command":"op restore"`.
@@ -1060,7 +1060,7 @@ Inspects tracked files at any revision, diagnoses ignore rules, and explicitly t
 
 Subcommands:
 
-- `ord file annotate [-r <revision>] [-L <start,end>] [--json] <path>`: walks the revision DAG read-only to attribute each line of `<path>` to its originating revision and cryptographic signer or agent run. Use `-r` / `--revision` to choose a revision (default `@`), `-L START,END` for an inclusive 1-based line range, and `--json` for `ordinality.cli.v1` output.
+- `ord file annotate [-r <revision> | --revision <revision>] [-L <start,end>] [-w | --ignore-all-space] [--ignore-rev <rev>...] [--ignore-revs-file <file>] [--no-follow | -M [<percent>] | --find-renames [<percent>]] [--syntax <auto|always|never>] [--json] <path>`: walks the revision DAG read-only to attribute each line of `<path>` to its originating revision and cryptographic signer or agent run. Use `-r` / `--revision` to choose a revision (default `@`), `-L START,END` for an inclusive 1-based line range, `-w` / `--ignore-all-space` to ignore whitespace changes across revisions, `--ignore-rev <rev>` (repeatable; revsets or Git SHAs) and `--ignore-revs-file <file>` (pass `""` to disable `blame.ignoreRevsFile`) to skip formatting revisions, `--no-follow` to disable rename following or `-M` / `--find-renames [<percent>]` (0–100, default 50; conflicts with `--no-follow`) to tune rename detection, `--syntax <auto|always|never>` to control built-in syntax highlighting (defaults to `diff.syntax` or `auto`), and `--json` for `ordinality.cli.v1` output.
 - `ord file show [-r <revision>] [--max-bytes <bytes>] [--json] <path>`: writes the verified raw bytes of `<path>` at `<revision>` (default `@`) directly to standard output without escaping, keeping binary files and pipes intact. With `--json`, emits a bounded `ordinality.cli.v1` envelope (`revision`, `path`, `size`, `returned_bytes`, `truncated`, `encoding`, `content`) using `utf8` for text and `base64` for binary files.
 - `ord file list [-r <revision>] [--json] [<path>...]`: lists tracked files in `<revision>` (default `@`) in sorted repository-relative order, optionally filtered by `<path>...` prefixes. Use `--json` for `ordinality.cli.v1` output.
 - `ord file search [-r <revision>] [-F | --fixed-strings] [-i | --ignore-case] [--json] <pattern> [<path>...]`: searches tracked text files at `<revision>` (default `@`) using a regular expression (or literal string with `-F` / `--fixed-strings`), skipping binary blobs cleanly. Use `-i` / `--ignore-case` for case-insensitive matching, `<path>...` to restrict by path prefixes, and `--json` for `ordinality.cli.v1` output.
@@ -1068,14 +1068,14 @@ Subcommands:
 - `ord file track [--dry-run | -n] [--json] <path>...`: snapshots matching untracked or oversized (`too_large`) working-copy paths into `@` without creating a saved revision.
 - `ord file check-ignore [-v | --verbose] [--json] <path>...`: read-only ignore-rule diagnostics under a shared read lock. Reports whether each path is ignored, its current tracked state in `@`, and with `--verbose` (or `--json`) the matching rule source file, 1-based line number, raw pattern text, and negation flag.
 
-### `ord blame [-r <revision>] [-L <start,end>] [--json] <path>`
+### `ord blame [-r <revision> | --revision <revision>] [-L <start,end>] [-w | --ignore-all-space] [--ignore-rev <rev>...] [--ignore-revs-file <file>] [--no-follow | -M [<percent>] | --find-renames [<percent>]] [--syntax <auto|always|never>] [--json] <path>`
 
-Top-level alias for `ord file annotate`. Opens the repository under a shared read lock and attributes each line of `<path>` to its originating revision and signer (or agent run). With `--json`, emits the `ordinality.cli.v1` envelope with `"command":"file annotate"`.
+Top-level alias for `ord file annotate`. Opens the repository under a shared read lock and attributes each line of `<path>` to its originating revision and signer (or agent run). Supports `-r` / `--revision`, `-L <start,end>`, `-w` / `--ignore-all-space`, `--ignore-rev <rev>`, `--ignore-revs-file <file>`, `--no-follow`, `-M` / `--find-renames [<percent>]`, and `--syntax <auto|always|never>` (built-in syntax highlighting, defaulting to `diff.syntax` or `auto`). With `--json`, emits the `ordinality.cli.v1` envelope with `"command":"file annotate"`.
 
 Example:
 
 ```console
-ord blame -r main -L 1,20 src/lib.rs
+ord blame -r main -L 1,20 --syntax always -w src/lib.rs
 ```
 
 ### `ord branch <list | create | set | rename | track | untrack | delete>`

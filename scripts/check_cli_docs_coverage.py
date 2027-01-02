@@ -22,7 +22,7 @@ from typing import NamedTuple
 
 try:
     from scripts.audit_root import parse_root_and_changed_files_argv, resolve_audit_root
-    from scripts.cli_docs_drift import check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope, resolve_and_check_ord_tui_cli_flags
+    from scripts.cli_docs_drift import check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope, resolve_and_check_ord_tui_cli_flags, resolve_and_check_ord_tui_keymap
     from scripts.cli_docs_guide_checks import check_release_archive_prefixes_in_readme, check_sidecar_readme_links
     from scripts.cli_docs_parity import (
         ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
@@ -34,7 +34,7 @@ try:
     )
 except ModuleNotFoundError:
     from audit_root import parse_root_and_changed_files_argv, resolve_audit_root  # type: ignore[import-not-found,no-redef]
-    from cli_docs_drift import check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope, resolve_and_check_ord_tui_cli_flags  # type: ignore[import-not-found,no-redef]
+    from cli_docs_drift import check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope, resolve_and_check_ord_tui_cli_flags, resolve_and_check_ord_tui_keymap  # type: ignore[import-not-found,no-redef]
     from cli_docs_guide_checks import check_release_archive_prefixes_in_readme, check_sidecar_readme_links  # type: ignore[import-not-found,no-redef]
     from cli_docs_parity import (  # type: ignore[import-not-found,no-redef]
         ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
@@ -786,7 +786,7 @@ def check_coverage_details(
         errors.extend(check_sidecar_readme_links(root, docs_readme=r_docs_readme, docs_index=r_docs_index))
 
     if scope.check_ord_tui:
-        errors.extend(resolve_and_check_ord_tui_cli_flags(root, root if is_full_repo else ROOT, ord_tui_cli, ord_tui_readme))
+        errors.extend(resolve_and_check_ord_tui_cli_flags(root, root if is_full_repo else ROOT, ord_tui_cli, ord_tui_readme) + resolve_and_check_ord_tui_keymap(root, root if is_full_repo else ROOT, ord_tui_readme=ord_tui_readme))
 
     run_onramp_checks = is_full_repo if include_onramp_and_actions is None else include_onramp_and_actions
     if run_onramp_checks:

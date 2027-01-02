@@ -748,6 +748,46 @@ class CliDocsGuideChecksTests(unittest.TestCase):
             self.assertTrue(any("`--remote-actions`" in e for e in bad_errs), bad_errs)
             self.assertTrue(any("`remote_actions` default `deny`" in e for e in bad_errs), bad_errs)
 
+    def test_op_log_format_variants_and_ord_tui_keymap_coverage(self) -> None:
+        from scripts import check_cli_docs_coverage as cov
+
+        root_repo = Path(__file__).resolve().parents[2]
+        meta_rs = root_repo / "sidecars/ord-tui/src/keymap_meta.rs"
+        km_rs = root_repo / "sidecars/ord-tui/src/keymap.rs"
+        tui_readme = root_repo / "sidecars/ord-tui/README.md"
+        all_actions, bindings = drift.extract_ord_tui_keymap(meta_rs, km_rs)
+        for act in ("LogCompare", "ToggleDiffLayout", "OpDiff", "OpCompare", "ConflictResolveHunk"):
+            self.assertIn(act, all_actions)
+            self.assertIn(act, bindings)
+        self.assertEqual(drift.check_ord_tui_keymap_coverage(meta_rs, km_rs, tui_readme), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fmt_rs, m2 = root / "format.rs", root / "README.md"
+            fmt_rs.write_text("pub enum LogFormat {\n    #[default]\n    Text,\n    Dot,\n    Mermaid,\n    Html,\n}\n", encoding="utf-8")
+            good_m2 = "### `ord op <log | restore>`\n\n- `ord op log [--format <text|dot|mermaid|html>]`: list ops.\n"
+            m2.write_text(good_m2, encoding="utf-8")
+            self.assertEqual(drift.check_op_log_format_variants(fmt_rs, m2), [])
+            m2.write_text(good_m2.replace("|html", ""), encoding="utf-8")
+            self.assertTrue(any("`html`" in e for e in drift.check_op_log_format_variants(fmt_rs, m2)))
+
+            # Undocumented new Action in keymap_meta.rs + keymap.rs and removed Action in README must fail.
+            t_meta = root / "sidecars/ord-tui/src/keymap_meta.rs"
+            t_km = root / "sidecars/ord-tui/src/keymap.rs"
+            t_cli = root / "sidecars/ord-tui/src/cli.rs"
+            t_rm = root / "sidecars/ord-tui/README.md"
+            t_meta.parent.mkdir(parents=True, exist_ok=True)
+            t_cli.write_text("struct Args {}\n", encoding="utf-8")
+            t_meta.write_text("pub const ALL: &'static [Self] = &[Self::LogCompare, Self::NewWidget];\n", encoding="utf-8")
+            t_km.write_text("let defaults: &[(Action, &[KeyBinding])] = &[(Action::LogCompare, &[KeyBinding::char('m')]), (Action::NewWidget, &[KeyBinding::char('Z')])];\n", encoding="utf-8")
+            t_rm.write_text("## Keybindings\n\n| `m` | Compare (`LogCompare`) |\n", encoding="utf-8")
+            errs = drift.check_ord_tui_keymap_coverage(t_meta, t_km, t_rm)
+            self.assertTrue(any("`NewWidget`" in e for e in errs), errs)
+            scoped = cov.check_coverage_details(root=root, changed_files=["sidecars/ord-tui/src/keymap.rs"])
+            self.assertTrue(any("`NewWidget`" in e for e in scoped.errors), scoped.errors)
+            t_rm.write_text("## Keybindings\n\n| `m` | Compare |\n", encoding="utf-8")
+            self.assertTrue(any("`LogCompare`" in e for e in drift.check_ord_tui_keymap_coverage(t_meta, t_km, t_rm)))
+
 
 if __name__ == "__main__":
     unittest.main()
