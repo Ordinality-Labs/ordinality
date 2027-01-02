@@ -17,12 +17,14 @@ function createTrySimulatorEngine(cliFixtures) {
 
   function errorResult(cmd, err, status, diff = `error: ${err.message}`) {
     return {
-      status,
-      statusOk: false,
-      diff,
+      status, statusOk: false, diff,
       json: { schema: 'ordinality.cli.v1', command: cmd, ok: false, error: { kind: err.kind, message: err.message } },
       json_pill: 'ok: false'
     };
+  }
+
+  function okResult(status, statusOk, diff, json) {
+    return { status, statusOk, diff, json, json_pill: 'ok: true' };
   }
 
   function createInitialRepoState() {
@@ -38,67 +40,30 @@ function createTrySimulatorEngine(cliFixtures) {
       trackedFiles: new Map([
         ['charts/Sales.tsx', { content: 'export const SalesChart = () => <LineChart data={monthlySales} />;', lines: 18 }]
       ]),
-      workingCopyChanges: [
-        {
-          path: 'toolbar/Export.tsx',
-          kind: 'added',
-          added: 24,
-          removed: 0,
-          diff: '+ export function ExportCsvButton() { return <button>Export CSV</button>; }'
-        }
-      ],
+      workingCopyChanges: [{
+        path: 'toolbar/Export.tsx', kind: 'added', added: 24, removed: 0,
+        diff: '+ export function ExportCsvButton() { return <button>Export CSV</button>; }'
+      }],
       revisions: [
         {
-          rev: 'rev_4092',
-          changeId: 'kxyzkkkn',
-          revision: makeHash('sha384', 15),
-          gitOid: makeGitOid(2),
-          timestamp: '2026-01-15T12:00:00Z',
-          signer: 'agent 8f2a0000 local:agent',
-          signerKeyId: AGENT_KEY_ID,
-          agentRun: '8f2a0000000000000000000000000001',
-          description: 'Try line chart',
-          files: ['charts/Sales.tsx']
+          rev: 'rev_4092', changeId: 'kxyzkkkn', revision: makeHash('sha384', 15), gitOid: makeGitOid(2),
+          timestamp: '2026-01-15T12:00:00Z', signer: 'agent 8f2a0000 local:agent', signerKeyId: AGENT_KEY_ID,
+          agentRun: '8f2a0000000000000000000000000001', description: 'Try line chart', files: ['charts/Sales.tsx']
         },
         {
-          rev: 'rev_4091',
-          changeId: 'kxyzkkko',
-          revision: makeHash('sha384', 5),
-          gitOid: makeGitOid(1),
-          timestamp: '2026-01-15T12:00:00Z',
-          signer: 'you a1b2c3d40003',
-          signerKeyId: DEVICE_KEY_ID,
-          agentRun: null,
-          description: 'Save dashboard',
-          files: ['charts/Sales.tsx']
+          rev: 'rev_4091', changeId: 'kxyzkkko', revision: makeHash('sha384', 5), gitOid: makeGitOid(1),
+          timestamp: '2026-01-15T12:00:00Z', signer: 'you a1b2c3d40003', signerKeyId: DEVICE_KEY_ID,
+          agentRun: null, description: 'Save dashboard', files: ['charts/Sales.tsx']
         }
       ],
-      agentRuns: [
-        {
-          runId: '8f2a0000000000000000000000000001',
-          shortId: '8f2a',
-          workload: 'local:agent',
-          status: 'ended',
-          scope: ['charts/**'],
-          changedPaths: ['charts/Sales.tsx'],
-          operations: 5,
-          undone: false,
-          description: 'Try line chart'
-        }
-      ],
-      proofs: new Map([
-        [
-          'change.ocp',
-          {
-            path: 'change.ocp',
-            message: 'Try line chart',
-            revision: makeHash('sha384', 15),
-            digest: makeHash('sha384', 30),
-            capsule: makeHash('sha384', 32),
-            verified: false
-          }
-        ]
-      ]),
+      agentRuns: [{
+        runId: '8f2a0000000000000000000000000001', shortId: '8f2a', workload: 'local:agent', status: 'ended',
+        scope: ['charts/**'], changedPaths: ['charts/Sales.tsx'], operations: 5, undone: false, description: 'Try line chart'
+      }],
+      proofs: new Map([['change.ocp', {
+        path: 'change.ocp', message: 'Try line chart', revision: makeHash('sha384', 15),
+        digest: makeHash('sha384', 30), capsule: makeHash('sha384', 32), verified: false
+      }]]),
       guidedDone: new Set(['init']),
       stepDone: new Set()
     };
@@ -152,7 +117,7 @@ function createTrySimulatorEngine(cliFixtures) {
     const positionals = [];
     let afterDoubleDash = false;
     const startIdx = (sub === 'proof' || sub === 'git' || sub === 'agent' || sub === 'config') && sub2 ? 2 : 1;
-    const takesValue = new Set(['message', 'from', 'run', 'output', 'warrant', 'trust-anchors', 'evaluation-time', 'name', 'scope', 'limit']);
+    const takesValue = new Set(['message', 'from', 'run', 'output', 'warrant', 'trust-anchors', 'evaluation-time', 'name', 'scope']);
     for (let i = startIdx; i < rest.length; i += 1) {
       const tok = rest[i];
       if (afterDoubleDash) {
@@ -182,7 +147,20 @@ function createTrySimulatorEngine(cliFixtures) {
           flags[short === 'm' ? 'message' : 'output'] = rest[i + 1];
           i += 1;
         } else if (short === 'n') {
-          flags['dry-run'] = true;
+          if (sub === 'log') {
+            if (i + 1 < rest.length && !rest[i + 1].startsWith('-')) {
+              flags.count = rest[i + 1];
+              i += 1;
+            } else {
+              flags.count = true;
+            }
+          } else if (sub === 'undo' || sub === 'restore') {
+            flags['dry-run'] = true;
+          } else {
+            flags.n = true;
+          }
+        } else if (short === 'y') {
+          flags.yes = true;
         } else if (short === 'h') {
           flags.help = true;
         } else {
@@ -216,7 +194,11 @@ function createTrySimulatorEngine(cliFixtures) {
     const base = cloneJson(cliFixtures.status?.json) || { schema: 'ordinality.cli.v1', command: 'status', ok: true, data: {} };
     base.data.parent = head.revision;
     base.data.parent_prefix = head.revision.slice(0, 19);
-    base.data.changes = changes.map(ch => ({ path: ch.path, kind: ch.kind }));
+    base.data.changes = changes.map(ch => (
+      ch.kind === 'modified'
+        ? { path: ch.path, kind: ch.kind, line_endings: ch.line_endings || 'none' }
+        : { path: ch.path, kind: ch.kind }
+    ));
     if (!repo.colocated) {
       base.data.git = null;
     } else if (base.data.git) {
@@ -227,13 +209,12 @@ function createTrySimulatorEngine(cliFixtures) {
         base.data.git.head.oid_prefix = head.gitOid.slice(0, 12);
       }
     }
-    return {
-      status: changes.length === 0 ? `clean · ${repo.branch}` : `${changes.length} ${changes[0].kind} · ${repo.branch}`,
-      statusOk: changes.length === 0,
-      diff: lines.join('\n'),
-      json: base,
-      json_pill: 'ok: true'
-    };
+    return okResult(
+      changes.length === 0 ? `clean · ${repo.branch}` : `${changes.length} ${changes[0].kind} · ${repo.branch}`,
+      changes.length === 0,
+      lines.join('\n'),
+      base
+    );
   }
 
   function buildDiffResult(parsed) {
@@ -261,36 +242,15 @@ function createTrySimulatorEngine(cliFixtures) {
       insertions: files.reduce((sum, f) => sum + f.insertions, 0),
       deletions: files.reduce((sum, f) => sum + f.deletions, 0)
     };
-    if (changes.length === 0) {
-      return {
-        status: 'clean · 0 changes',
-        statusOk: true,
-        diff: 'No working-copy modifications against HEAD.',
-        json: {
-          schema: 'ordinality.cli.v1',
-          command: 'diff',
-          ok: true,
-          data: { from: fromRev, to: toRev, to_tree: toTree, files, summary }
-        },
-        json_pill: 'ok: true'
-      };
-    }
-    const lines = changes.flatMap(ch => [
-      `diff --ord a/${ch.path} b/${ch.path}`,
-      ch.diff || `+ (${ch.kind} ${ch.path})`
-    ]);
-    return {
-      status: `${changes.length} file · diff`,
-      statusOk: false,
-      diff: lines.join('\n'),
-      json: {
-        schema: 'ordinality.cli.v1',
-        command: 'diff',
-        ok: true,
-        data: { from: fromRev, to: toRev, to_tree: toTree, files, summary }
-      },
-      json_pill: 'ok: true'
+    const diffJson = {
+      schema: 'ordinality.cli.v1', command: 'diff', ok: true,
+      data: { from: fromRev, to: toRev, to_tree: toTree, files, summary }
     };
+    if (changes.length === 0) {
+      return okResult('clean · 0 changes', true, 'No working-copy modifications against HEAD.', diffJson);
+    }
+    const lines = changes.flatMap(ch => [`diff --ord a/${ch.path} b/${ch.path}`, ch.diff || `+ (${ch.kind} ${ch.path})`]);
+    return okResult(`${changes.length} file · diff`, false, lines.join('\n'), diffJson);
   }
 
   function runSave(parsed) {
@@ -298,7 +258,15 @@ function createTrySimulatorEngine(cliFixtures) {
       ? parsed.flags.message.trim()
       : 'Add CSV export';
     const dryRun = Boolean(parsed.flags['dry-run']);
+    const allowEmpty = Boolean(parsed.flags['allow-empty']);
     const pending = repo.workingCopyChanges;
+    if (pending.length === 0 && !allowEmpty) {
+      return errorResult(
+        'save',
+        { kind: 'nothing_to_save', message: 'nothing to save (use --allow-empty to record an empty revision)' },
+        'nothing to save'
+      );
+    }
     const added = pending.filter(c => c.kind === 'added').map(c => c.path);
     const modified = pending.filter(c => c.kind === 'modified').map(c => c.path);
     const deleted = pending.filter(c => c.kind === 'deleted').map(c => c.path);
@@ -348,28 +316,57 @@ function createTrySimulatorEngine(cliFixtures) {
     }
     summaryLines.push('Signer: device-key-01 (ML-DSA-87 + ECDSA P-384)');
 
-    const base = cloneJson(cliFixtures.save?.json) || { schema: 'ordinality.cli.v1', command: 'save', ok: true, data: {} };
-    base.data.dry_run = dryRun;
-    base.data.change_id = `${changeId}kkkkkkkkkkkkkkkkkkkkkkkk`;
-    base.data.revision = revisionHash;
-    base.data.description = message;
-    base.data.summary = { added: added.length, modified: modified.length, deleted: deleted.length };
-    base.data.added = added;
-    base.data.modified = modified;
-    base.data.deleted = deleted;
-    base.data.moved_branches = repo.colocated ? [repo.branch] : [];
+    const movedBranches = repo.colocated ? [repo.branch] : [];
+    if (dryRun) {
+      return okResult(`dry-run · ${revLabel}`, false, summaryLines.join('\n'), {
+        schema: 'ordinality.cli.v1',
+        command: 'save',
+        ok: true,
+        data: {
+          schema: 'pqvcs/save/v1',
+          dry_run: true,
+          op_id: null,
+          action: 'save',
+          change_id: `${changeId}kkkkkkkkkkkkkkkkkkkkkkkk`,
+          description: message,
+          target_branch: repo.colocated ? repo.branch : null,
+          summary: { added: added.length, modified: modified.length, deleted: deleted.length },
+          added, modified, deleted,
+          warnings: [],
+          replayed_descendants: 0,
+          moved_branches: movedBranches,
+          conflicts: []
+        }
+      });
+    }
 
-    return {
-      status: dryRun ? `dry-run · ${revLabel}` : `saved · ${revLabel}`,
-      statusOk: !dryRun,
-      diff: summaryLines.join('\n'),
-      json: base,
-      json_pill: 'ok: true'
-    };
+    const base = cloneJson(cliFixtures.save?.json) || { schema: 'ordinality.cli.v1', command: 'save', ok: true, data: {} };
+    Object.assign(base.data, {
+      dry_run: false,
+      change_id: `${changeId}kkkkkkkkkkkkkkkkkkkkkkkk`,
+      revision: revisionHash,
+      description: message,
+      summary: { added: added.length, modified: modified.length, deleted: deleted.length },
+      added, modified, deleted,
+      moved_branches: movedBranches
+    });
+    return okResult(`saved · ${revLabel}`, true, summaryLines.join('\n'), base);
   }
 
   function runLog(parsed) {
-    const limit = parsed.flags.limit ? Math.max(1, Number(parsed.flags.limit) || repo.revisions.length) : repo.revisions.length;
+    let limit = repo.revisions.length;
+    if (Object.hasOwn(parsed.flags, 'count')) {
+      const raw = parsed.flags.count;
+      const rawStr = typeof raw === 'string' ? raw.trim() : '';
+      if (!/^[1-9]\d*$/.test(rawStr)) {
+        return errorResult(
+          'log',
+          { kind: 'invalid_usage', message: 'Option "-n" requires a positive integer count.' },
+          'invalid count'
+        );
+      }
+      limit = Number(rawStr);
+    }
     const slice = repo.revisions.slice(0, limit);
     if (parsed.flags.ops) {
       const operations = slice.map((entry, idx) => {
@@ -379,7 +376,7 @@ function createTrySimulatorEngine(cliFixtures) {
           position,
           time: Date.parse(entry.timestamp) || 1768478400000,
           timestamp: entry.timestamp,
-          op_type: entry.description.startsWith('Undo ') ? 'undo' : 'save',
+          op_type: entry.description.startsWith('Undo agent run ') ? 'undo run' : (entry.description.startsWith('Undo ') ? 'undo' : 'save'),
           signer: entry.signer,
           signer_key_id: entry.signerKeyId,
           agent_run: entry.agentRun,
@@ -395,22 +392,19 @@ function createTrySimulatorEngine(cliFixtures) {
       const opLines = operations.map(op =>
         `#${op.position} ${op.op_id.slice(7, 19)} ${op.timestamp} ${op.op_type} ${op.signer}`
       );
-      return {
-        status: `${operations.length} ${operations.length === 1 ? 'operation' : 'operations'} · signed`,
-        statusOk: true,
-        diff: opLines.join('\n'),
-        json: {
-          schema: 'ordinality.cli.v1',
-          command: 'log',
-          ok: true,
+      return okResult(
+        `${operations.length} ${operations.length === 1 ? 'operation' : 'operations'} · signed`,
+        true,
+        opLines.join('\n'),
+        {
+          schema: 'ordinality.cli.v1', command: 'log', ok: true,
           data: {
             schema: 'pqvcs/log/v1',
             mode: 'operations',
             operations
           }
-        },
-        json_pill: 'ok: true'
-      };
+        }
+      );
     }
     const lines = slice.map((entry, idx) => {
       const glyph = idx === 0 ? '@' : entry.agentRun ? 'a' : 'o';
@@ -542,7 +536,17 @@ function createTrySimulatorEngine(cliFixtures) {
   }
 
   function runUndo(parsed) {
-    const runPrefix = typeof parsed.flags.run === 'string' ? parsed.flags.run : '8f2a';
+    const runPrefix = typeof parsed.flags.run === 'string' ? parsed.flags.run.trim() : '';
+    if (!runPrefix) {
+      return errorResult(
+        'undo',
+        {
+          kind: 'unsupported_in_sandbox',
+          message: 'Bare "ord undo" is not simulated in this browser sandbox; pass --run <prefix> (for example: ord undo --run 8f2a --yes).'
+        },
+        'unsupported · undo'
+      );
+    }
     const hasDryRun = Boolean(parsed.flags['dry-run']);
     const hasYes = Boolean(parsed.flags.yes);
     const isJson = Boolean(parsed.flags.json);
@@ -635,6 +639,13 @@ function createTrySimulatorEngine(cliFixtures) {
       base.data.proof_digest = digest;
       base.data.capsule_digest = capsule;
       if (base.data.durable_receipt) base.data.durable_receipt.position = repo.operations;
+      const hasWarrant = typeof parsed.flags.warrant === 'string' && parsed.flags.warrant.trim().length > 0;
+      if (!hasWarrant) {
+        base.data.warrant_id = null;
+        base.data.warrant_path = null;
+        if (!base.data.evidence || typeof base.data.evidence !== 'object') base.data.evidence = {};
+        base.data.evidence.warrant = { status: 'verified', present: false, absence: 'explicit_human_device' };
+      }
       return {
         status: `created · ${outPath}`,
         statusOk: true,
@@ -658,19 +669,25 @@ function createTrySimulatorEngine(cliFixtures) {
       const base = cloneJson(cliFixtures['proof-verify']?.json) || { schema: 'ordinality.cli.v1', command: 'proof verify', ok: true, data: {} };
       base.data.proof_digest = bundle.digest;
       base.data.capsule_digest = bundle.capsule;
-      return {
-        status: 'accepted · OK',
-        statusOk: true,
-        diff: `proof accepted (${target})\n  code: OK\n  digest: ${bundle.digest.slice(0, 24)}\n  trust anchors: ${parsed.flags['trust-anchors'] || 'signers'}`,
-        json: base,
-        json_pill: 'ok: true'
-      };
+      return okResult(
+        'accepted · OK', true,
+        `proof accepted (${target})\n  code: OK\n  digest: ${bundle.digest.slice(0, 24)}\n  trust anchors: ${parsed.flags['trust-anchors'] || 'signers'}`,
+        base
+      );
     }
     if (parsed.sub2 === 'show') {
       const target = parsed.positionals[0] || 'change.ocp';
       const bundle = repo.proofs.get(target);
+      if (!bundle) {
+        return errorResult(
+          'proof show',
+          { kind: 'io', message: `Proof bundle ${target} not found.` },
+          `missing · ${target}`,
+          `error: ${target} not found in simulated workspace.`
+        );
+      }
       const fx = cloneJson(cliFixtures['proof-show']);
-      if (bundle && fx?.json?.data?.ids) {
+      if (fx?.json?.data?.ids) {
         fx.json.data.ids.proof_digest = bundle.digest.replace(/^sha384:/, '');
       }
       return { ...fx, status: `bundle · ${target}`, statusOk: true };
@@ -733,31 +750,20 @@ function createTrySimulatorEngine(cliFixtures) {
         repo.colocated = true;
         const base = cloneJson(cliFixtures['git-colocate']?.json);
         if (base?.data) base.data.already_colocated = already;
-        return {
-          status: '.ord <-> .git linked',
-          statusOk: true,
-          diff: already
-            ? 'Already colocated with Git; use Git normally or run ord git sync.'
-            : cliFixtures['git-colocate'].diff,
-          json: base,
-          json_pill: 'ok: true'
-        };
+        return okResult(
+          '.ord <-> .git linked', true,
+          already ? 'Already colocated with Git; use Git normally or run ord git sync.' : cliFixtures['git-colocate'].diff,
+          base
+        );
       }
       if (sub2 === 'sync') return { ...cliFixtures['git-sync'], statusOk: true };
       if (sub2 === 'mapping') {
         const entries = [...repo.revisions].reverse().map(r => ({ git: r.gitOid, revision: r.revision }));
-        return {
-          status: `${entries.length} mapped commits`,
-          statusOk: true,
-          diff: entries.map(e => `${e.git} ${e.revision}`).join('\n'),
-          json: {
-            schema: 'ordinality.cli.v1',
-            command: 'git mapping',
-            ok: true,
-            data: { entries }
-          },
-          json_pill: 'ok: true'
-        };
+        return okResult(
+          `${entries.length} mapped commits`, true,
+          entries.map(e => `${e.git} ${e.revision}`).join('\n'),
+          { schema: 'ordinality.cli.v1', command: 'git mapping', ok: true, data: { entries } }
+        );
       }
     }
     return errorResult(
