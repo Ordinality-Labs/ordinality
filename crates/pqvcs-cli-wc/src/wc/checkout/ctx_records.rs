@@ -1,6 +1,6 @@
 #[cfg(test)]
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 #[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs;
@@ -597,8 +597,9 @@ impl<'a> Ctx<'a> {
         target: &ObjectId,
         exec: bool,
         use_syncfs: bool,
+        prefetched: &HashMap<&ObjectId, Vec<u8>>,
     ) -> Result<Result<(PathBuf, PendingSync), PreparedWrite>, CliError> {
-        match self.stage_object_regular_file(path, abs, target, exec, use_syncfs)? {
+        match self.stage_object_regular_file(path, abs, target, exec, use_syncfs, prefetched)? {
             Ok(staged) => Ok(Ok(staged)),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 if let Some(first) = ancestors(path).next() {
@@ -607,7 +608,9 @@ impl<'a> Ctx<'a> {
                 if let Err(r) = self.make_parents(path)? {
                     return Ok(Err(PreparedWrite::Unmat(r)));
                 }
-                match self.stage_object_regular_file(path, abs, target, exec, use_syncfs)? {
+                match self
+                    .stage_object_regular_file(path, abs, target, exec, use_syncfs, prefetched)?
+                {
                     Ok(staged) => Ok(Ok(staged)),
                     Err(err) if is_busy(&err) => {
                         Ok(Err(PreparedWrite::Pending(state::reason::IN_USE)))
