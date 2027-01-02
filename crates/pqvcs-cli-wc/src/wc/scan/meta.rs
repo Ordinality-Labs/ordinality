@@ -34,12 +34,16 @@ use pqvcs_kernel::regular_file::open_read_only_with_metadata;
 use pqvcs_kernel::KernelError;
 
 use crate::wc::file_kind;
-use crate::wc::state::{fingerprint_of_metadata, mtime_ns, WcFingerprint, WcRecord, WcState};
+use crate::wc::ignore::IgnoreRules;
+use crate::wc::state::{
+    fingerprint_of_metadata, mtime_ns, PathState, WcFingerprint, WcRecord, WcState,
+};
 
 use super::dir_fd::DirAnchor;
 #[cfg(not(unix))]
 use super::helpers::symlink_metadata;
 use super::helpers::DirListingEntry;
+use super::input::{EntryLookup, ScanInput};
 
 /// Lightweight directory-entry kind cached from directory iteration (`d_type`
 /// on Unix, `DirEntry::file_type` on fallback and non-Unix).
@@ -76,6 +80,105 @@ impl DirEntryKind {
     }
 }
 
+/// Coarse entry classification derived from cached directory-listing data
+/// without issuing extra syscalls (`d_type` / `DirEntry::file_type` on Unix;
+/// cached `WIN32_FIND_DATAW` metadata via `classify_metadata` on Windows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PreClassifiedEntry {
+    /// Known real directory (never a symlink or Windows reparse point).
+    RealDir,
+    /// Known non-directory eligible for early untracked-ignore pruning
+    /// before `mark_seen` or Win32 reparse-tag probes.
+    PrunableNonDir,
+    /// Entry kind is unknown or requires full metadata probing before
+    /// classification.
+    Unknown,
+}
+
+/// Maps a Windows coarse [`FsEntryKind`] (from `classify_metadata`) into a
+/// [`PreClassifiedEntry`].
+///
+/// Includes `RealFile`, `Symlink` (which on Windows covers both true symlinks
+/// and name-surrogate reparse points such as NTFS junctions), and
+/// `ReparsePoint` in `PrunableNonDir` so ignored junctions and non-surrogate
+/// reparse points are pruned before `mark_seen` and before any reparse-tag
+/// syscall.
+#[cfg(any(windows, test))]
+pub(super) const fn preclassify_windows_kind(kind: FsEntryKind) -> PreClassifiedEntry {
+    match kind {
+        FsEntryKind::RealDir => PreClassifiedEntry::RealDir,
+        FsEntryKind::RealFile | FsEntryKind::Symlink | FsEntryKind::ReparsePoint => {
+            PreClassifiedEntry::PrunableNonDir
+        }
+        FsEntryKind::Other => PreClassifiedEntry::Unknown,
+    }
+}
+
+/// Derives an early coarse classification from cached directory-listing state.
+///
+/// - On Unix, uses `cached_ft` (`d_type` / `DirEntry::file_type`).
+/// - On Windows, never trusts `cached_ft` because `DirEntry::file_type().is_dir()`
+///   does not check `FILE_ATTRIBUTE_REPARSE_POINT`; always classifies via
+///   `classify_metadata(meta)` on `cached_meta`.
+pub(super) fn preclassify_entry(
+    cached_ft: Option<DirEntryKind>,
+    cached_meta: Option<&fs::Metadata>,
+) -> PreClassifiedEntry {
+    #[cfg(unix)]
+    {
+        let _ = cached_meta;
+        match cached_ft {
+            Some(DirEntryKind::Dir) => PreClassifiedEntry::RealDir,
+            Some(DirEntryKind::File | DirEntryKind::Symlink) => PreClassifiedEntry::PrunableNonDir,
+            Some(DirEntryKind::Other) | None => PreClassifiedEntry::Unknown,
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = cached_ft;
+        match cached_meta {
+            Some(meta) => preclassify_windows_kind(classify_metadata(meta)),
+            None => PreClassifiedEntry::Unknown,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (cached_ft, cached_meta);
+        PreClassifiedEntry::Unknown
+    }
+}
+
+/// Looks up `path` in `input` and returns `None` when it is an untracked,
+/// ignored non-directory entry that should be pruned immediately.
+///
+/// Empty-directory markers (`EntryKind::Directory`) are Git round-trip
+/// metadata, not tracked file content, so they do not keep an ignored
+/// replacement file tracked. Non-normal checkout records (`Unmaterialized`,
+/// `Pending`, `ConflictWritten`, `SymlinkAsFile`) are always kept.
+pub(super) fn lookup_if_not_ignored<'a>(
+    input: &ScanInput<'a>,
+    rules: &IgnoreRules,
+    path: &[u8],
+    basename_start: usize,
+    ignored: bool,
+) -> Option<EntryLookup<'a>> {
+    let lookup = input.lookup_entry(path);
+    let has_nondirectory_entry = lookup
+        .old_entry
+        .is_some_and(|(kind, _)| kind != EntryKind::Directory);
+    let checkout_record = lookup
+        .old_rec
+        .is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
+    let basename = path.get(basename_start..).unwrap_or(path);
+    if !has_nondirectory_entry
+        && !checkout_record
+        && (ignored || rules.is_ignored_in_scope_with_basename(path, basename, false))
+    {
+        return None;
+    }
+    Some(lookup)
+}
+
 /// Directory listing together with an optional scoped directory handle on Unix.
 pub(super) struct DirListing {
     pub(super) entries: Vec<DirListingEntry>,
@@ -97,11 +200,28 @@ impl<'a> LazyPath<'a> {
     }
 
     pub(super) fn to_cow(self) -> Cow<'a, Path> {
+        #[cfg(test)]
+        LAZY_PATH_TO_COW_COUNT.with(|c| c.set(c.get().saturating_add(1)));
         match self {
             Self::Full(p) => Cow::Borrowed(p),
             Self::Child { dir, name } => Cow::Owned(dir.join(name)),
         }
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static LAZY_PATH_TO_COW_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_lazy_path_to_cow_count() {
+    LAZY_PATH_TO_COW_COUNT.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn lazy_path_to_cow_count() -> usize {
+    LAZY_PATH_TO_COW_COUNT.with(std::cell::Cell::get)
 }
 
 /// Internal entry metadata wrapper reading fields directly from `rustix::fs::Stat`
@@ -179,16 +299,15 @@ impl EntryMeta {
             #[cfg(unix)]
             Self::UnixStat(_) => self.classify_without_path(),
             Self::Std(m) => {
+                let kind = classify_metadata(m);
                 #[cfg(windows)]
-                {
+                if kind == FsEntryKind::Symlink {
                     let path = abs.to_cow();
-                    classify_metadata_at(&path, m)
+                    return classify_metadata_at(&path, m);
                 }
                 #[cfg(not(windows))]
-                {
-                    let _ = abs;
-                    classify_metadata(m)
-                }
+                let _ = abs;
+                kind
             }
         }
     }

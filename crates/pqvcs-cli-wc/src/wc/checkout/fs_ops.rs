@@ -27,12 +27,11 @@ use rustix::io::Errno;
 #[cfg(not(target_os = "linux"))]
 use super::dir_cache::note_ancestor_lookup;
 #[cfg(unix)]
-use super::dir_cache::note_file_read;
-#[cfg(unix)]
 use super::dir_cache::{
-    abs_path_or_root, is_non_dir_errno, stat_exec_bit, stat_of_unix, DirLookup, FileFingerprint,
-    PrepassFile,
+    abs_path_or_root, is_non_dir_errno, note_file_read, stat_exec_bit, stat_of_unix, DirLookup,
+    FileFingerprint, PrepassFile,
 };
+use super::lazy_batch::LazyStoreBatch;
 use super::staging::TrackedWriter;
 use super::{
     abs_path, fault, is_busy, remove_entry, set_exec, state, wait_for_retry, CliError, Ctx, Disk,
@@ -434,7 +433,7 @@ impl<'a> Ctx<'a> {
                 return Ok(Some(disk));
             }
         }
-        let batch = self.repo.store().batch();
+        let batch = LazyStoreBatch::new(self.repo.store());
         let disk = self.inspect_with_store_inner(&batch, path, true, false)?;
         match &disk {
             Disk::File { content, .. } | Disk::Link { content, .. } => {
@@ -442,11 +441,10 @@ impl<'a> Ctx<'a> {
                     return Ok(None);
                 };
                 if !self.is_stored(path, &id) {
-                    let entry = self.disk_entry(path, &disk);
-                    self.rescue_with_batch(
-                        batch,
-                        entry.map(|e| (path.to_vec(), e)).into_iter().collect(),
-                    )?;
+                    let items = self.disk_entry(path, &disk).map(|e| (path.to_vec(), e));
+                    self.rescue_with_batch(batch.into_or_create(), items.into_iter().collect())?;
+                } else if let Some(batch) = batch.into_inner() {
+                    self.rescue_with_batch(batch, Vec::new())?;
                 }
                 self.known.insert(path.to_vec(), id);
                 Ok(Some(disk))
