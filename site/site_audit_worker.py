@@ -111,7 +111,7 @@ const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 const EXPECTED_RP = 'strict-origin-when-cross-origin';
 const ISO_LASTMOD_RE = /^\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2}))?$/;
 let statusFaq = null;
-let docsDateModified = null;
+const jsonLdDateModifiedByRoute = new Map();
 const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
 const REDIRECT_CC = 'public, max-age=3600';
 const FINGERPRINTED_RE = /\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg|png)$/;
@@ -521,13 +521,20 @@ if (sitemapUrls.length < 8) {
   errors.push(`GET /sitemap.xml: expected at least 8 <url> entries, got ${sitemapUrls.length}`);
 }
 for (const [, entry] of sitemapUrls) {
+  const loc = entry.match(/<loc>https:\\/\\/ordinality\\.dev([^<]+)<\\/loc>/);
   const lastmod = entry.match(/<lastmod>([^<]+)<\\/lastmod>/);
   if (!lastmod) {
     errors.push(`GET /sitemap.xml: missing <lastmod> in ${entry}`);
   } else if (!ISO_LASTMOD_RE.test(lastmod[1])) {
     errors.push(`GET /sitemap.xml: invalid <lastmod> ${lastmod[1]}`);
-  } else if (entry.includes('<loc>https://ordinality.dev/docs/</loc>') && docsDateModified && lastmod[1] !== docsDateModified) {
-    errors.push(`/docs/: TechArticle.dateModified (${docsDateModified}) does not match /sitemap.xml <lastmod> (${lastmod[1]})`);
+  } else if (loc) {
+    const locRoute = loc[1];
+    const jsonLdDate = jsonLdDateModifiedByRoute.get(locRoute);
+    if (!jsonLdDate) {
+      errors.push(`${locRoute}: missing JSON-LD dateModified to match /sitemap.xml <lastmod> (${lastmod[1]})`);
+    } else if (lastmod[1] !== jsonLdDate) {
+      errors.push(`${locRoute}: JSON-LD dateModified (${jsonLdDate}) does not match /sitemap.xml <lastmod> (${lastmod[1]})`);
+    }
   }
 }
 

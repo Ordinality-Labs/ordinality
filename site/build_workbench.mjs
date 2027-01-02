@@ -244,6 +244,7 @@ export function prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr: ea, esc
 export function packageWorkbenchIndex({
   rawHtml, coreCssInline, coreJsUrl, ssrInit, origin,
   socialImagePath = '/assets/social-workbench.jpg', socialImageAlt = 'Ordinality Workbench social card.',
+  dateModified = '',
   renderMasthead, buildWorkbenchJsonLd, escapeHtmlAttr: ea, escapeHtmlText: et, rewriteAssetRefs, minifyHtml
 }) {
   const headerRe = /<header class="topbar unified-header wb-topbar"[^>]*>([\s\S]*?)<\/header>/;
@@ -312,7 +313,7 @@ export function packageWorkbenchIndex({
       rawHtml
         .replace('<html lang="en">', '<html lang="en" class="has-sticky-header">')
         .replace(/<title>[^<]*<\/title>/, workbenchHead)
-        .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
+        .replace('</head>', `${buildWorkbenchJsonLd({ socialImagePath, dateModified })}</head>`)
         .replace(headerRe, mastheadHtml)
         .replace(
           '<main id="main-content" tabindex="-1">',
@@ -353,7 +354,8 @@ export function packageWorkbenchIndex({
 
 export function bundleWorkbench({
   readProto, read, createHash, addStaticText, addText, workbenchAssetUrls, cspHashes, origin,
-  workbenchSocialCard, renderMasthead, buildWorkbenchJsonLd, escapeHtmlAttr, escapeHtmlText,
+  workbenchSocialCard, workbenchSocialImagePath = '', workbenchDateModified = '',
+  renderMasthead, buildWorkbenchJsonLd, escapeHtmlAttr, escapeHtmlText,
   rewriteAssetRefs, minifyCss, minifyJs, minifyHtml
 }) {
   const stripProtoImports = name =>
@@ -401,7 +403,8 @@ export function bundleWorkbench({
   const ssrInit = prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeHtmlText });
   addText('/workbench/', 'text/html', packageWorkbenchIndex({
     rawHtml: rawIndexHtml, coreCssInline, coreJsUrl, ssrInit, origin,
-    socialImagePath: workbenchSocialCard.assetPath, socialImageAlt: workbenchSocialCard.alt,
+    socialImagePath: workbenchSocialImagePath || workbenchSocialCard.assetPath, socialImageAlt: workbenchSocialCard.alt,
+    dateModified: workbenchDateModified,
     renderMasthead, buildWorkbenchJsonLd, escapeHtmlAttr, escapeHtmlText, rewriteAssetRefs, minifyHtml
   }));
   const otherRepos = ssrInit.repositories.filter(id => id !== ssrInit.repoId);

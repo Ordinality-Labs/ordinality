@@ -11,13 +11,24 @@ function extractJsonLd(html) {
 
 const expectedJsonLdTypes = {
   '/': ['Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
-  '/how-it-works/': ['HowTo', 'BreadcrumbList'],
-  '/try/': ['HowTo', 'BreadcrumbList'],
+  '/how-it-works/': ['HowTo', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
+  '/try/': ['HowTo', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/pricing/': ['OfferCatalog', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/portal/': ['WebPage', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/docs/': ['TechArticle', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
-  '/status/': ['FAQPage', 'BreadcrumbList'],
+  '/status/': ['FAQPage', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/workbench/': ['WebApplication', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode']
+};
+
+const primaryPageNodeTypeByRoute = {
+  '/': 'WebSite',
+  '/how-it-works/': 'HowTo',
+  '/try/': 'HowTo',
+  '/pricing/': 'OfferCatalog',
+  '/portal/': 'WebPage',
+  '/docs/': 'TechArticle',
+  '/status/': 'FAQPage',
+  '/workbench/': 'WebApplication'
 };
 
 function nodeTypes(node) {
@@ -36,6 +47,20 @@ function extractLogoUrl(logo) {
   if (typeof logo === 'string') return logo;
   if (logo && typeof logo === 'object' && typeof logo.url === 'string') return logo.url;
   return '';
+}
+
+function collectDefinedIds(value, out) {
+  if (Array.isArray(value)) {
+    for (const item of value) collectDefinedIds(item, out);
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  if (typeof value['@id'] === 'string' && value['@id'] && nodeTypes(value).length > 0) {
+    out.add(value['@id']);
+  }
+  for (const val of Object.values(value)) {
+    collectDefinedIds(val, out);
+  }
 }
 
 function collectIdRefs(value, out) {
@@ -185,11 +210,8 @@ function validateRouteJsonLd(route, html, billingMode = 'preview') {
       errors.push(`${route}: JSON-LD @graph missing @type ${expectedType}`);
     }
   }
-  const definedIds = new Set(
-    doc['@graph']
-      .map(node => (node && typeof node['@id'] === 'string' ? node['@id'] : ''))
-      .filter(Boolean)
-  );
+  const definedIds = new Set();
+  collectDefinedIds(doc['@graph'], definedIds);
   const idRefs = [];
   collectIdRefs(doc['@graph'], idRefs);
   for (const refId of idRefs) {
@@ -236,7 +258,14 @@ function validateRouteJsonLd(route, html, billingMode = 'preview') {
           if (typeof offer.url !== 'string' || !offer.url.startsWith('https://')) {
             errors.push(`${route}: OfferCatalog Offer "${offer.name || ''}" url must start with https://, got ${JSON.stringify(offer.url)}`);
           }
-          seenTiers.add(validatePricingOffer(route, offer, billingMode));
+          const tier = validatePricingOffer(route, offer, billingMode);
+          if (tier === 'pilot' || tier === 'team' || tier === 'enterprise') {
+            const expectedOfferId = `https://ordinality.dev/pricing/#offer-${tier}`;
+            if (offer['@id'] !== expectedOfferId) {
+              errors.push(`${route}: OfferCatalog Offer "${offer.name || ''}" missing expected @id ${expectedOfferId}, got ${JSON.stringify(offer['@id'])}`);
+            }
+          }
+          seenTiers.add(tier);
         }
         for (const requiredTier of ['community', 'pilot', 'team', 'enterprise']) {
           if (!seenTiers.has(requiredTier)) {
@@ -246,24 +275,92 @@ function validateRouteJsonLd(route, html, billingMode = 'preview') {
       }
     }
   }
-  if (route === '/') {
-    const sw = doc['@graph'].find(node => hasType(node, 'SoftwareApplication'));
-    if (sw) {
-      if (sw['@id'] !== 'https://ordinality.dev/#software') {
-        errors.push(`/: unexpected SoftwareApplication @id ${sw['@id']}`);
+  const sw = doc['@graph'].find(node => node && node['@id'] === 'https://ordinality.dev/#software');
+  if (!sw || !hasType(sw, 'SoftwareApplication') || !hasType(sw, 'SoftwareSourceCode')) {
+    errors.push(`${route}: missing canonical #software SoftwareApplication/SoftwareSourceCode entity`);
+  } else {
+    if (sw.softwareVersion !== '0.1.0') {
+      errors.push(`${route}: unexpected #software softwareVersion ${sw.softwareVersion}`);
+    }
+    if (sw.operatingSystem !== 'macOS, Linux, Windows') {
+      errors.push(`${route}: unexpected #software operatingSystem ${sw.operatingSystem}`);
+    }
+    if (sw.codeRepository !== 'https://github.com/Ordinality-Labs/ordinality') {
+      errors.push(`${route}: unexpected #software codeRepository ${sw.codeRepository}`);
+    }
+    if (!String(sw.license || '').includes('LICENSE')) {
+      errors.push(`${route}: #software missing license URL`);
+    }
+    if (sw.programmingLanguage !== 'Rust') {
+      errors.push(`${route}: #software missing programmingLanguage "Rust", got ${JSON.stringify(sw.programmingLanguage)}`);
+    }
+    if (sw.installUrl !== 'https://ordinality.dev/try/') {
+      errors.push(`${route}: #software missing installUrl https://ordinality.dev/try/, got ${JSON.stringify(sw.installUrl)}`);
+    }
+    if (sw.softwareHelp !== 'https://ordinality.dev/docs/') {
+      errors.push(`${route}: #software missing softwareHelp https://ordinality.dev/docs/, got ${JSON.stringify(sw.softwareHelp)}`);
+    }
+    if (sw.isAccessibleForFree !== true) {
+      errors.push(`${route}: #software missing isAccessibleForFree true, got ${JSON.stringify(sw.isAccessibleForFree)}`);
+    }
+  }
+  const primaryType = primaryPageNodeTypeByRoute[route];
+  const primaryNode = route === '/'
+    ? doc['@graph'].find(node => node && node['@id'] === 'https://ordinality.dev/#website')
+    : doc['@graph'].find(node => hasType(node, primaryType));
+  if (!primaryNode) {
+    errors.push(`${route}: missing ${primaryType} node`);
+  } else {
+    const expectedSocialAsset = socialCardByRoute.get(route)?.assetPath || '';
+    const socialStem = expectedSocialAsset.replace(/^\/assets\//, '').replace(/\.jpg$/, '');
+    const socialStemEscaped = socialStem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const img = primaryNode.image;
+    if (
+      !img ||
+      typeof img !== 'object' ||
+      !hasType(img, 'ImageObject') ||
+      img.width !== 1200 ||
+      img.height !== 630 ||
+      !new RegExp(`^https:\\/\\/ordinality\\.dev\\/assets\\/${socialStemEscaped}\\.[0-9a-f]{16}\\.jpg$`).test(String(img.url || ''))
+    ) {
+      errors.push(`${route}: ${primaryType} missing valid 1200x630 fingerprinted ${socialStem} ImageObject`);
+    }
+    if (typeof primaryNode.dateModified !== 'string' || !ISO_LASTMOD_RE.test(primaryNode.dateModified)) {
+      errors.push(`${route}: ${primaryType} missing valid ISO dateModified, got ${JSON.stringify(primaryNode.dateModified)}`);
+    } else {
+      jsonLdDateModifiedByRoute.set(route, primaryNode.dateModified);
+    }
+    if (route !== '/') {
+      if (primaryNode.isPartOf?.['@id'] !== 'https://ordinality.dev/#website') {
+        errors.push(`${route}: ${primaryType} missing isPartOf @id https://ordinality.dev/#website`);
       }
-      if (sw.softwareVersion !== '0.1.0') {
-        errors.push(`/: unexpected SoftwareApplication softwareVersion ${sw.softwareVersion}`);
+      if (primaryNode.publisher?.['@id'] !== 'https://ordinality.dev/#organization') {
+        errors.push(`${route}: ${primaryType} missing publisher @id https://ordinality.dev/#organization`);
       }
-      if (sw.operatingSystem !== 'macOS, Linux, Windows') {
-        errors.push(`/: unexpected SoftwareApplication operatingSystem ${sw.operatingSystem}`);
+      if (primaryNode.about?.['@id'] !== 'https://ordinality.dev/#software') {
+        errors.push(`${route}: ${primaryType} missing about @id https://ordinality.dev/#software`);
       }
-      if (sw.codeRepository !== 'https://github.com/Ordinality-Labs/ordinality') {
-        errors.push(`/: unexpected SoftwareApplication codeRepository ${sw.codeRepository}`);
-      }
-      if (!String(sw.license || '').includes('LICENSE')) {
-        errors.push(`/: SoftwareApplication missing license URL`);
-      }
+    }
+  }
+  if (route === '/how-it-works/' || route === '/try/') {
+    const howTo = doc['@graph'].find(node => hasType(node, 'HowTo'));
+    if (!howTo || !Array.isArray(howTo.step) || howTo.step.length === 0) {
+      errors.push(`${route}: HowTo missing non-empty step array`);
+    } else {
+      howTo.step.forEach((step, idx) => {
+        if (
+          !step ||
+          typeof step !== 'object' ||
+          !hasType(step, 'HowToStep') ||
+          step.position !== idx + 1 ||
+          typeof step.name !== 'string' ||
+          !step.name.trim() ||
+          typeof step.text !== 'string' ||
+          !step.text.trim()
+        ) {
+          errors.push(`${route}: HowTo step ${idx + 1} must be a valid HowToStep with position ${idx + 1}, name, and text`);
+        }
+      });
     }
   }
   if (route === '/pricing/') {
@@ -277,35 +374,28 @@ function validateRouteJsonLd(route, html, billingMode = 'preview') {
       if (!String(appliance.softwareHelp || '').includes('deploy/appliance/README.md')) {
         errors.push('/pricing/: #appliance entity must reference deploy/appliance/README.md');
       }
+      const expectedOfferIds = [
+        'https://ordinality.dev/pricing/#offer-pilot',
+        'https://ordinality.dev/pricing/#offer-team',
+        'https://ordinality.dev/pricing/#offer-enterprise'
+      ];
+      const actualOfferIds = Array.isArray(appliance.offers)
+        ? appliance.offers.map(o => (o && typeof o === 'object' ? o['@id'] : ''))
+        : [];
+      if (JSON.stringify(actualOfferIds) !== JSON.stringify(expectedOfferIds)) {
+        errors.push(`/pricing/: #appliance.offers must reference ${JSON.stringify(expectedOfferIds)}, got ${JSON.stringify(actualOfferIds)}`);
+      }
     }
   }
   if (route === '/docs/') {
     const article = doc['@graph'].find(node => hasType(node, 'TechArticle'));
-    if (!article) {
-      errors.push('/docs/: missing TechArticle node');
-    } else {
+    if (article) {
       const meop = article.mainEntityOfPage;
       const validMeop =
         meop === 'https://ordinality.dev/docs/' ||
         (meop && typeof meop === 'object' && hasType(meop, 'WebPage') && meop['@id'] === 'https://ordinality.dev/docs/');
       if (!validMeop) {
         errors.push(`/docs/: TechArticle missing valid mainEntityOfPage targeting https://ordinality.dev/docs/`);
-      }
-      const img = article.image;
-      if (
-        !img ||
-        typeof img !== 'object' ||
-        !hasType(img, 'ImageObject') ||
-        img.width !== 1200 ||
-        img.height !== 630 ||
-        !/^https:\/\/ordinality\.dev\/assets\/social-docs\.[0-9a-f]{16}\.jpg$/.test(String(img.url || ''))
-      ) {
-        errors.push(`/docs/: TechArticle missing valid 1200x630 fingerprinted social-docs ImageObject`);
-      }
-      if (typeof article.dateModified !== 'string' || !ISO_LASTMOD_RE.test(article.dateModified)) {
-        errors.push(`/docs/: TechArticle missing valid ISO dateModified, got ${JSON.stringify(article.dateModified)}`);
-      } else {
-        docsDateModified = article.dateModified;
       }
       const expectedSections = extractDocsHeadingsFromHtml(html);
       const actualSections = Array.isArray(article.articleSection) ? article.articleSection : [];
