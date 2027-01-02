@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -240,7 +242,11 @@ class CheckBookLinksTest(unittest.TestCase):
             "prototypes/index.html",
             "<!DOCTYPE HTML><html><head><title>Workbench</title></head><body></body></html>",
         )
-        postprocess_book_seo.postprocess_book_seo(book, book_toml=ROOT / "book.toml")
+        postprocess_book_seo.postprocess_book_seo(
+            book,
+            book_toml=ROOT / "book.toml",
+            env={**os.environ, "ORD_ALLOW_SHALLOW_LASTMOD": "1"},
+        )
 
     def test_check_book_seo_passes_on_postprocessed_book(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -274,9 +280,10 @@ class CheckBookLinksTest(unittest.TestCase):
             # Remove tutorial.html from sitemap.xml
             sitemap = book / "sitemap.xml"
             sitemap.write_text(
-                sitemap.read_text(encoding="utf-8").replace(
-                    "  <url><loc>https://ordinality-labs.github.io/ordinality/guides/tutorial.html</loc></url>\n",
+                re.sub(
+                    r"  <url><loc>https://ordinality-labs\.github\.io/ordinality/guides/tutorial\.html</loc><lastmod>[^<]+</lastmod></url>\n",
                     "",
+                    sitemap.read_text(encoding="utf-8"),
                 ),
                 encoding="utf-8",
             )
@@ -286,6 +293,59 @@ class CheckBookLinksTest(unittest.TestCase):
             self.assertIn("invalid JSON-LD", formatted)
             self.assertIn("404.html", formatted)
             self.assertIn("missing canonical chapter URL", formatted)
+
+    def test_check_book_seo_fails_on_missing_extended_og_twitter_staged_asset_and_lastmod(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book"
+            self._build_valid_seo_book(book)
+
+            # Strip extended OG/Twitter tags and og:locale from index.html
+            idx = book / "index.html"
+            idx_text = idx.read_text(encoding="utf-8")
+            for pattern in (
+                r'<meta property="og:locale"[^>]*>\n?',
+                r'<meta property="og:image:type"[^>]*>\n?',
+                r'<meta property="og:image:width"[^>]*>\n?',
+                r'<meta property="og:image:height"[^>]*>\n?',
+                r'<meta property="og:image:alt"[^>]*>\n?',
+                r'<meta name="twitter:image:alt"[^>]*>\n?',
+            ):
+                idx_text = re.sub(pattern, "", idx_text)
+            idx.write_text(idx_text, encoding="utf-8")
+
+            # Delete staged docs social image so og:image / twitter:image point to a missing file
+            for staged in (book / "assets").glob("social-docs.*.jpg"):
+                staged.unlink()
+
+            # Corrupt sitemap.xml: strip <lastmod> from root entry and corrupt tutorial date
+            sitemap = book / "sitemap.xml"
+            sitemap_text = sitemap.read_text(encoding="utf-8")
+            sitemap_text = re.sub(
+                r"(<loc>https://ordinality-labs\.github\.io/ordinality/</loc>)<lastmod>[^<]+</lastmod>",
+                r"\1",
+                sitemap_text,
+            )
+            sitemap_text = re.sub(
+                r"(<loc>https://ordinality-labs\.github\.io/ordinality/guides/tutorial\.html</loc>)<lastmod>[^<]+</lastmod>",
+                r"\1<lastmod>2026-02-30</lastmod>",
+                sitemap_text,
+            )
+            sitemap.write_text(sitemap_text, encoding="utf-8")
+
+            errors = check_book_links.check_book_seo(book, site_url="/ordinality/")
+            formatted = "\n".join(e.format() for e in errors)
+            for expected in (
+                'missing OpenGraph tag property="og:locale"',
+                'missing OpenGraph tag property="og:image:type"',
+                'missing OpenGraph tag property="og:image:width"',
+                'missing OpenGraph tag property="og:image:height"',
+                'missing OpenGraph tag property="og:image:alt"',
+                'missing Twitter Card tag name="twitter:image:alt"',
+                "references missing staged file assets/social-docs.",
+                "missing <lastmod>",
+                "invalid calendar date in <lastmod>",
+            ):
+                self.assertIn(expected, formatted)
 
 
 if __name__ == "__main__":
