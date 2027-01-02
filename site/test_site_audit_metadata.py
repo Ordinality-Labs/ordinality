@@ -288,8 +288,8 @@ class SiteAuditMetadataTests(unittest.TestCase):
     def test_rejects_jsonld_svg_logo_and_mistyped_code_repository(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            build_mjs = site_copy / "build.mjs"
-            text = build_mjs.read_text(encoding="utf-8")
+            build_jsonld = site_copy / "build_jsonld.mjs"
+            text = build_jsonld.read_text(encoding="utf-8")
             updated = (
                 text.replace(
                     "url: `${origin}/assets/ordinality-logo.png`,",
@@ -303,7 +303,7 @@ class SiteAuditMetadataTests(unittest.TestCase):
                 )
             )
             self.assertNotEqual(text, updated)
-            build_mjs.write_text(updated, encoding="utf-8")
+            build_jsonld.write_text(updated, encoding="utf-8")
             errors = site_audit.audit_build_and_worker(site_copy)
             self.assertTrue(any("Organization.logo must not use SVG URL" in e for e in errors), errors)
             self.assertTrue(any("codeRepository must include SoftwareSourceCode" in e for e in errors), errors)
@@ -311,19 +311,19 @@ class SiteAuditMetadataTests(unittest.TestCase):
     def test_rejects_unresolved_jsonld_id_refs_and_missing_webapplication_offers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            build_mjs = site_copy / "build.mjs"
-            text = build_mjs.read_text(encoding="utf-8")
+            build_jsonld = site_copy / "build_jsonld.mjs"
+            text = build_jsonld.read_text(encoding="utf-8")
             updated = (
-                text.replace("      ...canonicalSiteEntities(),\n", "")
-                .replace("    ...canonicalSiteEntities(),\n", "")
+                text.replace("        ...canonicalSiteEntities(),\n", "")
+                .replace("      ...canonicalSiteEntities(),\n", "")
                 .replace(
-                    "      offers: {\n        '@type': 'Offer',\n        price: '0',\n        priceCurrency: 'USD'\n      },\n",
+                    "        offers: {\n          '@type': 'Offer',\n          price: '0',\n          priceCurrency: 'USD'\n        },\n",
                     "",
                     1,
                 )
             )
             self.assertNotEqual(text, updated)
-            build_mjs.write_text(updated, encoding="utf-8")
+            build_jsonld.write_text(updated, encoding="utf-8")
             errors = site_audit.audit_build_and_worker(site_copy)
             self.assertTrue(any("/docs/: unresolved JSON-LD @id reference https://ordinality.dev/#organization" in e for e in errors), errors)
             self.assertTrue(any("/workbench/: unresolved JSON-LD @id reference https://ordinality.dev/#software" in e for e in errors), errors)
@@ -332,18 +332,31 @@ class SiteAuditMetadataTests(unittest.TestCase):
     def test_rejects_unlinked_pricing_offer_catalog_and_mailto_url(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy = self._copy_site_with_prototypes(tmp)
-            build_mjs = site_copy / "build.mjs"
-            text = build_mjs.read_text(encoding="utf-8")
-            updated = text.replace(
-                "{ '@type': 'Offer', name: 'Enterprise (per seat / month, custom annual)', price: '99', priceCurrency: 'USD', url, itemOffered, seller }",
-                "{ '@type': 'Offer', name: 'Enterprise (per seat / month, custom annual)', price: '99', priceCurrency: 'USD', url: 'mailto:enterprise@ordinality.dev' }",
-                1,
+            build_jsonld = site_copy / "build_jsonld.mjs"
+            text = build_jsonld.read_text(encoding="utf-8")
+            target = (
+                "      {\n"
+                "        '@type': 'Offer',\n"
+                "        name: 'Enterprise (per seat / month, custom annual)',\n"
+                "        priceCurrency: 'USD',\n"
+                "        url,\n"
+                "        availability: commercialAvailability,\n"
+                "        itemOffered: applianceRef,\n"
+                "        seller: orgRef,"
             )
-            self.assertNotEqual(text, updated)
-            build_mjs.write_text(updated, encoding="utf-8")
+            replacement = (
+                "      {\n"
+                "        '@type': 'Offer',\n"
+                "        name: 'Enterprise (per seat / month, custom annual)',\n"
+                "        priceCurrency: 'USD',\n"
+                "        url: 'mailto:enterprise@ordinality.dev',\n"
+                "        availability: commercialAvailability,"
+            )
+            self.assertIn(target, text)
+            build_jsonld.write_text(text.replace(target, replacement, 1), encoding="utf-8")
             errors = site_audit.audit_build_and_worker(site_copy)
             self.assertTrue(any("/pricing/: OfferCatalog Offer \"Enterprise (per seat / month, custom annual)\" url must start with https://" in e for e in errors), errors)
-            self.assertTrue(any("/pricing/: OfferCatalog Offer \"Enterprise (per seat / month, custom annual)\" missing itemOffered @id https://ordinality.dev/#software" in e for e in errors), errors)
+            self.assertTrue(any("/pricing/: OfferCatalog Offer \"Enterprise (per seat / month, custom annual)\" missing itemOffered @id https://ordinality.dev/#appliance" in e for e in errors), errors)
             self.assertTrue(any("/pricing/: OfferCatalog Offer \"Enterprise (per seat / month, custom annual)\" missing seller @id https://ordinality.dev/#organization" in e for e in errors), errors)
 
     def test_control_border_contrast_passes_on_repo_and_rejects_low_contrast_history_item(self) -> None:
