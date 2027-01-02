@@ -1,8 +1,15 @@
-use super::*;
+use std::fs;
+
+use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_kernel::store::MemoryStore;
+
+use super::stats_journal_tests::{make_id, make_stats, record_from_cache};
+use crate::ops::test_support::TestDir;
 use crate::wc::tree::stats_journal::{
     encode_frame, encode_header, probe_base_snapshot, BaseSnapshotMeta, JournalHeader,
-    STATS_JOURNAL_HEADER_LEN,
+    STATS_JOURNAL_HEADER_LEN, TREE_STATS_CACHE_JOURNAL_FILE,
 };
+use crate::wc::tree::{ConflictState, TreeCache, TreeStatsIndex, TREE_STATS_CACHE_FILE};
 
 #[test]
 fn v2_header_mismatch_corrupt_header_and_legacy_v1_compact_cleanly() {

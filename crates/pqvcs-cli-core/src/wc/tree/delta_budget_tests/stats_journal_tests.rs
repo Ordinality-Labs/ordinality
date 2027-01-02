@@ -13,7 +13,7 @@ use crate::wc::tree::{
     ConflictState, TreeCache, TreeStats, TreeStatsIndex, TreeStatsRecord, TREE_STATS_CACHE_FILE,
 };
 
-fn make_id(n: u32) -> ObjectId {
+pub(super) fn make_id(n: u32) -> ObjectId {
     let mut digest = [0u8; 48];
     if let Some(prefix) = digest.get_mut(..4) {
         prefix.copy_from_slice(&n.to_le_bytes());
@@ -21,12 +21,12 @@ fn make_id(n: u32) -> ObjectId {
     ObjectId::from_digest(HashAlgorithm::Sha384, &digest).unwrap()
 }
 
-fn make_stats(entries: usize, depth: usize, exact: bool) -> TreeStats {
+pub(super) fn make_stats(entries: usize, depth: usize, exact: bool) -> TreeStats {
     TreeStats::from_verified_parts_with_exact(entries, entries.saturating_mul(16), depth, exact)
         .unwrap()
 }
 
-fn record_from_cache(
+pub(super) fn record_from_cache(
     store: &MemoryStore,
     entries: &[(ObjectId, TreeStats, ConflictState)],
 ) -> Vec<(ObjectId, TreeStatsRecord)> {
@@ -526,9 +526,6 @@ fn journal_compacts_at_frame_count_and_byte_size_thresholds() {
     let loaded_large = TreeStatsIndex::load_from(&bytes_base_path, 65_536);
     assert_eq!(loaded_large.len(), large_count + 1);
 }
-
-#[path = "stats_journal_v2_tests.rs"]
-mod v2_tests;
 
 #[test]
 #[ignore = "manual benchmark for 65,536-entry persist and load latency"]
