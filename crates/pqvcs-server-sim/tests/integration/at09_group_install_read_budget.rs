@@ -15,7 +15,7 @@ use pqvcs_server_ops::group_boundary::{Descriptor, StorageRole, Tuple};
 use pqvcs_server_ops::log_bootstrap::header_bytes;
 use pqvcs_server_sim::SimFs;
 
-use pqvcs_server_sim_test_support::delivery::{bootstrap_fs, frame, paths};
+use pqvcs_server_sim_test_support::delivery::{bootstrap_fs, frame, frame_into, paths};
 
 const MAX_FRONTIER_PEAKS: usize = 64;
 
@@ -173,11 +173,12 @@ fn make_8mib_group_input_and_frontier_with<V: JournalRootVerifier>(
 ) -> (GroupInstallInput, u64, MerkleFrontier) {
     let frame_count = 8u64;
     let mut frame_bytes = Vec::with_capacity(8 * 1024 * 1024);
+    let mut payload = vec![0u8; MAX_NATIVE_FRAME_BODY_BYTES];
     for idx in 0..frame_count {
-        let mut payload = vec![(idx as u8).wrapping_add(0x21); MAX_NATIVE_FRAME_BODY_BYTES];
+        payload.fill((idx as u8).wrapping_add(0x21));
         payload[0] = idx as u8;
         tracker.add_frame(idx, &payload);
-        frame_bytes.extend_from_slice(&frame(&payload));
+        frame_into(&mut frame_bytes, &payload);
     }
     assert_eq!(frame_bytes.len(), 8 * 1024 * 1024);
     let old = Tuple {
