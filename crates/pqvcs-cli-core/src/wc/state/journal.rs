@@ -377,7 +377,7 @@ pub(super) fn replay_journal_filtered(
     base_written_ms: u64,
     base_crc32c: u32,
     bytes: &[u8],
-    include_record: impl Fn(&[u8], u64) -> bool,
+    mut include_record: impl FnMut(&[u8], u64) -> bool,
 ) -> Result<Option<JournalReplay>, DecodeError> {
     let Some((hdr, mut rest)) = bytes.split_at_checked(JOURNAL_HEADER_LEN) else {
         return Err(DecodeError::Truncated);
@@ -455,7 +455,7 @@ pub(super) fn replay_journal_filtered(
             }
             return Err(invalid("wc-state journal frame checksum"));
         }
-        decode_frame_into_coalescer(state, payload, &include_record, &mut coalescer)?;
+        decode_frame_into_coalescer(state, payload, &mut include_record, &mut coalescer)?;
         rest = next_rest;
         valid_len = bytes.len().saturating_sub(rest.len()) as u64;
         frames = frames.saturating_add(1);
@@ -493,7 +493,7 @@ pub(super) fn replay_journal_filtered(
 fn decode_frame_into_coalescer<'a>(
     state: &WcState,
     payload: &'a [u8],
-    include_record: &impl Fn(&[u8], u64) -> bool,
+    include_record: &mut impl FnMut(&[u8], u64) -> bool,
     coalescer: &mut JournalCoalescer<'a>,
 ) -> Result<(), DecodeError> {
     let mut r = Reader { rest: payload };

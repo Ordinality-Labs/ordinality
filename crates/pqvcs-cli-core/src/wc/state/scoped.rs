@@ -5,6 +5,7 @@
 //! while preserving exact handling of `Normal`, `Unmaterialized`, `Pending`,
 //! `SymlinkAsFile`, and `ConflictWritten` records and active journal deltas.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -24,29 +25,65 @@ use super::{
     WcRecord, WcRecords, WcState, MIN_RECORD_LEN,
 };
 
-fn path_under(path: &[u8], prefix: &[u8]) -> bool {
-    prefix.is_empty()
-        || path
-            .strip_prefix(prefix)
-            .is_some_and(|rest| rest.is_empty() || rest.first() == Some(&b'/'))
+#[derive(Default)]
+struct ScopeNode {
+    in_scope: bool,
+    children: BTreeMap<Vec<u8>, ScopeNode>,
 }
 
-fn matches_scoped_record(
-    path: &[u8],
-    code: u64,
-    path_scope: &[Vec<u8>],
-    scope_folded: &[Vec<u8>],
-    folding: NameFolding,
-) -> bool {
-    if folding.any() {
-        let folded = folding.path_key(path);
-        scope_folded
-            .iter()
-            .any(|scope| path_under(&folded, scope) || (code == 2 && path_under(scope, &folded)))
-    } else {
-        path_scope
-            .iter()
-            .any(|scope| path_under(path, scope) || (code == 2 && path_under(scope, path)))
+impl ScopeNode {
+    fn from_scopes(path_scope: &[Vec<u8>], folding: NameFolding) -> Self {
+        let mut root = Self::default();
+        let fold = folding.any();
+        for scope in path_scope {
+            if scope.is_empty() {
+                root.in_scope = true;
+                root.children.clear();
+                continue;
+            }
+            let mut node = &mut root;
+            for comp in scope.split(|&b| b == b'/') {
+                if node.in_scope {
+                    break;
+                }
+                let key = if fold {
+                    folding.key(comp)
+                } else {
+                    comp.to_vec()
+                };
+                node = node.children.entry(key).or_default();
+            }
+            node.in_scope = true;
+            node.children.clear();
+        }
+        root
+    }
+
+    fn matches(&self, path: &[u8], code: u64, folding: NameFolding, key_buf: &mut Vec<u8>) -> bool {
+        if self.in_scope {
+            return true;
+        }
+        if path.is_empty() {
+            return code == 2 && !self.children.is_empty();
+        }
+        let fold = folding.any();
+        let mut node = self;
+        for comp in path.split(|&b| b == b'/') {
+            let key = if fold {
+                folding.key_into(comp, key_buf);
+                key_buf.as_slice()
+            } else {
+                comp
+            };
+            let Some(child) = node.children.get(key) else {
+                return false;
+            };
+            if child.in_scope {
+                return true;
+            }
+            node = child;
+        }
+        code == 2 && !node.children.is_empty()
     }
 }
 
@@ -90,13 +127,10 @@ impl WcState {
             Err(e) => return Err(CliError::io(file, e)),
         };
         let canonical = decode_wc_state_bytes(&disk_bytes).map_err(|e| e.into_cli_error(file))?;
-        let scope_folded: Vec<Vec<u8>> = if folding.any() {
-            path_scope.iter().map(|p| folding.path_key(p)).collect()
-        } else {
-            Vec::new()
-        };
+        let scope_trie = ScopeNode::from_scopes(path_scope, folding);
+        let mut key_buf = Vec::new();
         let mut state =
-            decode_scoped(&canonical, path_scope, &scope_folded, folding).map_err(|e| {
+            decode_scoped(&canonical, &scope_trie, folding, &mut key_buf).map_err(|e| {
                 CliError::corrupt_local_metadata(file, format!("corrupt wc-state: {e}"))
             })?;
         let jpath = journal_path_for(file);
@@ -111,9 +145,7 @@ impl WcState {
                     base_written_ms,
                     base_crc32c,
                     &jbytes,
-                    |path, code| {
-                        matches_scoped_record(path, code, path_scope, &scope_folded, folding)
-                    },
+                    |path, code| scope_trie.matches(path, code, folding, &mut key_buf),
                 )
                 .map_err(|e| {
                     CliError::corrupt_local_metadata(
@@ -131,9 +163,9 @@ impl WcState {
 
 fn decode_scoped(
     bytes: &[u8],
-    path_scope: &[Vec<u8>],
-    scope_folded: &[Vec<u8>],
+    scope_trie: &ScopeNode,
     folding: NameFolding,
+    key_buf: &mut Vec<u8>,
 ) -> Result<WcState, DecodeError> {
     let mut d = Decoder::new(bytes, WcState::TAG)?;
     let written_ms = d.u64()?;
@@ -152,7 +184,7 @@ fn decode_scoped(
         }
         prev_path = Some(path);
         let code = d.u64()?;
-        if matches_scoped_record(path, code, path_scope, scope_folded, folding) {
+        if scope_trie.matches(path, code, folding, key_buf) {
             check_path(path)?;
             let kind = d.u64()?;
             let target = decode_opt_id(&mut d)?;
@@ -266,3 +298,6 @@ fn decode_scoped(
     out.set_base_tree_with_stats(base_tree, summary_flags, base_tree_stats);
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests;
