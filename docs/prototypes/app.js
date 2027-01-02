@@ -460,6 +460,7 @@
     } else if (route.hasExplicitView) { if (route.view !== state.activeView) switchView(route.view, false, { silent: true }); }
     else if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
     if (route.cli && typeof openCliDrawerRef === 'function') openCliDrawerRef();
+    else if (!route.cli && typeof closeCliDrawerRef === 'function') closeCliDrawerRef({ syncHash: false });
   }
 
   /* ── Lazy View & Style Dispatch ───────────────────────────────────────── */
@@ -731,7 +732,7 @@
     return false;
   }
 
-  var openCliDrawerRef = null;
+  var openCliDrawerRef = null, closeCliDrawerRef = null;
   var cliDrawerModule = null;
   function ensureCliDrawerModule() {
     if (!cliDrawerModule && window.OrdCliDrawer) {
@@ -866,40 +867,38 @@
     }
 
     function setOverlayOpen(overlay, triggerBtn, isOpen, options) {
-      var opts = options || {};
-      var wasFocusInside = overlay.contains(document.activeElement);
-      if (!isOpen && wasFocusInside) {
-        if (!moveFocusSafely([triggerBtn])) {
-          triggerBtn.focus();
-        }
-      }
+      var opts = options || {}, wasFocusInside = overlay.contains(document.activeElement);
+      if (!isOpen && wasFocusInside && !moveFocusSafely([triggerBtn])) triggerBtn.focus();
       overlay.classList.toggle('is-open', isOpen);
       triggerBtn.setAttribute('aria-expanded', String(isOpen));
-      if (opts.rootClass) {
-        document.documentElement.classList.toggle(opts.rootClass, isOpen);
-      }
-      if (isOpen && opts.initialFocusEl) {
-        if (!moveFocusSafely([opts.initialFocusEl])) {
-          opts.initialFocusEl.focus();
-        }
-      }
+      if (opts.rootClass) document.documentElement.classList.toggle(opts.rootClass, isOpen);
+      if (isOpen && opts.initialFocusEl && !moveFocusSafely([opts.initialFocusEl])) opts.initialFocusEl.focus();
     }
 
+    var cliDrawerOpenToken = 0;
     function openCliDrawer() {
-      setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: closeCliBtn });
+      var openToken = ++cliDrawerOpenToken, loader = window.OrdWorkbenchLoader;
+      var needsCliStyle = Boolean(loader && typeof loader.loadStyle === 'function' && (!loader.isStyleLoaded || !loader.isStyleLoaded('cli-drawer')));
+      setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: needsCliStyle ? null : closeCliBtn });
       syncSharedOverlay('cli-drawer', true, { panel: cliDrawer, returnFocusEl: toggleCliBtn, isOpen: function () { return cliDrawer.classList.contains('is-open'); }, close: closeCliDrawer });
-      if (window.OrdWorkbenchLoader && typeof window.OrdWorkbenchLoader.loadStyle === 'function' && (!window.OrdWorkbenchLoader.isStyleLoaded || !window.OrdWorkbenchLoader.isStyleLoaded('cli-drawer'))) {
-        window.OrdWorkbenchLoader.loadStyle('cli-drawer').catch(function () {});
+      if (needsCliStyle) {
+        loader.loadStyle('cli-drawer').then(function () {
+          if (openToken !== cliDrawerOpenToken || !cliDrawer.classList.contains('is-open') || (document.activeElement && cliDrawer.contains(document.activeElement))) return;
+          if (closeCliBtn && !moveFocusSafely([closeCliBtn])) closeCliBtn.focus();
+        }).catch(function () {});
       }
       if (ensureCliDrawerModule() && window.OrdCommandRouter) renderCliDrawer();
-      else if (window.OrdWorkbenchLoader) coreHelpers.loadChunkWithRecovery(['command-router', 'proof-eval', 'view-action-log', 'cli-drawer'], { styles: ['cli-drawer'], errorKey: 'cli-drawer', container: function () { return document.getElementById('cli-log-entries') || cliDrawer; }, label: 'CLI command log drawer', onLoaded: renderCliDrawer, onRetry: openCliDrawer });
+      else if (loader) coreHelpers.loadChunkWithRecovery(['command-router', 'proof-eval', 'view-action-log', 'cli-drawer'], { styles: ['cli-drawer'], errorKey: 'cli-drawer', container: function () { return document.getElementById('cli-log-entries') || cliDrawer; }, label: 'CLI command log drawer', onLoaded: renderCliDrawer, onRetry: openCliDrawer });
     }
     openCliDrawerRef = function () { if (!cliDrawer.classList.contains('is-open')) openCliDrawer(); };
-    function closeCliDrawer() {
+    function closeCliDrawer(options) {
+      var opts = options || {};
+      cliDrawerOpenToken += 1;
       syncSharedOverlay('cli-drawer', false);
       setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' });
-      if (parseHashRoute(window.location.hash).cli) window.history.replaceState({ view: state.activeView }, '', serializeHashRoute(state.activeView, { cli: false }));
+      if (opts.syncHash !== false && parseHashRoute(window.location.hash).cli) window.history.replaceState({ view: state.activeView }, '', serializeHashRoute(state.activeView, { cli: false }));
     }
+    closeCliDrawerRef = function (options) { if (cliDrawer.classList.contains('is-open')) closeCliDrawer(options); };
 
     window.OrdShellCommandDispatcher = function (rawCmd) {
       var cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
