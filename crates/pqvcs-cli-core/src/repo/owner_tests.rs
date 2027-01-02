@@ -255,15 +255,16 @@ fn init_and_open_minimize_security_handle_opens_and_token_queries() {
 
     let dir = TestDir::new();
 
-    // Repo::init: 7 metadata entries validated and normalized in a single pass
-    // (temp, config, lock, oplog, objects, signers, runs) = 7 dedicated security
-    // handle opens, with zero repeat lock owner checks in direct finish_open.
+    // Repo::init: 4 directory entries validated and normalized in a single pass
+    // (temp, objects, signers, runs) = 4 dedicated security handle opens;
+    // staged regular files (config, oplog, lock) normalize on their creation
+    // handles, with zero repeat lock owner checks in direct finish_open.
     security_handle_log::reset();
     drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
     let init_handles = security_handle_log::count();
     assert_eq!(
-        init_handles, 7,
-        "expected 7 single-pass normalize+validate security handles during Repo::init"
+        init_handles, 4,
+        "expected 4 single-pass directory normalize+validate security handles during Repo::init"
     );
 
     // Repo::open: 1 open_dir_handle (.ord) + 1 SecurityOnly handle (oplog) = 2
@@ -277,8 +278,8 @@ fn init_and_open_minimize_security_handle_opens_and_token_queries() {
         "expected 2 dedicated security handles during Repo::open (.ord + oplog)"
     );
     assert!(
-        init_handles + open_handles <= 9,
-        "combined init + open security handles should stay within 7..=9"
+        init_handles + open_handles <= 6,
+        "combined init + open security handles should stay within 4..=6"
     );
 
     // Single-handle set_owner on an already-owned path.
@@ -561,8 +562,8 @@ fn write_config_assigns_the_current_user_as_metadata_owner() {
     repo.write_config(updated).unwrap();
     assert_eq!(
         security_handle_log::count(),
-        1,
-        "write_config should normalize only the temporary config file"
+        0,
+        "write_config should normalize the temporary config file on its creation handle"
     );
     assert!(
         owner_sid_is(&repo.dir().join("config"), user).unwrap(),
@@ -584,8 +585,8 @@ fn write_workspace_pointer_assigns_the_current_user_as_metadata_owner() {
     Repo::write_workspace_pointer(&secondary_ord, "renamed", primary.dir()).unwrap();
     assert_eq!(
         security_handle_log::count(),
-        1,
-        "write_workspace_pointer should normalize only the temporary workspace pointer file"
+        0,
+        "write_workspace_pointer should normalize the temporary workspace pointer on its creation handle"
     );
     assert!(
         owner_sid_is(&secondary_ord.join("workspace"), user).unwrap(),

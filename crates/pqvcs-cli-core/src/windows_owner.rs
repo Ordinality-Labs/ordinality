@@ -12,6 +12,8 @@
 
 #![allow(unsafe_code)]
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
@@ -19,7 +21,9 @@ use std::mem::{size_of, size_of_val, transmute};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
-use std::ptr::{self, NonNull};
+use std::ptr;
+#[cfg(test)]
+use std::ptr::NonNull;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -29,9 +33,11 @@ use windows_sys::core::BOOL;
 #[cfg(test)]
 use windows_sys::core::PCWSTR;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND,
-    ERROR_SUCCESS, HANDLE, HLOCAL, WIN32_ERROR,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND,
+    ERROR_SUCCESS, HANDLE, WIN32_ERROR,
 };
+#[cfg(test)]
+use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
 use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SE_OBJECT_TYPE};
 use windows_sys::Win32::Security::{
     SecurityImpersonation, TokenUser, WinBuiltinAdministratorsSid, ACL,
@@ -51,22 +57,18 @@ type DuplicateTokenFn =
 type IsValidSidFn = unsafe extern "system" fn(PSID) -> BOOL;
 type GetLengthSidFn = unsafe extern "system" fn(PSID) -> u32;
 type CopySidFn = unsafe extern "system" fn(u32, PSID, PSID) -> BOOL;
-type EqualSidFn = unsafe extern "system" fn(PSID, PSID) -> BOOL;
 type GetTokenInformationFn =
     unsafe extern "system" fn(HANDLE, TOKEN_INFORMATION_CLASS, *mut c_void, u32, *mut u32) -> BOOL;
 type CreateWellKnownSidFn =
     unsafe extern "system" fn(WELL_KNOWN_SID_TYPE, PSID, PSID, *mut u32) -> BOOL;
 type CheckTokenMembershipFn = unsafe extern "system" fn(HANDLE, PSID, *mut BOOL) -> BOOL;
-type GetSecurityInfoFn = unsafe extern "system" fn(
+type GetKernelObjectSecurityFn = unsafe extern "system" fn(
     HANDLE,
-    SE_OBJECT_TYPE,
     OBJECT_SECURITY_INFORMATION,
-    *mut PSID,
-    *mut PSID,
-    *mut *mut ACL,
-    *mut *mut ACL,
-    *mut PSECURITY_DESCRIPTOR,
-) -> WIN32_ERROR;
+    PSECURITY_DESCRIPTOR,
+    u32,
+    *mut u32,
+) -> BOOL;
 type SetSecurityInfoFn = unsafe extern "system" fn(
     HANDLE,
     SE_OBJECT_TYPE,
@@ -93,11 +95,10 @@ struct Advapi32Api {
     is_valid_sid: IsValidSidFn,
     get_length_sid: GetLengthSidFn,
     copy_sid: CopySidFn,
-    equal_sid: EqualSidFn,
     get_token_information: GetTokenInformationFn,
     create_well_known_sid: CreateWellKnownSidFn,
     check_token_membership: CheckTokenMembershipFn,
-    get_security_info: GetSecurityInfoFn,
+    get_kernel_object_security: GetKernelObjectSecurityFn,
     set_security_info: SetSecurityInfoFn,
     get_security_descriptor_owner: GetSecurityDescriptorOwnerFn,
     #[cfg(test)]
@@ -127,11 +128,13 @@ fn load_advapi32_api() -> io::Result<Advapi32Api> {
             is_valid_sid: resolve!(c"IsValidSid", IsValidSidFn),
             get_length_sid: resolve!(c"GetLengthSid", GetLengthSidFn),
             copy_sid: resolve!(c"CopySid", CopySidFn),
-            equal_sid: resolve!(c"EqualSid", EqualSidFn),
             get_token_information: resolve!(c"GetTokenInformation", GetTokenInformationFn),
             create_well_known_sid: resolve!(c"CreateWellKnownSid", CreateWellKnownSidFn),
             check_token_membership: resolve!(c"CheckTokenMembership", CheckTokenMembershipFn),
-            get_security_info: resolve!(c"GetSecurityInfo", GetSecurityInfoFn),
+            get_kernel_object_security: resolve!(
+                c"GetKernelObjectSecurity",
+                GetKernelObjectSecurityFn
+            ),
             set_security_info: resolve!(c"SetSecurityInfo", SetSecurityInfoFn),
             get_security_descriptor_owner: resolve!(
                 c"GetSecurityDescriptorOwner",
@@ -176,7 +179,7 @@ pub(crate) enum DirPrecheck {
     OpenHandle,
 }
 
-fn classify_dir_attributes(attrs: u32, last_error: Option<i32>) -> DirPrecheck {
+pub(crate) fn classify_dir_attributes(attrs: u32, last_error: Option<i32>) -> DirPrecheck {
     if attrs == INVALID_FILE_ATTRIBUTES {
         return match last_error {
             Some(code)
@@ -282,8 +285,10 @@ impl Drop for OwnedHandle {
 }
 
 /// Owned `HLOCAL` allocation returned by Win32 APIs, released via `LocalFree`.
+#[cfg(test)]
 struct LocalBuf(NonNull<c_void>);
 
+#[cfg(test)]
 impl LocalBuf {
     fn new(ptr: HLOCAL, api_name: &str) -> io::Result<Self> {
         NonNull::new(ptr)
@@ -298,6 +303,7 @@ impl LocalBuf {
     }
 }
 
+#[cfg(test)]
 impl Drop for LocalBuf {
     fn drop(&mut self) {
         // SAFETY: `self.0` was allocated by a Win32 API documented to require
@@ -322,7 +328,7 @@ pub(crate) struct Sid {
     len: u32,
 }
 
-fn validate_sid_len(len: u32) -> io::Result<u32> {
+pub(crate) fn validate_sid_len(len: u32) -> io::Result<u32> {
     if len == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -387,15 +393,7 @@ impl Sid {
 
 impl PartialEq for Sid {
     fn eq(&self, other: &Self) -> bool {
-        if self.len != other.len {
-            return false;
-        }
-        let Ok(api) = advapi32() else {
-            return false;
-        };
-        // SAFETY: Both `self` and `other` hold valid, initialized, 4-byte
-        // aligned SIDs produced by `CopySid` or `CreateWellKnownSid`.
-        unsafe { (api.equal_sid)(self.as_psid(), other.as_psid()) != 0 }
+        self.len == other.len && self.words == other.words
     }
 }
 
@@ -656,39 +654,88 @@ pub(crate) fn current_token_is_admin_member() -> io::Result<bool> {
     Ok(*CURRENT_TOKEN_IS_ADMIN_MEMBER.get_or_init(|| is_member))
 }
 
-/// Reads the owner SID from an open file or directory handle opened with
-/// `READ_CONTROL`.
-pub(crate) fn file_owner_sid(file: &File) -> io::Result<Option<Sid>> {
-    let api = advapi32()?;
-    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+#[cfg(test)]
+thread_local! {
+    static GET_KERNEL_OBJECT_SECURITY_CALLS: Cell<usize> = const { Cell::new(0) };
+}
 
-    // SAFETY: `file.as_raw_handle()` is a valid open file/directory handle for
-    // the duration of this call. `sd` receives a newly allocated security
-    // descriptor owned by the caller and freed via `LocalBuf`.
-    let code = unsafe {
-        (api.get_security_info)(
-            file.as_raw_handle(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            &mut sd,
+#[cfg(test)]
+pub(crate) fn reset_get_kernel_object_security_calls() {
+    GET_KERNEL_OBJECT_SECURITY_CALLS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn get_kernel_object_security_calls() -> usize {
+    GET_KERNEL_OBJECT_SECURITY_CALLS.with(Cell::get)
+}
+
+/// Queries a variable-size security descriptor into an 8-byte-aligned stack
+/// buffer first, falling back to a heap `Vec<u64>` loop on
+/// `ERROR_INSUFFICIENT_BUFFER`.
+pub(crate) fn query_security_descriptor_with<T>(
+    mut query: impl FnMut(PSECURITY_DESCRIPTOR, u32, &mut u32) -> io::Result<()>,
+    parse: impl FnOnce(PSECURITY_DESCRIPTOR) -> io::Result<T>,
+) -> io::Result<T> {
+    // A self-relative security descriptor containing only
+    // `OWNER_SECURITY_INFORMATION` is 20 bytes + SID (<= 68 bytes) = <= 88
+    // bytes, so an 8-byte-aligned 128-byte stack buffer avoids heap allocation
+    // on the common path.
+    let mut stack_buf = [0u64; 16];
+    let stack_bytes = u32::try_from(size_of_val(&stack_buf)).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "security descriptor buffer length overflow",
         )
-    };
-    if code != ERROR_SUCCESS {
-        return Err(io::Error::from_raw_os_error(code as i32));
-    }
-    let sd = LocalBuf::new(sd, "GetSecurityInfo")?;
+    })?;
+    let mut needed: u32 = 0;
 
+    match query(stack_buf.as_mut_ptr().cast(), stack_bytes, &mut needed) {
+        Ok(()) => return parse(stack_buf.as_mut_ptr().cast()),
+        Err(err)
+            if err.raw_os_error() == Some(ERROR_INSUFFICIENT_BUFFER as i32)
+                && needed > stack_bytes => {}
+        Err(err) => return Err(err),
+    }
+
+    loop {
+        let needed_usize = usize::try_from(needed).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "security descriptor buffer length overflow",
+            )
+        })?;
+        let word_count = needed_usize.div_ceil(size_of::<u64>());
+        let mut buf = vec![0u64; word_count];
+        let buf_bytes_usize = buf.len().checked_mul(size_of::<u64>()).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "security descriptor buffer length overflow",
+            )
+        })?;
+        let buf_bytes = u32::try_from(buf_bytes_usize).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "security descriptor buffer length overflow",
+            )
+        })?;
+
+        match query(buf.as_mut_ptr().cast(), buf_bytes, &mut needed) {
+            Ok(()) => return parse(buf.as_mut_ptr().cast()),
+            Err(err)
+                if err.raw_os_error() == Some(ERROR_INSUFFICIENT_BUFFER as i32)
+                    && needed > buf_bytes => {}
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn owner_sid_from_sd(api: &Advapi32Api, sd: PSECURITY_DESCRIPTOR) -> io::Result<Option<Sid>> {
     let mut owner: PSID = ptr::null_mut();
     let mut defaulted: BOOL = 0;
-    // SAFETY: `sd.as_ptr()` is a valid security descriptor returned by
-    // `GetSecurityInfo` and remains alive until `sd` drops after
-    // `Sid::copy_from_raw` completes.
-    let ok =
-        unsafe { (api.get_security_descriptor_owner)(sd.as_ptr(), &mut owner, &mut defaulted) };
+    // SAFETY: `sd` points to a valid self-relative security descriptor
+    // populated by `GetKernelObjectSecurity` and stays alive while
+    // `Sid::copy_from_raw` copies out `owner`.
+    let ok = unsafe { (api.get_security_descriptor_owner)(sd, &mut owner, &mut defaulted) };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -696,6 +743,36 @@ pub(crate) fn file_owner_sid(file: &File) -> io::Result<Option<Sid>> {
         return Ok(None);
     }
     Sid::copy_from_raw(owner).map(Some)
+}
+
+/// Reads the owner SID from an open file or directory handle opened with
+/// `READ_CONTROL`.
+pub(crate) fn file_owner_sid(file: &File) -> io::Result<Option<Sid>> {
+    let api = advapi32()?;
+    query_security_descriptor_with(
+        |buf, len, needed| {
+            #[cfg(test)]
+            GET_KERNEL_OBJECT_SECURITY_CALLS.with(|c| c.set(c.get().saturating_add(1)));
+            // SAFETY: `file.as_raw_handle()` is a valid open file/directory
+            // handle. `buf` is 8-byte aligned and holds `len` writable bytes.
+            // `needed` is a valid writable `u32` out-parameter.
+            let ok = unsafe {
+                (api.get_kernel_object_security)(
+                    file.as_raw_handle(),
+                    OWNER_SECURITY_INFORMATION,
+                    buf,
+                    len,
+                    needed,
+                )
+            };
+            if ok == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        },
+        |sd| owner_sid_from_sd(api, sd),
+    )
 }
 
 /// Sets the owner SID on an open file or directory handle opened with
@@ -739,91 +816,4 @@ pub(crate) fn parse_sid(text: &str) -> io::Result<Sid> {
     }
     let raw_sid = LocalBuf::new(raw_sid, "ConvertStringSidToSidW")?;
     Sid::copy_from_raw(raw_sid.as_ptr())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        classify_dir_attributes, current_process_sid, io, ptr, validate_sid_len, DirPrecheck, Sid,
-        ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES, SECURITY_MAX_SID_SIZE,
-    };
-    use std::mem::{align_of, size_of};
-
-    #[test]
-    fn classify_dir_attributes_filters_missing_non_dir_and_reparse_points() {
-        assert_eq!(
-            classify_dir_attributes(INVALID_FILE_ATTRIBUTES, Some(ERROR_FILE_NOT_FOUND as i32)),
-            DirPrecheck::NotRealDir
-        );
-        assert_eq!(
-            classify_dir_attributes(INVALID_FILE_ATTRIBUTES, Some(ERROR_PATH_NOT_FOUND as i32)),
-            DirPrecheck::NotRealDir
-        );
-        // Other errors (e.g. path-length or access errors) fall back to open_dir_handle.
-        assert_eq!(
-            classify_dir_attributes(INVALID_FILE_ATTRIBUTES, Some(206)),
-            DirPrecheck::OpenHandle
-        );
-        assert_eq!(
-            classify_dir_attributes(INVALID_FILE_ATTRIBUTES, None),
-            DirPrecheck::OpenHandle
-        );
-        // Regular file (not a directory).
-        assert_eq!(classify_dir_attributes(0, None), DirPrecheck::NotRealDir);
-        // Directory reparse point (junction or directory symlink).
-        assert_eq!(
-            classify_dir_attributes(
-                FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT,
-                None
-            ),
-            DirPrecheck::NotRealDir
-        );
-        // Plain real directory.
-        assert_eq!(
-            classify_dir_attributes(FILE_ATTRIBUTE_DIRECTORY, None),
-            DirPrecheck::OpenHandle
-        );
-    }
-
-    #[test]
-    fn cached_sid_and_admin_lookups_are_stable_across_calls() {
-        let user1 = current_process_sid().unwrap();
-        let user2 = current_process_sid().unwrap();
-        assert!(ptr::eq(user1, user2));
-        assert_eq!(user1, user2);
-        let admin1 = super::builtin_administrators_sid().unwrap();
-        let admin2 = super::builtin_administrators_sid().unwrap();
-        assert!(ptr::eq(admin1, admin2));
-        assert_eq!(admin1, admin2);
-        let member1 = super::current_token_is_admin_member().unwrap();
-        let member2 = super::current_token_is_admin_member().unwrap();
-        assert_eq!(member1, member2);
-    }
-
-    #[test]
-    fn sid_is_inline_copy_4_byte_aligned_and_bounds_checked() {
-        fn assert_copy<T: Copy>() {}
-        assert_copy::<Sid>();
-        assert!(align_of::<Sid>() >= align_of::<u32>());
-        assert!(size_of::<Sid>() >= SECURITY_MAX_SID_SIZE as usize);
-        assert_eq!(
-            validate_sid_len(0).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-        assert_eq!(
-            validate_sid_len(SECURITY_MAX_SID_SIZE).unwrap(),
-            SECURITY_MAX_SID_SIZE
-        );
-        assert_eq!(
-            validate_sid_len(SECURITY_MAX_SID_SIZE + 1)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidData
-        );
-        let everyone = super::parse_sid("S-1-1-0").unwrap();
-        let copy = everyone;
-        assert_eq!(everyone, copy);
-        assert!(everyone.byte_len() > 0 && everyone.byte_len() <= SECURITY_MAX_SID_SIZE as usize);
-    }
 }

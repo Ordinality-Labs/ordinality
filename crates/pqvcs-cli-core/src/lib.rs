@@ -66,6 +66,8 @@ pub mod wc;
 pub mod windows_file_info;
 #[cfg(windows)]
 mod windows_owner;
+#[cfg(all(windows, test))]
+mod windows_owner_tests;
 pub mod workspace_registry;
 
 #[cfg(any(test, debug_assertions))]
