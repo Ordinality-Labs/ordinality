@@ -44,6 +44,7 @@ pub(crate) fn config(autocrlf: AutoCrlf, eol: Eol) -> GitConfig {
         object_format: ObjectFormat::Sha1,
         ref_storage: RefStorage::Files,
         sparse_checkout: false,
+        sparse_checkout_cone: None,
         worktree: None,
         bare: false,
         filters: std::collections::BTreeMap::new(),
