@@ -108,7 +108,9 @@ pub struct OpDiffArgs {
 #[derive(Debug, Default)]
 pub struct OpRestoreArgs {
     /// Operation to restore (`Op_ID` hex prefix, optional `<alg>:` prefix, or `@` for latest).
-    pub op: String,
+    pub op: Option<String>,
+    /// Interactively pick an operation from the operation log to restore.
+    pub interactive: bool,
     /// Apply the restore without prompting for confirmation.
     pub yes: bool,
     /// Show what restoring this operation would change without modifying the repository or working copy.

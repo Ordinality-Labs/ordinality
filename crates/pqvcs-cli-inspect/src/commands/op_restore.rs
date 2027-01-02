@@ -1,6 +1,10 @@
 //! `ord op restore <OP> [--dry-run] [--force] [--json]`: restores the output
 //! state of a past operation by recording a new signed forward operation.
 
+use pqvcs_cli_engine::commands::op_picker::{
+    pick_operation, pick_operation_with_terminal, verify_no_drift as verify_op_picker_no_drift,
+    OpPickerMode, OpPickerOutcome,
+};
 use pqvcs_cli_engine::commands::recovery_confirm::{
     confirm_tree_transition, confirm_tree_transition_with_terminal, TreeTransitionConfirm,
 };
@@ -50,17 +54,55 @@ pub fn op_restore_with_terminal_and_input_for_test<R: std::io::BufRead>(
 fn op_restore_with_confirm_io(
     args: &OpRestoreArgs,
     ctx: &RunContext,
-    confirm_io: Option<(bool, &mut dyn std::io::BufRead)>,
+    mut confirm_io: Option<(bool, &mut dyn std::io::BufRead)>,
 ) -> Result<(), CliError> {
+    if args.interactive {
+        if args.dry_run {
+            return Err(CliError::InvalidUsage(
+                "cannot combine -i/--interactive with --dry-run".to_owned(),
+            ));
+        }
+        if args.op.is_some() {
+            return Err(CliError::InvalidUsage(
+                "cannot combine -i/--interactive with an explicit <OP>".to_owned(),
+            ));
+        }
+    }
     if args.dry_run {
         return op_restore_dry_run(args, ctx);
     }
+
+    let (target_spec, drift_baseline) = if args.interactive {
+        let outcome = match confirm_io.as_mut() {
+            Some((is_terminal, input)) => pick_operation_with_terminal(
+                ctx,
+                OpPickerMode::Restore,
+                args.force,
+                *is_terminal,
+                *input,
+            )?,
+            None => pick_operation(ctx, OpPickerMode::Restore, args.force)?,
+        };
+        match outcome {
+            OpPickerOutcome::Selected { op_id, baseline } => (op_id.render(), Some(baseline)),
+            OpPickerOutcome::Cancelled => return Ok(()),
+        }
+    } else {
+        let spec = args.op.clone().ok_or_else(|| {
+            CliError::InvalidUsage("ord op restore requires <OP> or -i/--interactive".to_owned())
+        })?;
+        (spec, None)
+    };
+
     if ctx.is_json() && !args.yes {
         return Err(CliError::NeedsYes);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = open_index_write(&repo)?;
+    if let Some(ref baseline) = drift_baseline {
+        verify_op_picker_no_drift(&repo, &idx, baseline, OpPickerMode::Restore)?;
+    }
     let key_store = crate::keys::device_key_store()?;
     let signer =
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
@@ -71,7 +113,7 @@ fn op_restore_with_confirm_io(
     }
 
     let (target, view, current_view, from, to) = (|| -> Result<_, CliError> {
-        let target = resolve_op_or_latest(&idx, &args.op)?;
+        let target = resolve_op_or_latest(&idx, &target_spec)?;
         let view = load_view(repo.store(), &target.output_view)?;
         let current = idx
             .current_view()
@@ -195,8 +237,11 @@ fn op_restore_with_confirm_io(
 }
 
 fn op_restore_dry_run(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let op_spec = args.op.as_deref().ok_or_else(|| {
+        CliError::InvalidUsage("ord op restore --dry-run requires an explicit <OP>".to_owned())
+    })?;
     run_dry_run(ctx, args.force, "ord op restore", |state| {
-        let target = resolve_op_or_latest(state.idx, &args.op)?;
+        let target = resolve_op_or_latest(state.idx, op_spec)?;
         let target_view = load_view(state.overlay, &target.output_view)?;
         let current_view = state.effective_view()?;
         let from = working_copy_tree(state.repo, state.overlay, &current_view)?;
@@ -272,3 +317,6 @@ fn write_op_restore_json(
         });
     })
 }
+
+#[cfg(test)]
+mod tests;
