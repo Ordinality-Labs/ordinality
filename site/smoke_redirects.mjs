@@ -521,9 +521,7 @@ export function assertMarketingHtmlAssets({ html, path, isBilling, hasSiteJs, ha
   );
   const checks = [
     [hasSiteJs, /<script defer src="\/assets\/site\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site(?:\.[0-9a-f]{16})?\.js/, '/assets/site.js'],
-    [hasCliFixtures, /<script defer src="\/assets\/site-cli-fixtures\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-cli-fixtures(?:\.[0-9a-f]{16})?\.js/, '/assets/site-cli-fixtures.js'],
     [path === '/how-it-works/', /<script defer src="\/assets\/site-workflow\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-workflow(?:\.[0-9a-f]{16})?\.js/, '/assets/site-workflow.js'],
-    [path === '/try/', /<script defer src="\/assets\/site-try\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-try(?:\.[0-9a-f]{16})?\.js/, '/assets/site-try.js'],
     [path === '/docs/', /<script defer src="\/assets\/site-docs\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-docs(?:\.[0-9a-f]{16})?\.js/, '/assets/site-docs.js'],
     [path === '/status/', /<script defer src="\/assets\/site-status\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-status(?:\.[0-9a-f]{16})?\.js/, '/assets/site-status.js'],
     [isBilling, /<script defer src="\/assets\/site-billing\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-billing(?:\.[0-9a-f]{16})?\.js/, '/assets/site-billing.js']
@@ -531,6 +529,18 @@ export function assertMarketingHtmlAssets({ html, path, isBilling, hasSiteJs, ha
   for (const [expected, presentRe, anyRe, label] of checks) {
     if (expected) {
       assert.match(html, presentRe, `GET ${path}: expected fingerprinted ${label} script tag`);
+    } else {
+      assert.ok(!anyRe.test(html), `GET ${path}: unexpected ${label} reference`);
+    }
+  }
+  const lazyTryChecks = [
+    [hasCliFixtures, /data-fixtures-src="\/assets\/site-cli-fixtures\.[0-9a-f]{16}\.js"/, /<script\b[^>]*src="\/assets\/site-cli-fixtures(?:\.[0-9a-f]{16})?\.js"/, /\/assets\/site-cli-fixtures(?:\.[0-9a-f]{16})?\.js/, '/assets/site-cli-fixtures.js'],
+    [path === '/try/', /data-try-src="\/assets\/site-try\.[0-9a-f]{16}\.js"/, /<script\b[^>]*src="\/assets\/site-try(?:\.[0-9a-f]{16})?\.js"/, /\/assets\/site-try(?:\.[0-9a-f]{16})?\.js/, '/assets/site-try.js']
+  ];
+  for (const [expected, attrRe, eagerScriptRe, anyRe, label] of lazyTryChecks) {
+    if (expected) {
+      assert.match(html, attrRe, `GET ${path}: expected fingerprinted lazy ${label} data attribute`);
+      assert.ok(!eagerScriptRe.test(html), `GET ${path}: must not emit eager <script> tag for ${label}`);
     } else {
       assert.ok(!anyRe.test(html), `GET ${path}: unexpected ${label} reference`);
     }

@@ -98,6 +98,24 @@ function extractRouteCliFixtures(html, attr, tryFixtures, label) {
   return `window.__ORD_CLI_FIXTURES__=${JSON.stringify(subset)};`;
 }
 
+const TRY_RUNTIME_CLI_FIXTURE_KEYS = [
+  'init', 'status', 'save', 'restore', 'who', 'verify',
+  'agent', 'agent-list', 'agent-show', 'undo', 'resolve',
+  'proof-verify', 'proof-warrant', 'proof-create', 'proof-show', 'proof-protect',
+  'init-no-git', 'config', 'version', 'git-colocate', 'git-sync'
+];
+
+function extractTryCliFixtures(tryFixtures) {
+  const subset = {};
+  for (const key of TRY_RUNTIME_CLI_FIXTURE_KEYS) {
+    if (!Object.hasOwn(tryFixtures, key)) {
+      throw new Error(`site/try-fixtures.generated.json is missing required /try/ fixture key "${key}".`);
+    }
+    subset[key] = tryFixtures[key];
+  }
+  return `window.__ORD_CLI_FIXTURES__=${JSON.stringify(subset)};`;
+}
+
 export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtures }) {
   const [siteJsRaw, siteWidgetsRaw, siteTryEngineRaw, siteTryRaw, sitePagesRaw, siteBillingRaw] = [
     'site.js', 'site-widgets.js', 'site-try-engine.js', 'site-try.js',
@@ -115,7 +133,7 @@ export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtur
   const tryJs = `${siteTryEngineRaw}\n${siteTryRaw}`;
   const docsFixturesJs = extractRouteCliFixtures(read('docs.html'), 'data-fixture-cmd', tryFixtures, 'site/docs.html');
   const statusFixturesJs = extractRouteCliFixtures(read('status.html'), 'data-probe-cmd', tryFixtures, 'site/status.html');
-  const cliFixturesJs = `window.__ORD_CLI_FIXTURES__=${JSON.stringify(tryFixtures)};`;
+  const cliFixturesJs = extractTryCliFixtures(tryFixtures);
 
   const siteJsWithoutEnvelope = [siteJsRaw, siteWidgetsRaw, siteTryEngineRaw, siteTryRaw, sitePagesRaw]
     .join('\n')
@@ -139,7 +157,7 @@ export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtur
 export function routeScriptUrls(path, interactive, isBilling) {
   if (!interactive) return [];
   if (path === '/how-it-works/') return ['/assets/site.js', '/assets/site-workflow.js'];
-  if (path === '/try/') return ['/assets/site-cli-fixtures.js', '/assets/site.js', '/assets/site-try.js'];
+  if (path === '/try/') return ['/assets/site.js'];
   if (path === '/docs/') return ['/assets/site.js', '/assets/site-docs.js'];
   if (path === '/status/') return ['/assets/site.js', '/assets/site-status.js'];
   return isBilling ? ['/assets/site.js', '/assets/site-billing.js'] : ['/assets/site.js'];

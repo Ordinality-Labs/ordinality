@@ -1,4 +1,10 @@
-if (byId('try-sandbox')) {
+const trySandboxEl = byId('try-sandbox');
+if (
+  trySandboxEl &&
+  trySandboxEl.dataset.tryReady !== 'true' &&
+  (!trySandboxEl.dataset.fixturesSrc || (typeof window !== 'undefined' && window.__ORD_CLI_FIXTURES__))
+) {
+  trySandboxEl.dataset.tryReady = 'true';
   const q = s => document.querySelector(s);
   const qa = s => [...document.querySelectorAll(s)];
   const groups = qa('.commands > div');

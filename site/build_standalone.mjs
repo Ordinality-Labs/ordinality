@@ -86,6 +86,7 @@ export function writeStandalonePrototypes({
       .replaceAll('{{walkthrough}}', 'index.html#working-copy');
     if (id === 'try') {
       mainHtml = mainHtml
+        .replace(/\s+data-(?:fixtures|try)-src="[^"]*"/g, '')
         .replaceAll('{{try_init_status}}', () => tryInitStatusHtml)
         .replaceAll('{{try_init_diff}}', () => tryInitDiffHtml)
         .replaceAll('{{try_init_json_pill}}', () => tryInitJsonPillHtml)

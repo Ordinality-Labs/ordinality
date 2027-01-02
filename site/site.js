@@ -520,6 +520,103 @@ if (byId('commands')) {
     });
     syncBuildSystemPicker(setupTabs.querySelector('[role="tab"][aria-selected="true"]'));
   }
+
+  const trySandbox = byId('try-sandbox');
+  if (trySandbox?.dataset.trySrc && typeof createTrySimulatorEngine === 'undefined') {
+    const { fixturesSrc = '', trySrc } = trySandbox.dataset;
+    const exIn = byId('example');
+    const statusEl = byId('cmd-run-status');
+    const stepBtns = [...document.querySelectorAll('[data-run-step]')];
+    const preloadEvents = ['pointerenter', 'pointerdown', 'focusin'];
+    const isReady = () => trySandbox.dataset.tryReady === 'true';
+    let loadPromise = null;
+    let pending = null;
+
+    const loadScript = url => new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = url;
+      s.async = false;
+      s.onload = () => resolve();
+      s.onerror = () => { s.remove?.(); reject(new Error(`Failed to load ${url}`)); };
+      (document.head || document.body).appendChild(s);
+    });
+
+    const replay = () => {
+      const act = pending;
+      pending = null;
+      if (!act || !isReady()) return;
+      if (exIn && act.val !== undefined) exIn.value = act.val;
+      if (act.type === 'click') act.el.click();
+      else if (act.type === 'input') act.el.dispatchEvent(typeof Event === 'function' ? new Event('input', { bubbles: true }) : new CustomEvent('input'));
+      else if (act.type === 'enter') {
+        act.el.dispatchEvent(
+          typeof KeyboardEvent === 'function'
+            ? new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+            : Object.assign(new CustomEvent('keydown'), { key: 'Enter' })
+        );
+      }
+    };
+
+    const fail = () => {
+      loadPromise = null;
+      pending = null;
+      if (statusEl) statusEl.textContent = 'Could not load the interactive CLI sandbox. Try again to retry.';
+    };
+
+    const ensureLoaded = () => {
+      if (isReady()) { replay(); return Promise.resolve(); }
+      if (loadPromise) return loadPromise;
+      const urls = [];
+      if (fixturesSrc && !(typeof window !== 'undefined' && window.__ORD_CLI_FIXTURES__)) urls.push(fixturesSrc);
+      urls.push(trySrc);
+      loadPromise = Promise.all(urls.map(loadScript)).then(() => {
+        if (!isReady()) return fail();
+        unbind();
+        replay();
+      }, fail);
+      return loadPromise;
+    };
+
+    const onPreload = () => (isReady() ? unbind() : ensureLoaded());
+    const onClick = e => {
+      if (isReady()) return unbind();
+      const btn = e.target?.closest?.('.families button, .commands button, #run-cmd-btn, #reset-sandbox-btn, #guided-run-step-btn');
+      if (btn) pending = { type: 'click', el: btn, val: btn.id === 'run-cmd-btn' && exIn ? exIn.value : undefined };
+      ensureLoaded();
+    };
+    const onInput = e => {
+      if (isReady()) return unbind();
+      if (e.target === exIn) pending = { type: 'input', el: exIn, val: exIn.value };
+      ensureLoaded();
+    };
+    const onKeydown = e => {
+      if (isReady()) return unbind();
+      if (e.key === 'Enter' && e.target === exIn) {
+        e.preventDefault?.();
+        pending = { type: 'enter', el: exIn, val: exIn.value };
+      }
+      ensureLoaded();
+    };
+    const onStepClick = e => {
+      if (isReady()) return unbind();
+      const btn = e.currentTarget || e.target?.closest?.('[data-run-step]');
+      if (btn) pending = { type: 'click', el: btn };
+      ensureLoaded();
+    };
+
+    const bind = method => {
+      for (const ev of preloadEvents) trySandbox[method]?.(ev, onPreload);
+      trySandbox[method]?.('click', onClick);
+      trySandbox[method]?.('input', onInput);
+      trySandbox[method]?.('keydown', onKeydown);
+      for (const btn of stepBtns) {
+        for (const ev of preloadEvents) btn[method]?.(ev, onPreload);
+        btn[method]?.('click', onStepClick);
+      }
+    };
+    const unbind = () => bind('removeEventListener');
+    bind('addEventListener');
+  }
 }
 
 for (const button of document.querySelectorAll('.copy')) {
