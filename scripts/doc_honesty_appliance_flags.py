@@ -21,6 +21,13 @@ _SUBCMD_ARM_RE = re.compile(r'"([a-z][a-z0-9-]*)"\s*=>\s*([a-z_][a-z0-9_]*)\s*\(
 _FN_DEF_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\s*\(")
 _REMOTE_FLAGS_IMPL_RE = re.compile(r"\bimpl\s+RemoteFlags\s*\{")
 _TRY_PARSE_FN_RE = re.compile(r"\bfn\s+try_parse\s*\(")
+_USAGE_FN_RE = re.compile(r"\bfn\s+usage\s*\(")
+_HELP_ARM_RE = re.compile(
+    r'^\s*(?:"--help"\s*\|\s*"-h"|"-h"\s*\|\s*"--help"|"(?:--help|-h)")\s*=>\s*\{',
+    re.MULTILINE,
+)
+_RUST_STRING_LITERAL_RE = re.compile(r'"((?:\\[\s\S]|[^"\\])*)"')
+_LONG_FLAG_TOKEN_RE = re.compile(r"--[a-zA-Z0-9-]+")
 _MATCH_FLAG_ARM_RE = re.compile(
     r'^\s*((?:"--?[a-zA-Z0-9-]+"(?:\s*\|\s*"--?[a-zA-Z0-9-]+")*))\s*=>',
     re.MULTILINE,
@@ -71,16 +78,18 @@ def _extract_flags_from_body(body: str) -> set[str]:
     return flags
 
 
-def extract_appliance_cli_flags(repo_root: Path) -> dict[str, set[str]]:
-    """Parse `pqvcs-appliance` Rust sources into `{subcommand: {accepted_flags}}`."""
+def _load_appliance_cli_sources(
+    repo_root: Path,
+) -> tuple[dict[str, str], dict[str, str], set[str], str]:
+    """Load subcommand dispatch map, handler bodies, remote flags, and RemoteFlags::usage text."""
     bin_path = repo_root / APPLIANCE_BIN_REL_PATH
     if not bin_path.is_file():
-        return {}
+        return {}, {}, set(), ""
 
     bin_stripped = _strip_line_comments(bin_path.read_text(encoding="utf-8"))
     run_match = _RUN_FN_RE.search(bin_stripped)
     if not run_match:
-        return {}
+        return {}, {}, set(), ""
     run_body = _extract_braced_block(bin_stripped, run_match.end() - 1)
     dispatch: dict[str, str] = {
         m.group(1): m.group(2) for m in _SUBCMD_ARM_RE.finditer(run_body)
@@ -93,6 +102,7 @@ def extract_appliance_cli_flags(repo_root: Path) -> dict[str, set[str]]:
             sources.append(_strip_line_comments(rs_file.read_text(encoding="utf-8")))
 
     remote_flags: set[str] = set()
+    remote_usage_parts: list[str] = []
     fn_bodies: dict[str, str] = {}
     for src in sources:
         impl_match = _REMOTE_FLAGS_IMPL_RE.search(src)
@@ -101,11 +111,21 @@ def extract_appliance_cli_flags(repo_root: Path) -> dict[str, set[str]]:
             tp_match = _TRY_PARSE_FN_RE.search(impl_body)
             if tp_match:
                 remote_flags.update(_extract_flags_from_body(_extract_fn_body(impl_body, tp_match.end())))
+            usage_match = _USAGE_FN_RE.search(impl_body)
+            if usage_match:
+                usage_body = _extract_fn_body(impl_body, usage_match.end())
+                remote_usage_parts.extend(_RUST_STRING_LITERAL_RE.findall(usage_body))
         for fn_match in _FN_DEF_RE.finditer(src):
             fn_name = fn_match.group(1)
             if fn_name in dispatch.values():
                 fn_bodies[fn_name] = _extract_fn_body(src, fn_match.end())
 
+    return dispatch, fn_bodies, remote_flags, " ".join(remote_usage_parts)
+
+
+def extract_appliance_cli_flags(repo_root: Path) -> dict[str, set[str]]:
+    """Parse `pqvcs-appliance` Rust sources into `{subcommand: {accepted_flags}}`."""
+    dispatch, fn_bodies, remote_flags, _ = _load_appliance_cli_sources(repo_root)
     schema: dict[str, set[str]] = {}
     for subcmd, fn_name in dispatch.items():
         body = fn_bodies.get(fn_name, "")
@@ -114,6 +134,48 @@ def extract_appliance_cli_flags(repo_root: Path) -> dict[str, set[str]]:
             flags.update(remote_flags)
         schema[subcmd] = flags
     return schema
+
+
+def check_appliance_help_flag_parity(repo_root: Path) -> list[str]:
+    """Verify every `pqvcs-appliance` subcommand handles `--help`/`-h` and documents all parsed flags."""
+    dispatch, fn_bodies, remote_flags, remote_usage_text = _load_appliance_cli_sources(repo_root)
+    if not dispatch:
+        return []
+
+    violations: list[str] = []
+    for subcmd, fn_name in sorted(dispatch.items()):
+        body = fn_bodies.get(fn_name, "")
+        flags = _extract_flags_from_body(body)
+        if "remote.try_parse(" in body:
+            flags.update(remote_flags)
+        if "--help" not in flags or "-h" not in flags:
+            violations.append(
+                f"{APPLIANCE_BIN_REL_PATH.as_posix()}: `pqvcs-appliance {subcmd}` ({fn_name}) "
+                "is missing a `--help` / `-h` match arm"
+            )
+            continue
+
+        help_match = _HELP_ARM_RE.search(body)
+        if not help_match:
+            violations.append(
+                f"{APPLIANCE_BIN_REL_PATH.as_posix()}: `pqvcs-appliance {subcmd}` ({fn_name}) "
+                "could not locate `--help` / `-h` arm block"
+            )
+            continue
+
+        help_block = _extract_braced_block(body, help_match.end() - 1)
+        help_parts = _RUST_STRING_LITERAL_RE.findall(help_block)
+        if "RemoteFlags::usage(" in help_block:
+            help_parts.append(remote_usage_text)
+        documented_flags = set(_LONG_FLAG_TOKEN_RE.findall(" ".join(help_parts)))
+        expected_flags = {flag for flag in flags if flag.startswith("--") and flag != "--help"}
+        missing = sorted(expected_flags - documented_flags)
+        if missing:
+            violations.append(
+                f"{APPLIANCE_BIN_REL_PATH.as_posix()}: `pqvcs-appliance {subcmd}` ({fn_name}) "
+                f"`--help` output omits accepted flag(s): {', '.join(missing)}"
+            )
+    return violations
 
 
 def _tokenize_shell_cmd(cmd: str) -> list[str]:
@@ -297,5 +359,50 @@ def make_discovery_and_appliance_flags_test_case(
                 self.assertEqual(check_appliance_cli_flags(root, iter_shell_commands), [])
                 self.assertEqual(scan_repository(root), [])
                 self.assertEqual(scan_paths(root, ["deploy/appliance/README.md"]), [])
+
+        def test_validates_pqvcs_appliance_help_flag_parity(self) -> None:
+            self.assertEqual(check_appliance_help_flag_parity(repo_root), [])
+
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bin_file = root / APPLIANCE_BIN_REL_PATH
+                bin_file.parent.mkdir(parents=True)
+                bin_file.write_text(
+                    'fn run() -> Result<(), String> {\n'
+                    '    match args[0].as_str() {\n'
+                    '        "alpha" => run_alpha(&args[1..]),\n'
+                    '        "beta" => run_beta(&args[1..]),\n'
+                    '        _ => Ok(()),\n'
+                    '    }\n'
+                    '}\n'
+                    'fn run_alpha(args: &[String]) -> Result<(), String> {\n'
+                    '    match args[0].as_str() {\n'
+                    '        "--bundle" => Ok(()),\n'
+                    '        _ => Ok(()),\n'
+                    '    }\n'
+                    '}\n'
+                    'fn run_beta(args: &[String]) -> Result<(), String> {\n'
+                    '    match args[0].as_str() {\n'
+                    '        "--help" | "-h" => {\n'
+                    '            println!("pqvcs-appliance beta --known <VAL>");\n'
+                    '            return Ok(());\n'
+                    '        }\n'
+                    '        "--known" => Ok(()),\n'
+                    '        "--undocumented-flag" => Ok(()),\n'
+                    '        _ => Ok(()),\n'
+                    '    }\n'
+                    '}\n',
+                    encoding="utf-8",
+                )
+                violations = check_appliance_help_flag_parity(root)
+                self.assertEqual(len(violations), 2, violations)
+                self.assertTrue(
+                    any("`pqvcs-appliance alpha`" in v and "--help" in v for v in violations),
+                    violations,
+                )
+                self.assertTrue(
+                    any("`pqvcs-appliance beta`" in v and "--undocumented-flag" in v for v in violations),
+                    violations,
+                )
 
     return DiscoveryAndApplianceFlagsTests
