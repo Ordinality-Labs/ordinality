@@ -39,6 +39,8 @@
     "onCommand:ordinality.inspectOperation",
     "onCommand:ordinality.restoreOperation",
     "onCommand:ordinality.resolveConflict",
+    "onCommand:ordinality.nextConflictHunk",
+    "onCommand:ordinality.previousConflictHunk",
     "onCommand:ordinality.stash",
     "onCommand:ordinality.abandon",
     "onCommand:ordinality.toggleInlineBlame",
@@ -414,6 +416,16 @@
         "command": "ordinality.markConflictResolved",
         "title": "Ordinality: Mark Conflict Resolved",
         "icon": "$(check)"
+      },
+      {
+        "command": "ordinality.nextConflictHunk",
+        "title": "Ordinality: Next Conflict Hunk",
+        "icon": "$(arrow-down)"
+      },
+      {
+        "command": "ordinality.previousConflictHunk",
+        "title": "Ordinality: Previous Conflict Hunk",
+        "icon": "$(arrow-up)"
       },
       {
         "command": "ordinality.openRevisionFileDiff",
@@ -888,15 +900,34 @@
           "type": "boolean",
           "default": true,
           "description": "Show Ordinality status badges and colors in the File Explorer and editor tabs. Disable if you use a colocated Git repository and want to avoid duplicate badges."
+        },
+        "ordinality.conflictDecorations.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Highlight Ordinality conflict marker headers and sections in editors inside trusted Ordinality repositories."
         }
       }
-    }
+    },
+    "keybindings": [
+      {
+        "command": "ordinality.nextConflictHunk",
+        "key": "alt+f5",
+        "mac": "alt+f5",
+        "when": "editorTextFocus && ordinality.hasConflictHunks"
+      },
+      {
+        "command": "ordinality.previousConflictHunk",
+        "key": "shift+alt+f5",
+        "mac": "shift+alt+f5",
+        "when": "editorTextFocus && ordinality.hasConflictHunks"
+      }
+    ]
   },
   "scripts": {
     "compile": "tsc -p ./",
     "compile:test": "tsc -p tsconfig.test.json",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile:test && node --test out-test/test/sharedHelpers.test.js out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/virtualDocumentErrors.test.js out-test/test/scmWorkflows.test.js out-test/test/scmToastActions.test.js out-test/test/inlineBlameProvenance.test.js out-test/test/inlineBlameHover.test.js out-test/test/revisionCommands.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/scmRefreshAndConfig.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/multiSidedConflicts.test.js out-test/test/fileDecorationProvider.test.js out-test/test/logMenusAndPickers.test.js out-test/test/repoOwnershipEvologSwitch.test.js out-test/test/preconditionsAndWelcomeViews.test.js out-test/test/onboardingAndDiscovery.test.js out-test/test/timelineAndHistory.test.js out-test/test/commitGraph.test.js out-test/test/commitGraphRefFilter.test.js out-test/test/commitGraphProviderSync.test.js out-test/test/commitGraphWebviewSync.test.js out-test/test/evologExpansionAndMenus.test.js out-test/test/oplogExpansionAndMenus.test.js",
+    "test": "npm run compile:test && node --test out-test/test/sharedHelpers.test.js out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/virtualDocumentErrors.test.js out-test/test/scmWorkflows.test.js out-test/test/scmToastActions.test.js out-test/test/inlineBlameProvenance.test.js out-test/test/inlineBlameHover.test.js out-test/test/revisionCommands.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/scmRefreshAndConfig.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/conflictDecorations.test.js out-test/test/multiSidedConflicts.test.js out-test/test/fileDecorationProvider.test.js out-test/test/logMenusAndPickers.test.js out-test/test/repoOwnershipEvologSwitch.test.js out-test/test/preconditionsAndWelcomeViews.test.js out-test/test/onboardingAndDiscovery.test.js out-test/test/timelineAndHistory.test.js out-test/test/commitGraph.test.js out-test/test/commitGraphRefFilter.test.js out-test/test/commitGraphProviderSync.test.js out-test/test/commitGraphWebviewSync.test.js out-test/test/evologExpansionAndMenus.test.js out-test/test/oplogExpansionAndMenus.test.js",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {

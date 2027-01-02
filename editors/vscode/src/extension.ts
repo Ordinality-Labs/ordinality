@@ -6,7 +6,7 @@ import {
   resolveExecutablePath,
   type RepoClientResolver,
 } from "./commandPreconditions";
-import { ConflictCodeLensProvider } from "./conflictCodeLens";
+import { registerConflictUiProviders } from "./conflictDecorations";
 import {
   formatDescribeAppliedMessage,
   formatRebaseAppliedMessage,
@@ -165,13 +165,13 @@ export function activate(context: vscode.ExtensionContext): void {
   const proofProvider = new ProofTreeProvider(() => getClient(), getActiveRoot);
   const prProvider = new PrTreeProvider(getClient);
   const inlineBlame = new InlineBlameController(vscode, (uri) => workspaceManager.getRepoRootForUri(uri), getClient);
-  const conflictCodeLensProvider = new ConflictCodeLensProvider(vscode, (uri) => workspaceManager.getRepoRootForUri(uri));
+  const conflictUi = registerConflictUiProviders(vscode, (uri) => workspaceManager.getRepoRootForUri(uri));
   const { timelineProvider, commitGraphProvider, disposables: historyUiDisposables } = registerHistoryUiProviders(vscode, context, workspaceManager, getClient, getActiveRoot);
 
   const refreshWorkingCopyViews = (): void => {
     statusProvider.refresh();
     conflictsProvider.refresh();
-    conflictCodeLensProvider.refresh();
+    conflictUi.refresh();
   };
 
   const refreshHistoryViews = (): void => {
@@ -253,10 +253,7 @@ export function activate(context: vscode.ExtensionContext): void {
           }),
         ]
       : []),
-    conflictCodeLensProvider,
-    ...(typeof vscode.languages?.registerCodeLensProvider === "function"
-      ? [vscode.languages.registerCodeLensProvider({ scheme: "file" }, conflictCodeLensProvider)]
-      : []),
+    ...conflictUi.disposables,
     ...[REV_SCHEME, BLAME_SCHEME, CONFLICT_SCHEME, OP_SHOW_SCHEME].map((s) =>
       vscode.workspace.registerTextDocumentContentProvider(s, contentProvider)
     ),
