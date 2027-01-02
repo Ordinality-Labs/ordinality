@@ -249,7 +249,10 @@ fn direct_commands_pin_flags_ignore_modes_and_ci_profile() {
         false,
     );
     assert!(!fault_run_local.iter().any(|arg| arg == "--profile"));
-    assert!(lane_run_env(RunKind::FaultInjection, false).is_empty());
+    assert_eq!(
+        lane_run_env(RunKind::FaultInjection, false),
+        &[("ORD_TEST_NO_FSYNC", None)]
+    );
 
     let fault_run_ci = run_command(
         RunKind::FaultInjection,
@@ -267,7 +270,7 @@ fn direct_commands_pin_flags_ignore_modes_and_ci_profile() {
         .any(|window| window[0] == "--profile" && window[1] == "ci"));
     assert_eq!(
         lane_run_env_with_override(RunKind::FaultInjection, true, None),
-        &[("ORD_TEST_WORKERS", "2")]
+        &[("ORD_TEST_NO_FSYNC", None), ("ORD_TEST_WORKERS", Some("2"))]
     );
     assert_eq!(
         lane_run_env(RunKind::FaultInjection, true),
@@ -281,32 +284,25 @@ fn direct_commands_pin_flags_ignore_modes_and_ci_profile() {
 
 #[test]
 fn lane_run_env_with_override_sets_fault_default_and_preserves_caller_override() {
-    // Non-CI and non-fault lanes never inject ORD_TEST_WORKERS.
-    assert!(lane_run_env_with_override(RunKind::FaultInjection, false, None).is_empty());
-    assert!(lane_run_env_with_override(RunKind::DefaultWorkspace, true, None).is_empty());
-    assert!(lane_run_env_with_override(RunKind::NoDefaultBackend, true, None).is_empty());
-    assert!(lane_run_env_with_override(RunKind::ProductionRefusals, true, None).is_empty());
-
-    // CI fault lane defaults to bounded 2 workers when unset or invalid.
-    assert_eq!(
-        lane_run_env_with_override(RunKind::FaultInjection, true, None),
-        &[("ORD_TEST_WORKERS", "2")]
-    );
+    let clear: &[EnvEntry<'_>] = &[("ORD_TEST_NO_FSYNC", None)];
+    let ci_default: &[EnvEntry<'_>] =
+        &[("ORD_TEST_NO_FSYNC", None), ("ORD_TEST_WORKERS", Some("2"))];
+    let env_for = |k, ci, v: Option<&str>| lane_run_env_with_override(k, ci, v.map(OsStr::new));
+    // Non-fault lanes never inject overrides; local fault lane still clears ORD_TEST_NO_FSYNC.
+    assert_eq!(env_for(RunKind::FaultInjection, false, None), clear);
+    assert!(env_for(RunKind::DefaultWorkspace, true, None).is_empty());
+    assert!(env_for(RunKind::NoDefaultBackend, true, None).is_empty());
+    assert!(env_for(RunKind::ProductionRefusals, true, None).is_empty());
+    // CI fault lane clears ORD_TEST_NO_FSYNC and defaults to bounded 2 workers when unset/invalid.
+    assert_eq!(env_for(RunKind::FaultInjection, true, None), ci_default);
     for invalid in ["", "   ", "0", "invalid", "-2"] {
         assert_eq!(
-            lane_run_env_with_override(RunKind::FaultInjection, true, Some(OsStr::new(invalid))),
-            &[("ORD_TEST_WORKERS", "2")],
-            "expected bounded default for invalid override {invalid:?}"
+            env_for(RunKind::FaultInjection, true, Some(invalid)),
+            ci_default
         );
     }
-
-    // Explicit positive caller overrides are preserved (no env overwrite).
     for valid in ["1", "2", "4", " 3 "] {
-        assert!(
-            lane_run_env_with_override(RunKind::FaultInjection, true, Some(OsStr::new(valid)))
-                .is_empty(),
-            "expected caller override {valid:?} to be preserved"
-        );
+        assert_eq!(env_for(RunKind::FaultInjection, true, Some(valid)), clear);
     }
 }
 
@@ -384,7 +380,7 @@ fn execution_json(test_ids: &[&str]) -> String {
 
 struct MockCall {
     args: Vec<String>,
-    env: Vec<(String, String)>,
+    env: Vec<(String, Option<String>)>,
 }
 
 fn run_mock_verification(
@@ -393,14 +389,14 @@ fn run_mock_verification(
 ) -> (QualificationVerification, Vec<MockCall>) {
     let status = success_exit_status();
     let mut calls = Vec::new();
-    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
+    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[EnvEntry<'_>]| {
         let strings: Vec<String> = args
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        let env: Vec<(String, String)> = extra_env
+        let env: Vec<(String, Option<String>)> = extra_env
             .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .map(|(k, v)| ((*k).to_owned(), v.map(str::to_owned)))
             .collect();
         calls.push(MockCall {
             args: strings.clone(),
@@ -454,11 +450,12 @@ fn direct_workspace_runs_execute_sequential_phases_without_archives() {
     );
 
     for call in &calls {
-        assert!(
-            call.env.is_empty(),
-            "unexpected env overrides in local run: {:?}",
-            call.env
-        );
+        let fault = call.args[1] == "run" && call.args.iter().any(|a| a == "fault_integration");
+        let want: Vec<_> = fault
+            .then(|| ("ORD_TEST_NO_FSYNC".to_owned(), None))
+            .into_iter()
+            .collect();
+        assert_eq!(call.env, want, "unexpected env in local run");
         let call = &call.args;
         assert_ne!(call[1], "archive");
         assert!(call.iter().any(|arg| arg == "--locked"));
@@ -530,10 +527,10 @@ fn ci_profile_is_propagated_only_to_nextest_run_invocations() {
                     "expected --profile ci-fault in {:?}",
                     call.args
                 );
-                let expected_env: Vec<(String, String)> =
+                let expected_env: Vec<(String, Option<String>)> =
                     lane_run_env(RunKind::FaultInjection, true)
                         .iter()
-                        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                        .map(|(k, v)| ((*k).to_owned(), v.map(str::to_owned)))
                         .collect();
                 assert_eq!(
                     call.env, expected_env,
@@ -947,7 +944,7 @@ fn archive_lane_extracts_on_list_and_reuses_metadata_on_run() {
     let status = success_exit_status();
     let entries = [("pqvcs-server-core::pqvcs_server_core$sharded::t1", false)];
     let mut seen_cmds: Vec<Vec<String>> = Vec::new();
-    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
+    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[EnvEntry<'_>]| {
         assert!(extra_env.is_empty());
         let cmd: Vec<String> = args
             .iter()
@@ -1067,7 +1064,7 @@ fn emit_full_sharded_evidence(dir: &Path) {
     ];
 
     for shard_index in 1..=4u32 {
-        let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
+        let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[EnvEntry<'_>]| {
             assert!(extra_env.is_empty());
             let cmd: Vec<String> = args
                 .iter()
@@ -1123,7 +1120,7 @@ fn emit_full_sharded_evidence(dir: &Path) {
         RunKind::NoDefaultBackend,
         RunKind::FaultInjection,
     ] {
-        let mut runner = |args: Vec<OsString>, _libtest_json: bool, extra_env: &[(&str, &str)]| {
+        let mut runner = |args: Vec<OsString>, _libtest_json: bool, extra_env: &[EnvEntry<'_>]| {
             let cmd: Vec<String> = args
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -1394,7 +1391,7 @@ fn precomputed_test_list_skips_nextest_list_and_extracts_archive_on_run() {
 
     let status = success_exit_status();
     let mut seen_cmds: Vec<Vec<String>> = Vec::new();
-    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
+    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[EnvEntry<'_>]| {
         let cmd: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -1470,7 +1467,7 @@ fn precomputed_default_list_projects_exact_production_refusals_without_listing()
         .map(|test| test.test_id)
         .collect();
     let mut seen_cmds: Vec<Vec<String>> = Vec::new();
-    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
+    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[EnvEntry<'_>]| {
         let cmd: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -1513,7 +1510,7 @@ fn precomputed_test_list_fails_closed_on_missing_malformed_or_mismatched_inputs(
     let extract_dir = dir.join("extracted");
     let mut runner = |_args: Vec<OsString>,
                       _libtest_json: bool,
-                      _extra_env: &[(&str, &str)]|
+                      _extra_env: &[EnvEntry<'_>]|
      -> Result<Output, AdapterError> {
         panic!("runner must not be called when precomputed list validation fails before run");
     };
@@ -1690,7 +1687,7 @@ fn sharded_default_workspace_includes_build_firewall_in_balanced_plan_and_verifi
 
     for shard_index in 1..=4u32 {
         let mut seen_run_cmds: Vec<Vec<String>> = Vec::new();
-        let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
+        let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[EnvEntry<'_>]| {
             assert!(extra_env.is_empty());
             let cmd: Vec<String> = args
                 .iter()
