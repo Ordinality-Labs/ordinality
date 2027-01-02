@@ -50,6 +50,7 @@ impl Action {
         Self::PageUp,
         Self::Activate,
         Self::LogRevset,
+        Self::LogCompare,
         Self::Filter,
         Self::PaneSearch,
         Self::SearchNext,
@@ -79,6 +80,8 @@ impl Action {
         Self::Rebase,
         Self::Abandon,
         Self::OpRestore,
+        Self::OpDiff,
+        Self::OpCompare,
         Self::Merge,
         Self::Revert,
         Self::Clean,
@@ -153,6 +156,7 @@ impl Action {
             Self::PageUp => "page_up",
             Self::Activate => "activate",
             Self::LogRevset => "log_revset",
+            Self::LogCompare => "log_compare",
             Self::Filter => "filter",
             Self::PaneSearch => "pane_search",
             Self::SearchNext => "search_next",
@@ -182,6 +186,8 @@ impl Action {
             Self::Rebase => "rebase",
             Self::Abandon => "abandon",
             Self::OpRestore => "op_restore",
+            Self::OpDiff => "op_diff",
+            Self::OpCompare => "op_compare",
             Self::Merge => "merge",
             Self::Revert => "revert",
             Self::Clean => "clean",
@@ -257,6 +263,7 @@ impl Action {
             Self::PageUp => "Scroll Detail Pane Page Up",
             Self::Activate => "Activate Selected Item",
             Self::LogRevset => "Filter Log by Revset",
+            Self::LogCompare => "Compare Two Revisions (ord diff --from --to)",
             Self::Filter => "Filter Active List",
             Self::PaneSearch => "Search Inside Detail Pane",
             Self::SearchNext => "Next Detail Search Match",
@@ -286,6 +293,8 @@ impl Action {
             Self::Rebase => "Rebase Revision",
             Self::Abandon => "Abandon Revision",
             Self::OpRestore => "Restore Selected Operation (ord op restore)",
+            Self::OpDiff => "Oplog: Diff Selected Op to Current (@) (ord op diff)",
+            Self::OpCompare => "Oplog: Compare Two Operations (ord op diff)",
             Self::Merge => "Merge Revisions (ord merge)",
             Self::Revert => "Revert Revision (ord revert)",
             Self::Clean => "Clean Untracked Files (ord clean)",
@@ -328,7 +337,7 @@ impl Action {
     /// Applicable tab scope label shown in the command palette.
     pub const fn scope_label(self) -> &'static str {
         match self {
-            Self::LogRevset | Self::Rebase | Self::Abandon => "Log",
+            Self::LogRevset | Self::LogCompare | Self::Rebase | Self::Abandon => "Log",
             Self::ToggleHunk | Self::ClearHunks => "Diff",
             Self::ToggleDiffLayout => "Diff, Conflicts",
             Self::ConflictResolveHunk
@@ -351,7 +360,7 @@ impl Action {
             | Self::WorkspaceForget
             | Self::WorkspacePrune
             | Self::WorkspaceUpdateStale => "Workspaces",
-            Self::OpRestore => "Oplog",
+            Self::OpRestore | Self::OpDiff | Self::OpCompare => "Oplog",
             Self::PrSync | Self::PrCheck | Self::PrCheckout | Self::PrCreate | Self::PrReady => {
                 "PRs"
             }
@@ -383,7 +392,7 @@ impl Action {
     /// to that tab if invoked from elsewhere.
     pub const fn primary_tab(self) -> Option<Tab> {
         match self {
-            Self::LogRevset | Self::Rebase | Self::Abandon => Some(Tab::Log),
+            Self::LogRevset | Self::LogCompare | Self::Rebase | Self::Abandon => Some(Tab::Log),
             Self::ToggleHunk | Self::ClearHunks => Some(Tab::Diff),
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
@@ -405,7 +414,7 @@ impl Action {
             | Self::WorkspaceForget
             | Self::WorkspacePrune
             | Self::WorkspaceUpdateStale => Some(Tab::Workspaces),
-            Self::OpRestore => Some(Tab::Oplog),
+            Self::OpRestore | Self::OpDiff | Self::OpCompare => Some(Tab::Oplog),
             Self::PrSync | Self::PrCheck | Self::PrCheckout | Self::PrCreate | Self::PrReady => {
                 Some(Tab::PullRequests)
             }
@@ -480,7 +489,10 @@ impl Action {
             | Self::Split
             | Self::Rebase
             | Self::Abandon
+            | Self::LogCompare
             | Self::OpRestore
+            | Self::OpDiff
+            | Self::OpCompare
             | Self::Merge
             | Self::Revert
             | Self::Clean

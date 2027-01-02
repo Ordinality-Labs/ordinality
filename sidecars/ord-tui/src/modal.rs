@@ -312,6 +312,9 @@ pub enum PromptAction {
     RebaseDest {
         revision: String,
     },
+    CompareDest {
+        from: String,
+    },
     MergeRevsets,
     SplitPaths {
         revision: String,

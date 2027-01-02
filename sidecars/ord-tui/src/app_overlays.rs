@@ -7,7 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::app::{App, Banner, RecordedError, Tab, MAX_ERROR_HISTORY};
 use crate::client::ClientError;
 use crate::keymap::Action;
-use crate::modal::{ActiveModal, ConfirmModal};
+use crate::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 
 impl App {
     /// Records a failure into the bounded in-memory error history (`MAX_ERROR_HISTORY`).
@@ -180,6 +180,13 @@ impl App {
         {
             self.confirm_max_scroll.set(None);
             self.set_info("canceled (no repository changes made)");
+        } else if !ctrl
+            && !alt
+            && matches!(key.code, KeyCode::Char('d') | KeyCode::Char('D'))
+            && let ConfirmAction::OpRestore { op_id } = confirm.action
+        {
+            self.confirm_max_scroll.set(None);
+            self.open_op_diff_to_current(op_id);
         } else if self.keymap.matches_action(key, Action::MoveDown) {
             confirm.scroll_down(1, max_scroll);
             self.modal = Some(ActiveModal::Confirm(confirm));
