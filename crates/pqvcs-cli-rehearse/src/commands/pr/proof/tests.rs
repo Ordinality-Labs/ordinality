@@ -126,6 +126,38 @@ fn check_proof_file_enforces_warrant_not_before_expiry_and_empty_repo_signers() 
         "expected Refused with unrelated signer, got {wrong_signer:?}"
     );
 
+    // 5. Single-decode regression check: PR proof verification must decode the
+    // outer envelope once and must not re-decode the capsule for dependency checks.
+    let bundle_reads_before = change_proof::change_proof_bundle_read_count();
+    let env_decodes_before = change_proof::change_proof_envelope_decode_count();
+    let offline_cap_before = pqvcs_wire_proofs::offline_bundle::offline_capsule_read_count();
+    let cap_decodes_before = pqvcs_wire_proofs::offline_bundle::capsule_decode_count();
+    let _outcome = check_proof_file_with_options(
+        repo_root,
+        &bundle_path,
+        "agent.ocp".to_owned(),
+        Some(not_before),
+        anchors,
+    )
+    .unwrap();
+    assert_eq!(
+        change_proof::change_proof_bundle_read_count() - bundle_reads_before,
+        1
+    );
+    assert_eq!(
+        change_proof::change_proof_envelope_decode_count() - env_decodes_before,
+        1,
+        "ord pr proof check must decode the outer .ocp envelope once"
+    );
+    assert_eq!(
+        pqvcs_wire_proofs::offline_bundle::offline_capsule_read_count() - offline_cap_before,
+        1
+    );
+    assert!(
+        pqvcs_wire_proofs::offline_bundle::capsule_decode_count() - cap_decodes_before <= 1,
+        "ord pr proof check must decode the capsule at most once in the evaluator"
+    );
+
     // Silence unused import warning for PccValue if not needed.
     let _ = PccValue::Uint(0);
 }

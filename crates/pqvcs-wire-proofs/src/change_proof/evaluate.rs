@@ -1,8 +1,8 @@
 use pqvcs_wire::merge::{is_supported_merge_engine_version, MERGE_ENGINE_ID};
 
+use super::dependencies::intrinsic_missing_dependencies_with_capsule;
 use super::digests::{
     check_evidence_digest, check_evidence_digest_with_policy, check_protected_v2_evidence,
-    intrinsic_missing_dependencies,
 };
 use super::evaluate_api::{all_items_covered, first_uncovered_item};
 use super::object_lookup::ObjectLookup;
@@ -675,7 +675,7 @@ pub fn evaluate_inner_impl_with_lookup(
         "publication.publicationDigest",
         RefusalCode::PccPublicationMismatch,
     )?;
-    if envelope.version == ProofVersion::V2 {
+    let v2_envelope_digest = if envelope.version == ProofVersion::V2 {
         let envelope_digest = projected_envelope_digest(envelope)?;
         if bytes_field(
             envelope,
@@ -703,7 +703,10 @@ pub fn evaluate_inner_impl_with_lookup(
             )
             .into());
         }
-    }
+        Some(envelope_digest)
+    } else {
+        None
+    };
     check_protected_v2_evidence(envelope, evaluation_time, evidence_objects, witness)?;
 
     if uint_field(envelope, RecordKind::Capsule, C_KIND, "capsule.kind")?
@@ -762,11 +765,14 @@ pub fn evaluate_inner_impl_with_lookup(
     if sha384(capsule.manifest_bytes) != capsule.manifest_hash {
         return Err(refusal(RefusalCode::PccCapsuleMismatch, "capsule.manifestHash").into());
     }
-    let missing = intrinsic_missing_dependencies(envelope);
+    let missing = intrinsic_missing_dependencies_with_capsule(envelope, &capsule);
     if !missing.is_empty() {
         return Err(EvalFailure::Incomplete(missing));
     }
-    let envelope_digest = projected_envelope_digest(envelope)?;
+    let envelope_digest = match v2_envelope_digest {
+        Some(digest) => digest,
+        None => projected_envelope_digest(envelope)?,
+    };
 
     Ok(AcceptedProof {
         digests: ProofDigests {

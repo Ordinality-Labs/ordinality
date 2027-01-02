@@ -33,6 +33,7 @@
 mod builders;
 mod closure_extract;
 mod codec;
+mod dependencies;
 mod digests;
 mod evaluate;
 mod evaluate_api;
@@ -60,16 +61,19 @@ pub use builders::{
 };
 pub use closure_extract::extract_checked_object_closure_roots;
 pub use codec::{
-    bool_field, bytes_field, decode, decode_with_work_limit, encode, encode_record_body,
-    list_field, record_field, uint_field,
+    bool_field, bytes_field, change_proof_envelope_decode_count, decode, decode_with_work_limit,
+    decode_with_work_limit_and_digests, encode, encode_record_body, list_field, record_field,
+    uint_field, DecodedEnvelopeWithDigests,
 };
-pub(crate) use codec::{decode_with_work_limit_and_digests, DecodedEnvelopeWithDigests};
+pub use dependencies::{
+    checked_object_closure_roots, missing_dependencies, missing_dependencies_with_capsule_index,
+    object_closure_roots,
+};
 pub(crate) use digests::check_protected_v2_witness_time;
 pub use digests::{
     canonical_digest_preimage, canonical_envelope_prefix, check_witness_intake_reconciliation,
-    checked_object_closure_roots, compute_evidence_digest, missing_dependencies,
-    object_closure_roots, projected_envelope_digest, recompute_proof_digests, stored_digest,
-    use_key,
+    compute_evidence_digest, projected_envelope_digest, projected_envelope_digest_count,
+    recompute_proof_digests, stored_digest, use_key,
 };
 pub(crate) use evaluate_api::evaluate_decoded_with_object_lookup;
 pub use evaluate_api::{
