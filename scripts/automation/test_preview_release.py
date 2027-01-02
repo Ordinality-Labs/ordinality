@@ -725,14 +725,14 @@ class PreviewReleaseContractTests(unittest.TestCase):
 
     def test_cold_runner_jobs_omit_setup_rust_toolchain(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        action_tests_text = (CHECK_WORKFLOW.parent / "linux-action-tests.yml").read_text(encoding="utf-8")
 
-        sign_cold_body = extract_workflow_job_body(text, "linux_sign_action_cold")
+        sign_cold_body = extract_workflow_job_body(action_tests_text, "linux_sign_action_cold")
         self.assertNotIn("./actions/setup-rust-toolchain", sign_cold_body)
         self.assertIn('build-from-source: "true"', sign_cold_body)
         self.assertIn("fetch-preview-binary.sh", sign_cold_body)
 
-        verify_cold_body = extract_workflow_job_body(text, "linux_verify_proof_action_cold")
-        self.assertIn("needs: [scope]", verify_cold_body)
+        verify_cold_body = extract_workflow_job_body(action_tests_text, "linux_verify_proof_action_cold")
         self.assertNotIn("./actions/setup-rust-toolchain", verify_cold_body)
         self.assertNotIn("sccache", verify_cold_body)
         self.assertNotIn("aws-lc-prefix", verify_cold_body)
@@ -741,8 +741,6 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn('build-from-source: "true"', verify_cold_body)
         self.assertIn("fetch-preview-binary.sh", verify_cold_body)
 
-        sign_cold_body = extract_workflow_job_body(text, "linux_sign_action_cold")
-        self.assertIn("needs: [scope]", sign_cold_body)
         self.assertNotIn("sign-action-cold-fixtures", sign_cold_body)
         self.assertIn("crates/pqvcs-kernel/vectors/onramp/secret-key-rfc-composite.txt", sign_cold_body)
         self.assertIn('pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign"', sign_cold_body)
@@ -755,8 +753,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord"', verify_cold_body)
 
         linux_body = extract_workflow_job_body(text, "linux")
-        self.assertIn("linux_sign_action_cold", linux_body)
-        self.assertIn("linux_verify_proof_action_cold", linux_body)
+        self.assertIn("linux_action_tests", linux_body)
 
     def test_starter_workflows_and_docs_have_no_placeholder_shas(self) -> None:
         targets = (
