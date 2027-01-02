@@ -189,6 +189,7 @@ fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
         object_format: format,
         ref_storage,
         sparse_checkout: false,
+        sparse_checkout_cone: None,
         worktree: None,
         bare: false,
         hooks_path: None,
