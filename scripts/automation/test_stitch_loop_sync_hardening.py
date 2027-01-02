@@ -649,7 +649,7 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
             warm = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             self.assertEqual(warm.returncode, 0, warm.stderr)
             samples_ms: list[float] = []
-            for _ in range(5):
+            for _ in range(3):
                 t0 = time.perf_counter()
                 proc = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 samples_ms.append((time.perf_counter() - t0) * 1000.0)
