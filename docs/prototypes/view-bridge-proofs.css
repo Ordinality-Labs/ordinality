@@ -1,6 +1,7 @@
 /* Extracted from styles.css: View 2 Colocated Git Bridge */
 /* ── View 2: Colocated Git Bridge (240px | fluid | 348px) ──────────────── */
 
+@layer workbench-base {
 .workbench-container {
   width: 100%;
   max-width: 1280px;
@@ -132,17 +133,6 @@
 
 .drift-toggle-btn {
   width: 100%;
-}
-
-.drift-toggle-btn.is-active {
-  background: var(--warn-tint);
-  border-color: var(--warn);
-  color: var(--warn);
-}
-
-.drift-toggle-btn.is-active:hover {
-  background: var(--warn-fixed);
-  border-color: var(--warn);
 }
 
 .ref-card {
@@ -672,4 +662,18 @@
     justify-content: flex-start;
   }
 }
+}
 
+@layer workbench-overrides {
+.drift-toggle-btn.is-active {
+  background: var(--warn-tint);
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.drift-toggle-btn.is-active:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--warn-fixed);
+  border-color: var(--warn);
+  color: var(--warn);
+}
+}

@@ -1,4 +1,5 @@
 /* Agent Guardrails: Multi-Run Selection, Compare Mode, and Inline Promote Bar */
+@layer workbench-base {
 .agent-run-row {
   display: flex;
   align-items: stretch;
@@ -252,4 +253,5 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1-5);
+}
 }

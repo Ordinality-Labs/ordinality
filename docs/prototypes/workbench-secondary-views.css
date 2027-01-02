@@ -4,6 +4,7 @@
 
 /* ── 1. #offline-proofs Diagnostic JSON Viewer Density (1280x800 above-the-fold) ── */
 
+@layer workbench-base {
 #view-offline-proofs aside.card .card-header {
   padding: var(--space-2) var(--space-2-5);
   gap: var(--space-1-5);
@@ -504,4 +505,5 @@
   #view-action-log .checklist-row dd {
     text-align: left;
   }
+}
 }

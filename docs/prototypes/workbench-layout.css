@@ -9,6 +9,7 @@
 
 /* ── Shared Accessibility Utilities (WCAG 2.2 SC 2.4.1 / SC 1.3.1) ─────── */
 
+@layer workbench-base {
 .sr-only,
 .skip-link {
   position: absolute;
@@ -832,9 +833,7 @@ body {
     gap: var(--space-1) var(--space-2);
   }
 
-  .checklist-row dd {
-    text-align: left;
-  }
+  .checklist-row dd { text-align: left; }
 
   .scrubber-readout {
     width: auto;
@@ -855,4 +854,5 @@ body {
     padding-left: var(--space-2-5);
     padding-right: var(--space-2-5);
   }
+}
 }

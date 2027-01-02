@@ -1,5 +1,6 @@
 /* ── View 7: Operation Diff & Change Evolution Timeline ─────────────────── */
 
+@layer workbench-base {
 .opdiff-center-header {
   flex-direction: column;
   align-items: stretch;
@@ -387,4 +388,5 @@
     max-height: 365px;
     overflow-y: auto;
   }
+}
 }
