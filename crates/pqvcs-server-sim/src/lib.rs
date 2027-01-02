@@ -32,12 +32,14 @@ pub mod real_process_matrix;
 pub mod scheduler;
 pub mod seams;
 pub mod signing;
-pub mod simfs;
-pub mod storage;
 
 pub use archive::{SimArchiveCounts, SimArchiveOperation, SimArchiveStore};
 pub use boundary::{
     AdapterConfiguration, HardwareAttestation, RealAdapterBoundary, RealAdapterPolicy,
+};
+pub use pqvcs_server_sim_fs::{
+    simfs, storage, CrashMode, CrashPlan, CrashPlanError, CrashPosition, CrashRun, SimFs,
+    SimFsFileState, SimStorageCounts, SimStorageFs, SimStorageOperation,
 };
 pub use pqvcs_server_sim_helper::{realfs, RealFs, RealFsArtifactScan};
 pub use scheduler::SimScheduler;
@@ -45,7 +47,3 @@ pub use seams::{
     SimClock, SimCoreSeams, SimEntropy, SimSeams, SimSignerSeams, SimTransport, SimTransportRecord,
 };
 pub use signing::{SimLogBackend, SimLogSigner, SimRootBackend, SimRootSignerV2, SimSignScript};
-pub use simfs::{
-    CrashMode, CrashPlan, CrashPlanError, CrashPosition, CrashRun, SimFs, SimFsFileState,
-};
-pub use storage::{SimStorageCounts, SimStorageFs, SimStorageOperation};

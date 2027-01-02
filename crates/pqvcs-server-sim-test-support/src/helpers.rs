@@ -14,7 +14,7 @@ use pqvcs_server_ops::unpublished_work::WorkCharge;
 use pqvcs_server_proofs::floor_custody::FloorStorageFs;
 use pqvcs_server_proofs::object_role_closure::MarkerSignatureVerifier;
 use pqvcs_server_proofs::proof_preimage::NativeHasher;
-use pqvcs_server_sim::{SimFs, SimStorageCounts, SimStorageFs, SimStorageOperation};
+use pqvcs_server_sim_fs::{SimFs, SimStorageCounts, SimStorageFs, SimStorageOperation};
 use std::cell::RefCell;
 use std::rc::Rc;
 

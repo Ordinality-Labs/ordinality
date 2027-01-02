@@ -123,6 +123,7 @@ class AgentIgnoreHygieneMixin(AgentCorpusBudgetMixin, AgentWorkflowParityMixin):
             "scripts/m8_lab/m8_lab.py",
             "scripts/experiment-2/eval.sh",
             "crates/pqvcs-server-sim/src/lib.rs",
+            "crates/pqvcs-server-sim-fs/src/lib.rs",
             "crates/pqvcs-server-sim-helper/src/lib.rs",
             "crates/pqvcs-server-sim-test-support/src/lib.rs",
             "crates/pqvcs-server-qualification/src/lib.rs",

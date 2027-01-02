@@ -19,7 +19,7 @@ use pqvcs_server_ops::unpublished_work::{
     HeadroomCharge, ObligationId, ObligationInput, ObligationKind, WorkCharge, WorkLane,
     WorkReservation,
 };
-use pqvcs_server_sim::SimFs;
+use pqvcs_server_sim_fs::SimFs;
 
 /// TEST-ONLY SHA-384 object hasher. It is cryptographic but the fixture still
 /// carries no key material or production authorization evidence.

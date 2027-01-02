@@ -32,7 +32,6 @@ zeroize.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-pqvcs-kernel-test-support.workspace = true
 proptest.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]

@@ -55,6 +55,7 @@
 - `crates/pqvcs-server-error/` - shared server error types.
 - `crates/pqvcs-server-qualification/` - server qualification contracts.
 - `crates/pqvcs-server-sim/` - integration simulation and scenarios.
+- `crates/pqvcs-server-sim-fs/` - dev-only deterministic in-memory and crash-aware filesystem simulators shared by `pqvcs-server-sim` and `pqvcs-server-sim-test-support`.
 - `crates/pqvcs-server-sim-helper/` - dev-only `real_os_sim_helper` binary and real-OS filesystem, process-matrix, and scenario modules.
 - `crates/pqvcs-server-sim-test-support/` - dev-only shared test helpers for `pqvcs-server-sim` integration tests.
 - `crates/pqvcs-hosted-net/` - mTLS 1.3 hosted transport layer.

@@ -597,9 +597,9 @@ class StitchLoopSyncScipTest(unittest.TestCase):
 
     def test_scip_helper_rust_root_scoping_and_filtering(self) -> None:
         members, default_members, excluded = SCIP_HELPER.read_workspace_crate_sets(ROOT)
-        self.assertEqual(len(members), 69)
+        self.assertEqual(len(members), 70)
         self.assertEqual(len(default_members), 37)
-        self.assertEqual(len(excluded), 32)
+        self.assertEqual(len(excluded), 33)
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             fake_repo = tmp_path / "repo"
@@ -610,7 +610,7 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             backup_path = tmp_path / "Cargo.toml.bak"
 
             stats = SCIP_HELPER.prepare_rust_root(fake_repo, ra_cfg_path, backup_path)
-            self.assertEqual(stats, {"total_members": 69, "default_members": 37, "excluded_members": 32})
+            self.assertEqual(stats, {"total_members": 70, "default_members": 37, "excluded_members": 33})
             scoped_members, scoped_defaults, scoped_excluded = SCIP_HELPER.read_workspace_crate_sets(fake_repo)
             self.assertEqual(scoped_members, default_members)
             self.assertEqual(scoped_defaults, default_members)

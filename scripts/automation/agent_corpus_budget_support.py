@@ -81,6 +81,7 @@ REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES: tuple[str, ...] = (
     "scripts/m8_lab/",
     "scripts/experiment-2/",
     "crates/pqvcs-server-sim/",
+    "crates/pqvcs-server-sim-fs/",
     "crates/pqvcs-server-sim-helper/",
     "crates/pqvcs-server-sim-test-support/",
     "crates/pqvcs-server-qualification/",

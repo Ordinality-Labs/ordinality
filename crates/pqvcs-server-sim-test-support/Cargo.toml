@@ -32,7 +32,7 @@ pqvcs-server-hosted.workspace = true
 pqvcs-server-identity.workspace = true
 pqvcs-server-ops.workspace = true
 pqvcs-server-proofs.workspace = true
-pqvcs-server-sim.workspace = true
+pqvcs-server-sim-fs.workspace = true
 pqvcs-wire.workspace = true
 # Unify `serde_core` target features (`result,std`) with `--workspace`.
 serde.workspace = true

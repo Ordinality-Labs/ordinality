@@ -67,6 +67,7 @@ scripts/onramp-action-test.sh
 
 # Exclude non-default simulation, qualification, benchmark, adapter, and m8 crates omitted from Cargo.toml default-members.
 crates/pqvcs-server-sim/
+crates/pqvcs-server-sim-fs/
 crates/pqvcs-server-sim-helper/
 crates/pqvcs-server-sim-test-support/
 crates/pqvcs-server-qualification/

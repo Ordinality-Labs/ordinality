@@ -38,6 +38,7 @@ pqvcs-server-hosted.workspace = true
 pqvcs-server-identity.workspace = true
 pqvcs-server-ops.workspace = true
 pqvcs-server-proofs.workspace = true
+pqvcs-server-sim-fs.workspace = true
 pqvcs-server-sim-helper.workspace = true
 pqvcs-wire.workspace = true
 

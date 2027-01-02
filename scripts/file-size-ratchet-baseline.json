@@ -234,7 +234,6 @@
     "crates/pqvcs-server-qualification/src/storage_performance.rs": 1492,
     "crates/pqvcs-server-qualification/src/verifier_admission_checkpoint.rs": 934,
     "crates/pqvcs-server-sim-helper/src/realfs.rs": 876,
-    "crates/pqvcs-server-sim/src/simfs.rs": 939,
     "crates/pqvcs-sign/src/cloud_kms.rs": 905,
     "crates/pqvcs-sign/src/git_signer.rs": 871,
     "crates/pqvcs-sign/src/https.rs": 898,

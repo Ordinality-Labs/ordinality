@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use self::feature_graph::FeatureGraph;
-use self::support_crates::{check_dev_only_support_crates, check_server_sim};
+use self::support_crates::{
+    check_dev_dependency_cycles, check_dev_only_support_crates, check_server_sim,
+    is_source_scan_target, DEV_ONLY_SUPPORT_CRATES,
+};
 use crate::metadata::{
     parse_metadata, Metadata, NodeDep, Package, PackageDep, KIND_BUILD, KIND_NORMAL,
 };
@@ -20,15 +23,6 @@ use crate::toml_input::{
 };
 use crate::{regular_file, FirewallError, QualificationReport};
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
-const DEV_ONLY_SUPPORT_CRATES: [&str; 7] = [
-    "pqvcs-kernel-test-support",
-    "pqvcs-wire-test-support",
-    "pqvcs-cli-test-support",
-    "pqvcs-sign-test-support",
-    "pqvcs-server-foundation-test-support",
-    "pqvcs-server-sim-test-support",
-    "pqvcs-hosted-store-test-support",
-];
 const TEST_DOUBLE_FEATURES: [&str; 6] = [
     "test-utils",
     "test-hooks",
@@ -124,6 +118,13 @@ pub enum Violation {
         /// Dev-only workspace crate reached via normal/build edges.
         dependency: String,
     },
+    /// A workspace dev-dependency forms a direct or transitive cycle back to the dependent.
+    DevDependencyCycle {
+        /// Workspace crate declaring the cyclic dev-dependency.
+        dependent: String,
+        /// Dev-dependency whose normal/build graph reaches `dependent`.
+        dependency: String,
+    },
     /// A test-double feature is reachable from a production default/build edge.
     TestDoubleFeatureInRelease {
         /// Package with the offending activation.
@@ -181,6 +182,7 @@ impl Violation {
             Self::SecondaryCrypto { .. } => "ERR_SECONDARY_CRYPTO",
             Self::ServerSimInProduction { .. } => "ERR_SERVER_SIM_IN_PRODUCTION",
             Self::DevOnlyCrateInProduction { .. } => "ERR_DEV_ONLY_CRATE_IN_PRODUCTION",
+            Self::DevDependencyCycle { .. } => "ERR_DEV_DEPENDENCY_CYCLE",
             Self::TestDoubleFeatureInRelease { .. }
             | Self::UngatedTestDouble { .. }
             | Self::MissingReleaseRefusal { .. } => "ERR_TEST_DOUBLE_IN_RELEASE",
@@ -323,12 +325,6 @@ fn read_string(path: &Path, max_bytes: u64) -> Result<String, FirewallError> {
         path: path.display().to_string(),
         source,
     })
-}
-
-fn is_source_scan_target(name: &str) -> bool {
-    is_production_scan_target(name)
-        || name == "pqvcs-server-sim"
-        || DEV_ONLY_SUPPORT_CRATES.contains(&name)
 }
 
 struct LoadedSources {
@@ -590,6 +586,7 @@ fn analyze_metadata_with_sources(
             &reachability,
             sources,
         ));
+        violations.extend(check_dev_dependency_cycles(metadata, &reachability));
         let td = td_handle
             .join()
             .unwrap_or_else(|_| check_test_doubles(metadata, sources));
