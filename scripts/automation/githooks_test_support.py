@@ -14,47 +14,29 @@ from pathlib import Path
 
 try:
     from scripts.automation.githooks_posix_shim import (
-        NOOP_STUB_MARKER,
-        NOOP_UNITTEST_FAIL_STUB,
-        NOOP_UNITTEST_FAIL_STUB_MARKER,
-        NOOP_UNITTEST_STUB,
-        POSIX_SHIM_STUB_MARKER,
+        NOOP_STUB_MARKER, NOOP_UNITTEST_FAIL_STUB, NOOP_UNITTEST_FAIL_STUB_MARKER, NOOP_UNITTEST_STUB,
+        POSIX_SHIM_STUB_MARKER, WARM_CLIENT_HELPER_NAME,
         posix_arg_log_stub, posix_exit_stub, posix_key_log_stub, posix_unittest_key_log_stub,
-        python3_noop_shim_script,
+        python3_noop_shim_script, warm_python_client_script,
     )
     from scripts.automation.githooks_template_cache import load_shared_githooks_template_from_env
     from scripts.automation.githooks_warm_python import get_warm_python_dispatcher
     from scripts.automation.harness_helpers import (
-        commit_files,
-        fast_import_branches,
-        fast_import_head,
-        git,
-        read_ref_sha,
-        with_hook_git_env,
-        write_executable as _write_executable,
-        write_text,
+        commit_files, fast_import_branches, fast_import_head, git, read_ref_sha, with_hook_git_env,
+        write_executable as _write_executable, write_text,
     )
 except ModuleNotFoundError:
     from githooks_posix_shim import (
-        NOOP_STUB_MARKER,
-        NOOP_UNITTEST_FAIL_STUB,
-        NOOP_UNITTEST_FAIL_STUB_MARKER,
-        NOOP_UNITTEST_STUB,
-        POSIX_SHIM_STUB_MARKER,
+        NOOP_STUB_MARKER, NOOP_UNITTEST_FAIL_STUB, NOOP_UNITTEST_FAIL_STUB_MARKER, NOOP_UNITTEST_STUB,
+        POSIX_SHIM_STUB_MARKER, WARM_CLIENT_HELPER_NAME,
         posix_arg_log_stub, posix_exit_stub, posix_key_log_stub, posix_unittest_key_log_stub,
-        python3_noop_shim_script,
+        python3_noop_shim_script, warm_python_client_script,
     )
     from githooks_template_cache import load_shared_githooks_template_from_env
     from githooks_warm_python import get_warm_python_dispatcher
     from harness_helpers import (
-        commit_files,
-        fast_import_branches,
-        fast_import_head,
-        git,
-        read_ref_sha,
-        with_hook_git_env,
-        write_executable as _write_executable,
-        write_text,
+        commit_files, fast_import_branches, fast_import_head, git, read_ref_sha, with_hook_git_env,
+        write_executable as _write_executable, write_text,
     )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -195,9 +177,7 @@ def build_template_fixture_in_dir(
     git(hook_repo, "commit", "-m", "initial")
     hook_head_sha = git(hook_repo, "rev-parse", "HEAD")
     if os.name != "nt":
-        py_shim_dir = template_root / "py_shim"
-        py_shim_dir.mkdir(exist_ok=True)
-        write_executable(py_shim_dir / "python3", python3_noop_shim_script())
+        write_python3_noop_shim(template_root / "py_shim")
     return rename_repo, rename_old_sha, hook_repo, hook_head_sha
 
 
@@ -229,6 +209,14 @@ def get_template_fixture(
 
 def write_executable(path: Path, content: str) -> None:
     _write_executable(path, content, win_cmd_shim=True)
+
+
+def write_python3_noop_shim(shim_dir: Path) -> None:
+    shim_dir.mkdir(exist_ok=True)
+    warm_client = shim_dir / WARM_CLIENT_HELPER_NAME if shutil.which("bash") else None
+    if warm_client is not None:
+        write_executable(warm_client, warm_python_client_script())
+    write_executable(shim_dir / "python3", python3_noop_shim_script(warm_client_path=warm_client))
 
 
 def link_tool(found: str, target: Path) -> None:
@@ -554,8 +542,7 @@ class GitHooksTestBase(unittest.TestCase):
                 return cached_dir
         shim_dir = self.tmp_root / "py_shim"
         if not (shim_dir / "python3").is_file():
-            shim_dir.mkdir(exist_ok=True)
-            write_executable(shim_dir / "python3", python3_noop_shim_script())
+            write_python3_noop_shim(shim_dir)
         return shim_dir
 
     def hook_env(self, bin_dir, **values):
@@ -782,12 +769,10 @@ def make_standalone_minimal_path(tmp_root: Path, name: str, *, include_npm: bool
         found = shutil.which(tool)
         if found:
             link_tool(found, bin_dir / tool)
-    write_executable(
-        bin_dir / "python3",
-        python3_noop_shim_script()
-        if os.name != "nt"
-        else f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n',
-    )
+    if os.name != "nt":
+        write_python3_noop_shim(bin_dir)
+    else:
+        write_executable(bin_dir / "python3", f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n')
     if include_npm:
         write_npm_stub(bin_dir)
     if include_cargo:

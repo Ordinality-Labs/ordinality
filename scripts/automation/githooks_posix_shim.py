@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
 import shutil
 import sys
@@ -100,57 +101,36 @@ def posix_exit_stub(
     if sleep_seconds is not None:
         body.append(f"time.sleep({float(sleep_seconds)!r})")
     if log_env is not None:
-        body.extend(
-            [
-                f"_p = os.environ.get({log_env!r}, '')",
-                "if _p:",
-                "    with open(_p, 'a', encoding='utf-8') as _f:",
-                "        _f.write(json.dumps(sys.argv[1:]) + '\\n')",
-            ]
-        )
+        body.extend([
+            f"_p = os.environ.get({log_env!r}, '')",
+            "if _p:",
+            "    with open(_p, 'a', encoding='utf-8') as _f:",
+            "        _f.write(json.dumps(sys.argv[1:]) + '\\n')",
+        ])
     if log_env_var is not None:
         lv_log, lv_prefix, lv_var = log_env_var
-        body.extend(
-            [
-                f"_vp = os.environ.get({lv_log!r}, '')",
-                "if _vp:",
-                "    with open(_vp, 'a', encoding='utf-8') as _f:",
-                f"        _f.write({lv_prefix + ':'!r} + os.environ.get({lv_var!r}, '') + '\\n')",
-            ]
-        )
+        body.extend([
+            f"_vp = os.environ.get({lv_log!r}, '')",
+            "if _vp:",
+            "    with open(_vp, 'a', encoding='utf-8') as _f:",
+            f"        _f.write({lv_prefix + ':'!r} + os.environ.get({lv_var!r}, '') + '\\n')",
+        ])
     if stdout:
         body.append(f"print({stdout!r})")
     if stderr:
         body.append(f"print({stderr!r}, file=sys.stderr)")
     body.append(f"_rc = {exit_code}")
     if exit_env is not None:
-        body.extend(
-            [
-                f"_env_rc = os.environ.get({exit_env!r}, '')",
-                "if _env_rc:",
-                "    _rc = int(_env_rc)",
-            ]
-        )
+        body.extend([f"_env_rc = os.environ.get({exit_env!r}, '')", "if _env_rc:", "    _rc = int(_env_rc)"])
     body.append("raise SystemExit(_rc)")
     return "\n".join([*header, *body]) + "\n"
 
 
 def posix_arg_log_stub(
-    log_env: str,
-    *,
-    exit_code: int = 0,
-    exit_env: str | None = None,
-    stdout: str = "",
-    stderr: str = "",
+    log_env: str, *, exit_code: int = 0, exit_env: str | None = None, stdout: str = "", stderr: str = "",
 ) -> str:
     """Return a marked arg-logging stub short-circuited in POSIX sh and runnable by Python on Windows."""
-    return posix_exit_stub(
-        exit_code=exit_code,
-        exit_env=exit_env,
-        stdout=stdout,
-        stderr=stderr,
-        log_env=log_env,
-    )
+    return posix_exit_stub(exit_code=exit_code, exit_env=exit_env, stdout=stdout, stderr=stderr, log_env=log_env)
 
 
 def posix_key_log_stub(
@@ -245,10 +225,12 @@ def posix_unittest_key_log_stub(
     return "\n".join([*header, *body]) + "\n"
 
 
+WARM_CLIENT_HELPER_NAME = "ord_warm_python_client.bash"
+
+
 def warm_python_dispatch_sh_snippet(py_exec: str) -> str:
     """Return a POSIX-syntax-compatible bash snippet that routes eligible calls to the warm dispatcher."""
     env_bin = (shutil.which("env") or "env").replace("\\", "/")
-    cat_bin = (shutil.which("cat") or "cat").replace("\\", "/")
     rm_bin = (shutil.which("rm") or "rm").replace("\\", "/")
     basenames_pat = "|".join(CANONICAL_SCRIPT_BASENAMES)
     return (
@@ -277,7 +259,7 @@ def warm_python_dispatch_sh_snippet(py_exec: str) -> str:
         f"          {basenames_pat})\n"
         '            if [ -f "$1" ]; then\n'
         "              _w_eligible=1\n"
-        '              if [ "$_w_base" = "run_tests.py" ]; then\n'
+        '              if [ "$_w_base" = "run_tests.py" ] || [ "$_w_base" = "doc_honesty_scanner.py" ]; then\n'
         '                for _w_a in "$@"; do\n'
         '                  if [ "$_w_a" = "--paths-stdin" ]; then _w_needs_stdin=1; break; fi\n'
         "                done\n"
@@ -304,42 +286,48 @@ def warm_python_dispatch_sh_snippet(py_exec: str) -> str:
         "  fi\n"
         '  if [ "$_w_needs_stdin" -eq 1 ]; then\n'
         '    _w_in="${_w_pfx}.in"\n'
-        f'    "{cat_bin}" > "$_w_in"\n'
+        '    { _w_line=""; while IFS= read -r _w_line; do printf \'%s\\n\' "$_w_line"; done; [ -n "$_w_line" ] && printf \'%s\' "$_w_line"; } > "$_w_in"\n'
         "  fi\n"
         '  if ! printf \'%s\\0\' "$ORD_WARM_PYTHON_TOKEN" "$PWD" "$_w_out" "$_w_err" "$_w_in" "$_w_env" "$#" "$@" >&3 2>/dev/null; then\n'
         '    exec 3<&- 3>&-\n'
         f'    "{rm_bin}" -f "$_w_out" "$_w_err" "$_w_env"\n'
-        '    if [ -n "$_w_in" ]; then\n'
-        '      exec 0< "$_w_in"\n'
-        f'      "{rm_bin}" -f "$_w_in"\n'
-        f'      exec "{py_exec}" "$@"\n'
-        "    fi\n"
+        '    if [ -n "$_w_in" ]; then exec 0< "$_w_in"; '
+        f'"{rm_bin}" -f "$_w_in"; exec "{py_exec}" "$@"; fi\n'
         "    return 1\n"
         "  fi\n"
         '  _w_resp=""\n'
         '  IFS= read -r _w_resp <&3 || _w_resp="FALLBACK"\n'
-        '  exec 3<&- 3>&-\n'
         '  case "$_w_resp" in\n'
         '    "OK "*)\n'
         '      _w_rc="${_w_resp#OK }"\n'
-        f'      [ -s "$_w_out" ] && "{cat_bin}" "$_w_out"\n'
-        f'      [ -s "$_w_err" ] && "{cat_bin}" "$_w_err" >&2\n'
-        f'      "{rm_bin}" -f "$_w_out" "$_w_err" "$_w_env" ${{_w_in:+"$_w_in"}}\n'
+        '      if [ -s "$_w_out" ]; then _w_buf=""; while IFS= read -r -d \'\' _w_buf; do printf \'%s\\0\' "$_w_buf"; done < "$_w_out"; [ -n "$_w_buf" ] && printf \'%s\' "$_w_buf"; fi\n'
+        '      if [ -s "$_w_err" ]; then _w_buf=""; while IFS= read -r -d \'\' _w_buf; do printf \'%s\\0\' "$_w_buf" >&2; done < "$_w_err"; [ -n "$_w_buf" ] && printf \'%s\' "$_w_buf" >&2; fi\n'
+        '      exec 3<&- 3>&-\n'
         '      exit "$_w_rc"\n'
         "      ;;\n"
         "  esac\n"
+        '  exec 3<&- 3>&-\n'
         f'  "{rm_bin}" -f "$_w_out" "$_w_err" "$_w_env"\n'
-        '  if [ -n "$_w_in" ]; then\n'
-        '    exec 0< "$_w_in"\n'
-        f'    "{rm_bin}" -f "$_w_in"\n'
-        f'    exec "{py_exec}" "$@"\n'
-        "  fi\n"
+        '  if [ -n "$_w_in" ]; then exec 0< "$_w_in"; '
+        f'"{rm_bin}" -f "$_w_in"; exec "{py_exec}" "$@"; fi\n'
         "  return 1\n"
         "}\n"
     )
 
 
-def python3_noop_shim_script() -> str:
+def warm_python_client_script(py_exec: str | None = None) -> str:
+    """Return a standalone executable bash client for warm Python dispatch."""
+    resolved_py = (str(sys.executable) if py_exec is None else str(py_exec)).replace("\\", "/")
+    bash_bin = (shutil.which("bash") or "/usr/bin/env bash").replace("\\", "/")
+    return (
+        f"#!{bash_bin}\n"
+        + warm_python_dispatch_sh_snippet(resolved_py)
+        + '_maybe_warm_dispatch "$@"\n'
+        + f'exec "{resolved_py}" "$@"\n'
+    )
+
+
+def python3_noop_shim_script(warm_client_path: str | Path | None = None) -> str:
     """Return a POSIX sh wrapper that short-circuits marked test stubs and routes eligible scripts to the warm dispatcher."""
     py_exec = str(sys.executable).replace("\\", "/")
     bash_bin = shutil.which("bash")
@@ -347,11 +335,16 @@ def python3_noop_shim_script() -> str:
     basenames_pat = "|".join(CANONICAL_SCRIPT_BASENAMES)
     warm_dispatch_block = ""
     if bash_exec:
-        warm_bash_body = (
-            warm_python_dispatch_sh_snippet(py_exec)
-            + '_maybe_warm_dispatch "$@"\n'
-            + f'exec "{py_exec}" "$@"\n'
-        )
+        if warm_client_path is not None:
+            client_exec = str(warm_client_path).replace("\\", "/")
+            warm_exec_line = f'  exec "{client_exec}" "$@"\n'
+        else:
+            warm_bash_body = (
+                warm_python_dispatch_sh_snippet(py_exec)
+                + '_maybe_warm_dispatch "$@"\n'
+                + f'exec "{py_exec}" "$@"\n'
+            )
+            warm_exec_line = f'  exec "{bash_exec}" -c {_sh_single_quote(warm_bash_body)} _ "$@"\n'
         warm_dispatch_block = (
             "_is_warm_dispatch_eligible() {\n"
             '  [ -n "${ORD_WARM_PYTHON_ADDR:-}" ] && [ -n "${ORD_WARM_PYTHON_TOKEN:-}" ] && [ -n "${ORD_WARM_PYTHON_TMPDIR:-}" ] || return 1\n'
@@ -375,11 +368,29 @@ def python3_noop_shim_script() -> str:
             "  return 1\n"
             "}\n"
             'if _is_warm_dispatch_eligible "$@"; then\n'
-            f'  exec "{bash_exec}" -c {_sh_single_quote(warm_bash_body)} _ "$@"\n'
-            "fi\n"
+            + warm_exec_line
+            + "fi\n"
         )
     return (
         "#!/bin/sh\n"
+        'case "${1:-}" in\n'
+        '  ""|-*) ;;\n'
+        "  *)\n"
+        '    if [ -f "$1" ]; then\n'
+        "      _noop_ok=0\n"
+        "      {\n"
+        '        _l=""\n'
+        f'        if IFS= read -r _l && [ "$_l" = "{NOOP_STUB_MARKER}" ]; then\n'
+        "          _noop_ok=1\n"
+        '          while IFS= read -r _l || [ -n "$_l" ]; do\n'
+        '            [ -z "$_l" ] || { _noop_ok=0; break; }\n'
+        "          done\n"
+        "        fi\n"
+        '      } < "$1" 2>/dev/null\n'
+        '      [ "$_noop_ok" -eq 1 ] && exit 0\n'
+        "    fi\n"
+        "    ;;\n"
+        "esac\n"
         "_is_noop_stub_file() {\n"
         '  [ -f "$1" ] || return 1\n'
         '  _line=""\n'
@@ -771,9 +782,6 @@ def python3_noop_shim_script() -> str:
         '  case "${1:-}" in\n'
         '    ""|-*) ;;\n'
         "    *)\n"
-        '      if _is_noop_stub_file "$1"; then\n'
-        "        exit 0\n"
-        "      fi\n"
         '      _maybe_run_posix_shim_stub "$@"\n'
         "      ;;\n"
         "  esac\n"
