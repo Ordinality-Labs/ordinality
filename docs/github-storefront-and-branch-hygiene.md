@@ -562,7 +562,7 @@ python3 scripts/automation/ruleset_sync.py --verify
 # 2. Dry-run preview of the exact PUT payload (performs zero mutations).
 python3 scripts/automation/ruleset_sync.py --apply --dry-run
 
-# 3. Apply the canonical five-check contract to ruleset 29454572.
+# 3. Apply the canonical six-check contract to ruleset 29454572.
 python3 scripts/automation/ruleset_sync.py --apply
 
 # 4. Confirm zero remaining drift.
