@@ -17,8 +17,6 @@ fn len_u32(value: usize) -> u32 {
     n
 }
 
-const SMALL_ENCODE_STACK_BYTES: usize = 512;
-
 #[inline(always)]
 fn write_entry_head_chunk(dst: &mut [u8; 32], domain: &[u8; 16], fence: u64, prev_hash_len: u32) {
     let [d0, d1, d2, d3, dom @ .., f0, f1, f2, f3, f4, f5, f6, f7, p0, p1, p2, p3] = dst;
@@ -44,28 +42,66 @@ fn write_entry_head_chunk(dst: &mut [u8; 32], domain: &[u8; 16], fence: u64, pre
 }
 
 #[inline(always)]
-fn d_bytes(value: &[u8; 16]) -> [u8; 20] {
-    let [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15] = *value;
-    [
-        0, 0, 0, 16, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15,
-    ]
+fn write_u64_u64_u32_chunk(dst: &mut [u8; 20], a: u64, b: u64, c: u32) {
+    let [a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, b4, b5, b6, b7, c0, c1, c2, c3] = dst;
+    let [ba0, ba1, ba2, ba3, ba4, ba5, ba6, ba7] = a.to_be_bytes();
+    *a0 = ba0;
+    *a1 = ba1;
+    *a2 = ba2;
+    *a3 = ba3;
+    *a4 = ba4;
+    *a5 = ba5;
+    *a6 = ba6;
+    *a7 = ba7;
+    let [bb0, bb1, bb2, bb3, bb4, bb5, bb6, bb7] = b.to_be_bytes();
+    *b0 = bb0;
+    *b1 = bb1;
+    *b2 = bb2;
+    *b3 = bb3;
+    *b4 = bb4;
+    *b5 = bb5;
+    *b6 = bb6;
+    *b7 = bb7;
+    let [bc0, bc1, bc2, bc3] = c.to_be_bytes();
+    *c0 = bc0;
+    *c1 = bc1;
+    *c2 = bc2;
+    *c3 = bc3;
 }
 
 #[inline(always)]
-fn u64_u64_u32_bytes(a: u64, b: u64, c: u32) -> [u8; 20] {
-    let [a0, a1, a2, a3, a4, a5, a6, a7] = a.to_be_bytes();
-    let [b0, b1, b2, b3, b4, b5, b6, b7] = b.to_be_bytes();
-    let [c0, c1, c2, c3] = c.to_be_bytes();
-    [
-        a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, b4, b5, b6, b7, c0, c1, c2, c3,
-    ]
+fn write_d_chunk(dst: &mut [u8; 20], value: &[u8; 16]) {
+    let [b0, b1, b2, b3, body @ ..] = dst;
+    *b0 = 0;
+    *b1 = 0;
+    *b2 = 0;
+    *b3 = 16;
+    *body = *value;
 }
 
 #[inline(always)]
-fn entry_head_bytes(domain: &[u8; 16], fence: u64, prev_hash_len: u32) -> [u8; 32] {
-    let mut head = [0u8; 32];
-    write_entry_head_chunk(&mut head, domain, fence, prev_hash_len);
-    head
+fn write_slice<'a>(dst: &'a mut [u8], src: &[u8]) -> Option<&'a mut [u8]> {
+    let len = src.len();
+    if let Some(head) = dst.get_mut(..len) {
+        head.copy_from_slice(src);
+        dst.get_mut(len..)
+    } else {
+        None
+    }
+}
+
+#[inline(always)]
+fn write_hash_slice<'a>(dst: &'a mut [u8], src: &[u8]) -> Option<&'a mut [u8]> {
+    if src.len() == 48 {
+        if let Some(src48) = src.first_chunk::<48>()
+            && let Some(dst48) = dst.first_chunk_mut::<48>()
+        {
+            *dst48 = *src48;
+            return dst.get_mut(48..);
+        }
+        return None;
+    }
+    write_slice(dst, src)
 }
 
 /// A canonical unsigned stop payload package in a deny entry.
@@ -85,7 +121,7 @@ impl DenyPackage {
     fn read(r: &mut Reader<'_>) -> Result<Self, RecordError> {
         let role_at = r.pos();
         let role = r.u64()?;
-        if !((1..=9).contains(&role) || role == 11) {
+        if !Self::role_valid(role) {
             return Err(invalid(end_u(role_at)));
         }
         let signer = r.k()?;
@@ -121,7 +157,7 @@ impl DenyPackage {
 
     #[inline(always)]
     fn role_valid(role: u64) -> bool {
-        (1..=9).contains(&role) || role == 11
+        matches!(role, 1..=9 | 11)
     }
 
     #[inline(always)]
@@ -171,16 +207,6 @@ impl DenyPackage {
         *n1 = bn1;
         *n2 = bn2;
         *n3 = bn3;
-    }
-
-    #[inline(always)]
-    fn append_to(&self, out: &mut Vec<u8>) {
-        let mut head = [0u8; 64];
-        self.write_head_chunk(&mut head);
-        out.extend_from_slice(&head);
-        out.extend_from_slice(&self.algorithm);
-        out.extend_from_slice(&len_u32(self.signature.len()).to_be_bytes());
-        out.extend_from_slice(&self.signature);
     }
 }
 
@@ -306,19 +332,6 @@ impl DenyEntry {
         Ok(out)
     }
 
-    #[inline(always)]
-    fn encoded_len(&self) -> usize {
-        // 4 * D (80) + 5 * U (40) + 3 * B-prefix (12) + N(packages) (4) = 136
-        let mut total = 136usize
-            .saturating_add(self.prev_hash.len())
-            .saturating_add(self.old_root.len())
-            .saturating_add(self.stop_payload.len());
-        for package in &self.packages {
-            total = total.saturating_add(package.encoded_len());
-        }
-        total
-    }
-
     #[cold]
     fn packages_count_offset(&self) -> usize {
         add(
@@ -336,6 +349,17 @@ impl DenyEntry {
         pos
     }
 
+    #[cold]
+    fn package_error_at(&self, index: usize) -> RecordError {
+        let offset = self.package_offset(index);
+        if let Some(package) = self.packages.get(index)
+            && !package.is_valid()
+        {
+            return package.validation_error(offset);
+        }
+        invalid(offset)
+    }
+
     #[inline(always)]
     fn write_into_slice(&self, buf: &mut [u8]) -> bool {
         let Some(head) = buf.first_chunk_mut::<32>() else {
@@ -347,99 +371,163 @@ impl DenyEntry {
             self.fence,
             len_u32(self.prev_hash.len()),
         );
-        let mut pos = 32usize;
+        let Some(rest) = buf.get_mut(32..) else {
+            return false;
+        };
 
-        if !self.prev_hash.is_empty() {
-            let end = pos.saturating_add(self.prev_hash.len());
-            let Some(dst) = buf.get_mut(pos..end) else {
+        let rest = if self.prev_hash.is_empty() {
+            rest
+        } else {
+            let Some(next) = write_hash_slice(rest, &self.prev_hash) else {
                 return false;
             };
-            dst.copy_from_slice(&self.prev_hash);
-            pos = end;
+            next
+        };
+
+        let Some(hwm) = rest.first_chunk_mut::<20>() else {
+            return false;
+        };
+        write_u64_u64_u32_chunk(
+            hwm,
+            self.old_count,
+            self.old_end,
+            len_u32(self.old_root.len()),
+        );
+        let Some(rest) = rest.get_mut(20..) else {
+            return false;
+        };
+        let Some(rest) = write_hash_slice(rest, &self.old_root) else {
+            return false;
+        };
+
+        let Some(account) = rest.first_chunk_mut::<20>() else {
+            return false;
+        };
+        write_d_chunk(account, &self.account);
+        let Some(rest) = rest.get_mut(20..) else {
+            return false;
+        };
+        let Some(issuer) = rest.first_chunk_mut::<20>() else {
+            return false;
+        };
+        write_d_chunk(issuer, &self.issuer);
+        let Some(rest) = rest.get_mut(20..) else {
+            return false;
+        };
+        let Some(target) = rest.first_chunk_mut::<20>() else {
+            return false;
+        };
+        write_d_chunk(target, &self.target);
+        let Some(rest) = rest.get_mut(20..) else {
+            return false;
+        };
+        let Some(gen_hdr) = rest.first_chunk_mut::<20>() else {
+            return false;
+        };
+        write_u64_u64_u32_chunk(
+            gen_hdr,
+            self.expected,
+            self.installed,
+            len_u32(self.stop_payload.len()),
+        );
+        let Some(rest) = rest.get_mut(20..) else {
+            return false;
+        };
+
+        let Some(rest) = write_slice(rest, &self.stop_payload) else {
+            return false;
+        };
+        let [p0, p1, p2, p3, rest @ ..] = rest else {
+            return false;
+        };
+        let [bp0, bp1, bp2, bp3] = len_u32(self.packages.len()).to_be_bytes();
+        *p0 = bp0;
+        *p1 = bp1;
+        *p2 = bp2;
+        *p3 = bp3;
+        let mut rest = rest;
+        if let [package] = self.packages.as_slice() {
+            let Some(pkg_head) = rest.first_chunk_mut::<64>() else {
+                return false;
+            };
+            package.write_head_chunk(pkg_head);
+            let Some(next) = rest.get_mut(64..) else {
+                return false;
+            };
+            let Some(next) = write_slice(next, &package.algorithm) else {
+                return false;
+            };
+            let [s0, s1, s2, s3, next @ ..] = next else {
+                return false;
+            };
+            let [bs0, bs1, bs2, bs3] = len_u32(package.signature.len()).to_be_bytes();
+            *s0 = bs0;
+            *s1 = bs1;
+            *s2 = bs2;
+            *s3 = bs3;
+            if next.len() != package.signature.len() {
+                return false;
+            }
+            next.copy_from_slice(&package.signature);
+            return true;
         }
-
-        let hwm = u64_u64_u32_bytes(self.old_count, self.old_end, len_u32(self.old_root.len()));
-        let end = pos.saturating_add(20);
-        let Some(dst) = buf.get_mut(pos..end) else {
-            return false;
-        };
-        dst.copy_from_slice(&hwm);
-        pos = end;
-
-        let end = pos.saturating_add(self.old_root.len());
-        let Some(dst) = buf.get_mut(pos..end) else {
-            return false;
-        };
-        dst.copy_from_slice(&self.old_root);
-        pos = end;
-
-        let mid = [
-            d_bytes(&self.account),
-            d_bytes(&self.issuer),
-            d_bytes(&self.target),
-            u64_u64_u32_bytes(
-                self.expected,
-                self.installed,
-                len_u32(self.stop_payload.len()),
-            ),
-        ];
-        let end = pos.saturating_add(80);
-        let Some(dst) = buf.get_mut(pos..end) else {
-            return false;
-        };
-        dst.copy_from_slice(mid.as_flattened());
-        pos = end;
-
-        let end = pos.saturating_add(self.stop_payload.len());
-        let Some(dst) = buf.get_mut(pos..end) else {
-            return false;
-        };
-        dst.copy_from_slice(&self.stop_payload);
-        pos = end;
-
-        let end = pos.saturating_add(4);
-        let Some(dst) = buf.get_mut(pos..end) else {
-            return false;
-        };
-        dst.copy_from_slice(&len_u32(self.packages.len()).to_be_bytes());
-        pos = end;
 
         for package in &self.packages {
-            let mut pkg_head = [0u8; 64];
-            package.write_head_chunk(&mut pkg_head);
-            let end = pos.saturating_add(64);
-            let Some(dst) = buf.get_mut(pos..end) else {
+            let Some(pkg_head) = rest.first_chunk_mut::<64>() else {
                 return false;
             };
-            dst.copy_from_slice(&pkg_head);
-            pos = end;
-
-            let end = pos.saturating_add(package.algorithm.len());
-            let Some(dst) = buf.get_mut(pos..end) else {
+            package.write_head_chunk(pkg_head);
+            let Some(next) = rest.get_mut(64..) else {
                 return false;
             };
-            dst.copy_from_slice(&package.algorithm);
-            pos = end;
-
-            let end = pos.saturating_add(4);
-            let Some(dst) = buf.get_mut(pos..end) else {
+            let Some(next) = write_slice(next, &package.algorithm) else {
                 return false;
             };
-            dst.copy_from_slice(&len_u32(package.signature.len()).to_be_bytes());
-            pos = end;
-
-            let end = pos.saturating_add(package.signature.len());
-            let Some(dst) = buf.get_mut(pos..end) else {
+            let [s0, s1, s2, s3, next @ ..] = next else {
                 return false;
             };
-            dst.copy_from_slice(&package.signature);
-            pos = end;
+            let [bs0, bs1, bs2, bs3] = len_u32(package.signature.len()).to_be_bytes();
+            *s0 = bs0;
+            *s1 = bs1;
+            *s2 = bs2;
+            *s3 = bs3;
+            let Some(next) = write_slice(next, &package.signature) else {
+                return false;
+            };
+            rest = next;
         }
-        pos == buf.len()
+
+        rest.is_empty()
     }
 
     fn encode_into_inner(&self, out: &mut Vec<u8>) -> Result<(), RecordError> {
-        let total_len = self.encoded_len();
+        // 4 * D (80) + 5 * U (40) + 3 * B-prefix (12) + N(packages) (4) = 136
+        let mut total_len = 136usize
+            .saturating_add(self.prev_hash.len())
+            .saturating_add(self.old_root.len())
+            .saturating_add(self.stop_payload.len());
+
+        let mut first_pkg_err: Option<usize> = None;
+        if let [package] = self.packages.as_slice() {
+            total_len = total_len.saturating_add(package.encoded_len());
+            if !package.is_valid() {
+                first_pkg_err = Some(0);
+            }
+        } else {
+            let mut previous: Option<&DenyPackage> = None;
+            let mut idx = 0usize;
+            for package in &self.packages {
+                total_len = total_len.saturating_add(package.encoded_len());
+                if first_pkg_err.is_none()
+                    && (!package.is_valid() || previous.is_some_and(|prev| prev >= package))
+                {
+                    first_pkg_err = Some(idx);
+                }
+                previous = Some(package);
+                idx = idx.saturating_add(1);
+            }
+        }
+
         if total_len > MAX_RECORD_BYTES {
             return Err(malformed(0));
         }
@@ -486,64 +574,15 @@ impl DenyEntry {
             return Err(malformed(self.packages_count_offset()));
         }
 
-        let mut previous: Option<&DenyPackage> = None;
-        for (idx, package) in self.packages.iter().enumerate() {
-            if !package.is_valid() {
-                return Err(package.validation_error(self.package_offset(idx)));
-            }
-            if previous.is_some_and(|prev| prev >= package) {
-                return Err(invalid(self.package_offset(idx)));
-            }
-            previous = Some(package);
+        if let Some(idx) = first_pkg_err {
+            return Err(self.package_error_at(idx));
         }
 
-        out.clear();
-        if out.capacity() < total_len {
-            out.reserve(total_len);
+        if out.len() != total_len {
+            out.resize(total_len, 0);
         }
-
-        if total_len <= SMALL_ENCODE_STACK_BYTES {
-            let mut stack = [0u8; SMALL_ENCODE_STACK_BYTES];
-            if let Some(buf) = stack.get_mut(..total_len)
-                && self.write_into_slice(buf)
-            {
-                out.extend_from_slice(buf);
-                return Ok(());
-            }
-        }
-
-        out.extend_from_slice(&entry_head_bytes(
-            &self.domain,
-            self.fence,
-            len_u32(self.prev_hash.len()),
-        ));
-        if !self.prev_hash.is_empty() {
-            out.extend_from_slice(&self.prev_hash);
-        }
-
-        out.extend_from_slice(&u64_u64_u32_bytes(
-            self.old_count,
-            self.old_end,
-            len_u32(self.old_root.len()),
-        ));
-        out.extend_from_slice(&self.old_root);
-
-        let mid = [
-            d_bytes(&self.account),
-            d_bytes(&self.issuer),
-            d_bytes(&self.target),
-            u64_u64_u32_bytes(
-                self.expected,
-                self.installed,
-                len_u32(self.stop_payload.len()),
-            ),
-        ];
-        out.extend_from_slice(mid.as_flattened());
-        out.extend_from_slice(&self.stop_payload);
-
-        out.extend_from_slice(&len_u32(self.packages.len()).to_be_bytes());
-        for package in &self.packages {
-            package.append_to(out);
+        if !self.write_into_slice(out.as_mut_slice()) {
+            return Err(malformed(0));
         }
         Ok(())
     }
