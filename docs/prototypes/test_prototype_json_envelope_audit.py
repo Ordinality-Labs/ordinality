@@ -523,59 +523,37 @@ console.log(JSON.stringify({ results, textTrust, textUntrust }));
         if not shutil.which("node"):
             self.skipTest("node is required to execute prototype JS handlers")
         script = r"""
-const fs = require('fs');
-const vm = require('vm');
-const env = require(process.argv[1]);
+const fs = require('fs'), vm = require('vm'), env = require(process.argv[1]);
 const cliSrc = fs.readFileSync(process.argv[2], 'utf8');
-
 const adapters = {};
 const sandbox = {
-  window: {
-    OrdCliEnvelope: env,
-    OrdCommandRouter: {
-      registerAdapter(name, adapter) { adapters[name] = adapter; }
-    }
-  },
+  window: { OrdCliEnvelope: env, OrdCommandRouter: { registerAdapter(name, a) { adapters[name] = a; } } },
   document: { getElementById() { return null; } },
   Object, Array, String, Number, Boolean, JSON
 };
 vm.runInNewContext(cliSrc, sandbox);
 
 const state = {
-  selectedKeyShortId: 'bbbbbbbbbbbb',
-  selectedProvenanceRevset: 'main..@',
-  selectedHostedPreset: 'strict-evidence',
-  selectedHostedRelease: 'policy-release-v4-draft.rec',
-  hostedDisabledItems: {},
+  selectedKeyShortId: 'bbbbbbbbbbbb', selectedProvenanceRevset: 'main..@',
+  selectedHostedPreset: 'strict-evidence', selectedHostedRelease: 'policy-release-v4-draft.rec', hostedDisabledItems: {},
   data: {
     keyTrustBlame: { keys: [], blameFiles: {}, provenanceByRevset: {} },
     hostedPolicy: {
       status: {
-        enrolled: true,
-        sync_enabled: true,
-        target: 'refs/heads/main',
-        team: '00112233445566778899aabbccddeeff',
-        repository: '112233445566778899aabbccddeeff00',
-        active_policy_version: 3,
-        last_sync: 'synced',
-        credentials_present: true,
-        identity: 'dev@ordinality.dev'
+        enrolled: true, sync_enabled: true, target: 'refs/heads/main',
+        team: '00112233445566778899aabbccddeeff', repository: '112233445566778899aabbccddeeff00',
+        active_policy_version: 3, last_sync: 'synced', credentials_present: true, identity: 'dev@ordinality.dev'
       },
       previewPresets: {
         'strict-evidence': {
-          target: 'refs/heads/main',
-          team: '00112233445566778899aabbccddeeff',
-          repository: '112233445566778899aabbccddeeff00',
-          authority_journal: '2233445566778899aabbccddeeff0011',
-          target_log: '33445566778899aabbccddeeff001122',
-          trusted_policy_publisher: 'a'.repeat(96),
-          witness_roster_digest: 'b'.repeat(96),
-          preview_digest: 'c'.repeat(96),
+          target: 'refs/heads/main', team: '00112233445566778899aabbccddeeff',
+          repository: '112233445566778899aabbccddeeff00', authority_journal: '2233445566778899aabbccddeeff0011',
+          target_log: '33445566778899aabbccddeeff001122', trusted_policy_publisher: 'a'.repeat(96),
+          witness_roster_digest: 'b'.repeat(96), preview_digest: 'c'.repeat(96),
           requested_grants: ['enrolled-reader', 'policy-publisher'],
           transfer_choices: ['policy-distribution', 'witness-operations'],
           evidence_classes: ['enrollment-metadata', 'accepted-proof-bytes'],
-          retention_days: 90,
-          cancellation_export_days: 14
+          retention_days: 90, cancellation_export_days: 14
         }
       },
       policyReleases: [
@@ -586,11 +564,8 @@ const state = {
 };
 
 sandbox.window.OrdTrustHostedCli.register({
-  getState: () => state,
-  cliEnvelope: env.cliEnvelope,
-  computeHostedPreviewDigest: () => 'c'.repeat(96),
-  renderKeyTrustBlame: () => {},
-  renderHostedPolicy: () => {}
+  getState: () => state, cliEnvelope: env.cliEnvelope, computeHostedPreviewDigest: () => 'c'.repeat(96),
+  renderKeyTrustBlame: () => {}, renderHostedPolicy: () => {}
 });
 
 const hostedExec = adapters['hosted-policy-gates'].execute;
@@ -599,29 +574,17 @@ const bundlePreview = hostedExec({ verb: 'hosted', args: ['preview', '--from-bun
 const explicitPreview = hostedExec({
   verb: 'hosted',
   args: [
-    'preview',
-    '--team', '00112233445566778899aabbccddeeff',
-    '--authority-journal', '2233445566778899aabbccddeeff0011',
-    '--target-log', '33445566778899aabbccddeeff001122',
-    '--target', 'refs/heads/main',
-    '--trusted-policy-publisher', 'a'.repeat(96),
-    '--grant', 'enrolled-reader',
-    '--transfer', 'policy-distribution',
-    '--evidence', 'enrollment-metadata',
-    '--retention-ms', '7776000000',
-    '--cancellation-export-ms', '1209600000',
-    '--witness-roster-digest', 'b'.repeat(96),
-    '--json'
+    'preview', '--team', '00112233445566778899aabbccddeeff', '--authority-journal', '2233445566778899aabbccddeeff0011',
+    '--target-log', '33445566778899aabbccddeeff001122', '--target', 'refs/heads/main',
+    '--trusted-policy-publisher', 'a'.repeat(96), '--grant', 'enrolled-reader', '--transfer', 'policy-distribution',
+    '--evidence', 'enrollment-metadata', '--retention-ms', '7776000000', '--cancellation-export-ms', '1209600000',
+    '--witness-roster-digest', 'b'.repeat(96), '--json'
   ]
 });
 const cmds = [
-  ['status', ['status', '--json']],
-  ['policy-import', ['policy-import', 'policy-release-v4-draft.rec', '--dry-run', '--json']],
-  ['policy-pull', ['policy-pull', '--json']],
-  ['login', ['login', '--json']],
-  ['proof-push', ['proof-push', '--json']],
-  ['sync-status', ['sync-status', '--json']],
-  ['logout', ['logout', '--json']]
+  ['status', ['status', '--json']], ['policy-import', ['policy-import', 'policy-release-v4-draft.rec', '--dry-run', '--json']],
+  ['policy-pull', ['policy-pull', '--json']], ['login', ['login', '--json']],
+  ['proof-push', ['proof-push', '--json']], ['sync-status', ['sync-status', '--json']], ['logout', ['logout', '--json']]
 ].map(([sub, args]) => {
   const res = hostedExec({ verb: 'hosted', args });
   return { sub, exitCode: res.exitCode, parsed: JSON.parse(res.output) };
@@ -635,16 +598,8 @@ console.log(JSON.stringify({
 }));
 """
         proc = subprocess.run(
-            [
-                "node",
-                "-e",
-                script,
-                str(PROTOTYPE_DIR / "cli-envelope.js"),
-                str(PROTOTYPE_DIR / "view-trust-hosted-cli.js"),
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
+            ["node", "-e", script, str(PROTOTYPE_DIR / "cli-envelope.js"), str(PROTOTYPE_DIR / "view-trust-hosted-cli.js")],
+            capture_output=True, text=True, check=True,
         )
         out = json.loads(proc.stdout)
         self.assertNotEqual(out["barePreview"]["exitCode"], 0)
@@ -669,6 +624,136 @@ console.log(JSON.stringify({
         self.assertNotIn("pushed_proofs", by_sub["proof-push"]["parsed"]["data"])
         self.assertNotIn("local_policy_version", by_sub["sync-status"]["parsed"]["data"])
         self.assertIs(by_sub["logout"]["parsed"]["data"]["logged_out"], True)
+
+    def test_pr_workbench_cli_handlers_emit_canonical_pr_and_rehearse_pr_envelopes(self) -> None:
+        if not shutil.which("node"):
+            self.skipTest("node is required to execute prototype JS handlers")
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const env = require(process.argv[1]);
+const fixturesSrc = fs.readFileSync(process.argv[2], 'utf8');
+const cliSrc = fs.readFileSync(process.argv[3], 'utf8');
+
+const sandbox = { window: { OrdCliEnvelope: env }, Object, Array, String, Number, Boolean, JSON };
+sandbox.globalThis = sandbox.window;
+vm.runInNewContext(fixturesSrc, sandbox);
+vm.runInNewContext(cliSrc, sandbox);
+
+const repoData = sandbox.window.ORD_PR_FIXTURES_BY_REPO['my-team/app-repo@main'];
+const forge = repoData.forges.github;
+let lastOutput = '';
+let lastAnnouncement = '';
+const ctrl = sandbox.window.OrdPrWorkbenchCli.create({
+  getRepoData: () => repoData,
+  getForge: () => forge,
+  getSelectedPr: () => forge.items[0],
+  getDefaultProof: () => ({ path: '.ord/proofs/pcc_8f2a9c41.ocp' }),
+  relDiffPath: (s) => String(s || '').replace(/^[A-Z]\s+/, ''),
+  setOutput: (_cmd, body) => { lastOutput = body; },
+  announce: (msg) => { lastAnnouncement = msg; },
+  renderAllPr: () => {}
+});
+
+function run(cmd) {
+  lastOutput = '';
+  lastAnnouncement = '';
+  ctrl.executeCommand(cmd);
+  return { env: JSON.parse(lastOutput), announcement: lastAnnouncement };
+}
+
+console.log(JSON.stringify({
+  rehearsePr: run('ord rehearse pr 1786'),
+  prList: run('ord pr list'),
+  prView: run('ord pr view 1786'),
+  prChecks: run('ord pr checks 1786'),
+  prMerge: run('ord pr merge 1786 --squash --dry-run'),
+  prCheckout: run('ord pr checkout 1786 --dry-run')
+}));
+"""
+        proc = subprocess.run(
+            [
+                "node",
+                "-e",
+                script,
+                str(PROTOTYPE_DIR / "cli-envelope.js"),
+                str(PROTOTYPE_DIR / "pr-fixtures.js"),
+                str(PROTOTYPE_DIR / "pr-workbench-cli.js"),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        out = json.loads(proc.stdout)
+
+        rpr = out["rehearsePr"]["env"]
+        self.assertEqual(rpr["command"], "rehearse pr")
+        self.assertIs(rpr["ok"], True)
+        self.assertIn("`ord rehearse pr` is deprecated; use `ord pr view` instead.", rpr["data"]["warnings"])
+        self.assertIn("ord pr view", out["rehearsePr"]["announcement"])
+        for key in ("state", "author", "base_ref", "head_ref", "head_oid", "url", "body", "draft", "diff"):
+            self.assertIn(key, rpr["data"])
+        for bad in ("read_only", "clean_merge", "conflicts", "objects_written", "summary"):
+            self.assertNotIn(bad, rpr["data"])
+
+        plist = out["prList"]["env"]
+        self.assertEqual(plist["command"], "pr list")
+        self.assertEqual(set(plist["data"].keys()), {"forge", "repo", "state", "requests"})
+        self.assertGreater(len(plist["data"]["requests"]), 0)
+        self.assertEqual(
+            set(plist["data"]["requests"][0].keys()),
+            {"number", "title", "state", "author", "base_ref", "head_ref", "head_oid", "url"},
+        )
+
+        pview = out["prView"]["env"]
+        self.assertEqual(pview["command"], "pr view")
+        self.assertEqual(
+            set(pview["data"].keys()),
+            {"forge", "repo", "number", "title", "state", "author", "base_ref", "head_ref", "head_oid", "url", "body", "draft", "diff"},
+        )
+
+        pchecks = out["prChecks"]["env"]
+        self.assertEqual(pchecks["command"], "pr checks")
+        self.assertEqual(set(pchecks["data"].keys()), {"forge", "repo", "number", "summary", "checks"})
+        self.assertEqual(pchecks["data"]["summary"]["summary"], "pass")
+        self.assertEqual(set(pchecks["data"]["checks"][0].keys()), {"name", "state", "bucket", "url", "job_id", "run_id"})
+
+        pmerge = out["prMerge"]["env"]
+        self.assertEqual(pmerge["command"], "pr merge")
+        self.assertEqual(
+            set(pmerge["data"].keys()),
+            {"forge", "repo", "number", "method", "delete_branch", "auto", "queue", "dry_run", "command"},
+        )
+        self.assertEqual(pmerge["data"]["method"], "squash")
+        self.assertIs(pmerge["data"]["dry_run"], True)
+
+        pco = out["prCheckout"]["env"]
+        self.assertEqual(pco["command"], "pr checkout")
+        self.assertEqual(
+            set(pco["data"].keys()),
+            {"forge", "repo", "number", "dry_run", "isolated", "workspace", "workspace_path", "colocated_synced", "warnings", "command"},
+        )
+
+    def test_flags_drifted_pr_builders_and_fabricated_pr_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            env_text = (PROTOTYPE_DIR / "cli-envelope.js").read_text(encoding="utf-8").replace(
+                "forge: String(s.forge || 'github'), repo: String(s.repo || ''), state: String(s.state || 'open'),",
+                "forge: String(s.forge || 'github'), repo: String(s.repo || ''), state: String(s.state || 'open'), prs: [],",
+            )
+            (tmp_dir / "cli-envelope.js").write_text(env_text, encoding="utf-8")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "bad_pr.js").write_text(
+                "var x = { action: 'merge_dry_run', target_base: 'main', clean_merge: true, colocated_sync: 'planned' };\n",
+                encoding="utf-8",
+            )
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            rules = {err.get("rule") for err in report["errors"]}
+            self.assertIn("fabricated_pr_payload_keys", rules)
+            messages = [str(err.get("error", "")) for err in report["errors"]]
+            self.assertTrue(any("pr list must not emit fabricated key prs" in m for m in messages), messages)
 
 
 if __name__ == "__main__":

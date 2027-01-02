@@ -6,15 +6,16 @@ use crate::modal::{
     ActiveModal, ConfirmAction, PickerAction, PickerItem, PickerModal, PromptAction,
     TextPromptModal,
 };
-use crate::model_remote::PrSummary;
+use crate::model_remote::{PrDetailView, PrSummary};
 use crate::worker::{CancelSlot, RequestKind};
 
-const REMOTE_SLOTS: [CancelSlot; 9] = [
+const REMOTE_SLOTS: [CancelSlot; 10] = [
     CancelSlot::RemoteSync,
     CancelSlot::PrStatus,
     CancelSlot::PrStackStatus,
     CancelSlot::PrList,
     CancelSlot::PrDetail,
+    CancelSlot::PrDiff,
     CancelSlot::PrChecks,
     CancelSlot::PrComments,
     CancelSlot::PrCheck,
@@ -77,6 +78,7 @@ impl App {
             self.latest_pr_stack_req,
             self.latest_pr_list_req,
             self.latest_pr_view_req,
+            self.latest_pr_diff_req,
             self.latest_pr_checks_req,
             self.latest_pr_comments_req,
             self.latest_pr_check_req,
@@ -103,6 +105,7 @@ impl App {
             self.latest_pr_stack_req.take(),
             self.latest_pr_list_req.take(),
             self.latest_pr_view_req.take(),
+            self.latest_pr_diff_req.take(),
             self.latest_pr_checks_req.take(),
             self.latest_pr_comments_req.take(),
             self.latest_pr_check_req.take(),
@@ -120,17 +123,22 @@ impl App {
         true
     }
 
-    /// Clears cached PR details, checks, and comments and cancels their in-flight read slots.
+    /// Clears cached PR details, diff, checks, and comments and cancels their in-flight read slots.
     pub(crate) fn clear_pr_selection_details(&mut self) {
         self.pr_detail = None;
+        self.pr_diff = None;
+        self.pr_diff_hscroll = 0;
         self.pr_checks = None;
         self.pr_comments = None;
+        self.pr_thread_selected = 0;
         self.pending_pr_ready_number = None;
         self.worker.cancel_slot(CancelSlot::PrDetail);
+        self.worker.cancel_slot(CancelSlot::PrDiff);
         self.worker.cancel_slot(CancelSlot::PrChecks);
         self.worker.cancel_slot(CancelSlot::PrComments);
         for id in [
             self.latest_pr_view_req.take(),
+            self.latest_pr_diff_req.take(),
             self.latest_pr_checks_req.take(),
             self.latest_pr_comments_req.take(),
         ]
@@ -234,6 +242,10 @@ impl App {
         self.latest_pr_view_req = Some(view_id);
         self.latest_pr_checks_req = Some(checks_id);
         self.latest_pr_comments_req = Some(comments_id);
+        if self.pr_detail_view == PrDetailView::Diff {
+            let diff_id = self.dispatch(RequestKind::PrDiff { number });
+            self.latest_pr_diff_req = Some(diff_id);
+        }
         self.set_info(format!(
             "loading PR #{number} details, checks, and comments (Esc to cancel)..."
         ));
@@ -391,6 +403,12 @@ impl App {
                     false,
                 )));
             }
+            PickerAction::PrReviewVerdict { number } => {
+                self.handle_pr_review_verdict_pick(number, value);
+            }
+            PickerAction::PrMergeMode { number } => {
+                self.handle_pr_merge_mode_pick(number, value);
+            }
             _ => {}
         }
     }
@@ -494,6 +512,61 @@ impl App {
                     },
                     " Updating PR State ",
                     message,
+                );
+            }
+            ConfirmAction::PrReview(params) => {
+                let msg = format!(
+                    "Running `ord pr review {} --{}`...",
+                    params.number, params.action
+                );
+                self.dispatch_write_mutation(
+                    RequestKind::PrReview {
+                        params,
+                        dry_run: false,
+                    },
+                    " Submitting PR Review ",
+                    msg,
+                );
+            }
+            ConfirmAction::PrReply(params) => {
+                let msg = format!("Running `ord pr reply {}`...", params.number);
+                self.dispatch_write_mutation(
+                    RequestKind::PrReply {
+                        params,
+                        dry_run: false,
+                    },
+                    " Replying to Review Thread ",
+                    msg,
+                );
+            }
+            ConfirmAction::PrResolveThread(params) => {
+                let verb = if params.undo {
+                    "Unresolving"
+                } else {
+                    "Resolving"
+                };
+                let msg = format!("Running `ord pr resolve-thread {}`...", params.number);
+                self.dispatch_write_mutation(
+                    RequestKind::PrResolveThread {
+                        params,
+                        dry_run: false,
+                    },
+                    format!(" {verb} Review Thread "),
+                    msg,
+                );
+            }
+            ConfirmAction::PrMerge(params) => {
+                let msg = format!(
+                    "Running `ord pr merge {} --{}`...",
+                    params.number, params.method
+                );
+                self.dispatch_write_mutation(
+                    RequestKind::PrMerge {
+                        params,
+                        dry_run: false,
+                    },
+                    " Merging Pull Request ",
+                    msg,
                 );
             }
             _ => {}

@@ -24,8 +24,8 @@ use crate::model::{
 };
 use crate::model_diff::DiffTarget;
 use crate::model_remote::{
-    PrChecksData, PrCommentsData, PrListData, PrReadinessData, PrStackStatusData, PrStatusData,
-    PrViewData,
+    PrChecksData, PrCommentsData, PrDetailView, PrDiffData, PrListData, PrReadinessData,
+    PrStackStatusData, PrStatusData, PrViewData,
 };
 use crate::pane_search::PaneSearchState;
 use crate::theme::Theme;
@@ -294,8 +294,12 @@ pub struct App {
     pub pr_list: PrListData,
     pub pr_selected: usize,
     pub pr_detail: Option<PrViewData>,
+    pub pr_detail_view: PrDetailView,
+    pub pr_diff: Option<PrDiffData>,
+    pub pr_diff_hscroll: u16,
     pub pr_checks: Option<PrChecksData>,
     pub pr_comments: Option<PrCommentsData>,
+    pub pr_thread_selected: usize,
     pub pr_check_report: Option<PrReadinessData>,
     pub pr_scroll: u16,
 
@@ -324,6 +328,7 @@ pub struct App {
     pub(crate) latest_pr_stack_req: Option<RequestId>,
     pub(crate) latest_pr_list_req: Option<RequestId>,
     pub(crate) latest_pr_view_req: Option<RequestId>,
+    pub(crate) latest_pr_diff_req: Option<RequestId>,
     pub(crate) latest_pr_checks_req: Option<RequestId>,
     pub(crate) latest_pr_comments_req: Option<RequestId>,
     pub(crate) latest_pr_check_req: Option<RequestId>,
@@ -453,8 +458,12 @@ impl App {
             pr_list: PrListData::default(),
             pr_selected: 0,
             pr_detail: None,
+            pr_detail_view: PrDetailView::Overview,
+            pr_diff: None,
+            pr_diff_hscroll: 0,
             pr_checks: None,
             pr_comments: None,
+            pr_thread_selected: 0,
             pr_check_report: None,
             pr_scroll: 0,
             oplog: OpLogData::default(),
@@ -481,6 +490,7 @@ impl App {
             latest_pr_stack_req: None,
             latest_pr_list_req: None,
             latest_pr_view_req: None,
+            latest_pr_diff_req: None,
             latest_pr_checks_req: None,
             latest_pr_comments_req: None,
             latest_pr_check_req: None,
