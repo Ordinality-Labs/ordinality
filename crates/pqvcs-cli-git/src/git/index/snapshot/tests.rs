@@ -56,3 +56,90 @@ fn windows_mtime_settled_rejects_zero_pre_epoch_and_overflow() {
         normal_capture
     ));
 }
+
+#[cfg(windows)]
+#[test]
+fn index_matches_under_lock_windows_single_open_settled_not_found_size_and_reparse() {
+    use std::fs::{self, FileTimes};
+    use std::os::windows::fs::FileTimesExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use pqvcs_cli_core::windows_file_info::RegularFileInfoPathWatcher;
+
+    use super::{index_matches_under_lock, snapshot_index, take_lock_index_read_count};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let git_dir = pqvcs_cli_core::test_tmp::temp_root()
+        .join(format!("ord-win-idx-lock-{}-{n}", std::process::id()));
+    fs::create_dir_all(&git_dir).unwrap();
+    struct DirGuard(std::path::PathBuf);
+    impl Drop for DirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _guard = DirGuard(git_dir.clone());
+
+    let index_path = git_dir.join("index");
+    let watcher = RegularFileInfoPathWatcher::under(&git_dir);
+
+    // 1. NotFound: missing `.git/index` matches absent snapshot with 1 metadata open and 0 reads.
+    let absent_snap = snapshot_index(&git_dir).unwrap();
+    assert!(absent_snap.bytes.is_none());
+    watcher.reset();
+    let _ = take_lock_index_read_count();
+    assert!(index_matches_under_lock(&git_dir, &absent_snap).unwrap());
+    assert_eq!(watcher.count(), 1);
+    assert_eq!(take_lock_index_read_count(), 0);
+
+    // 2. Settled regular file: skips reading `.git/index` with 1 metadata open and 0 reads.
+    fs::write(&index_path, b"DIRC-settled-payload").unwrap();
+    let settled_time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let times = FileTimes::new()
+        .set_created(settled_time)
+        .set_modified(settled_time);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&index_path)
+        .unwrap()
+        .set_times(times)
+        .unwrap();
+
+    let settled_snap = snapshot_index(&git_dir).unwrap();
+    assert!(settled_snap.metadata.is_some());
+    watcher.reset();
+    let _ = take_lock_index_read_count();
+    assert!(index_matches_under_lock(&git_dir, &settled_snap).unwrap());
+    assert_eq!(watcher.count(), 1);
+    assert_eq!(take_lock_index_read_count(), 0);
+
+    // Absent expected snapshot against an existing file short-circuits false with 1 open and 0 reads.
+    watcher.reset();
+    let _ = take_lock_index_read_count();
+    assert!(!index_matches_under_lock(&git_dir, &absent_snap).unwrap());
+    assert_eq!(watcher.count(), 1);
+    assert_eq!(take_lock_index_read_count(), 0);
+
+    // 3. Size mismatch: short-circuits false with 1 metadata open and 0 reads.
+    fs::write(&index_path, b"DIRC-different-size-payload-longer").unwrap();
+    watcher.reset();
+    let _ = take_lock_index_read_count();
+    assert!(!index_matches_under_lock(&git_dir, &settled_snap).unwrap());
+    assert_eq!(watcher.count(), 1);
+    assert_eq!(take_lock_index_read_count(), 0);
+
+    // 4. Reparse point (file symlink): falls back to full read after 1 metadata open.
+    fs::remove_file(&index_path).unwrap();
+    let target = git_dir.join("index-target");
+    fs::write(&target, b"DIRC-symlink-target").unwrap();
+    if std::os::windows::fs::symlink_file(&target, &index_path).is_ok() {
+        let link_snap = snapshot_index(&git_dir).unwrap();
+        assert!(link_snap.metadata.is_none());
+        watcher.reset();
+        let _ = take_lock_index_read_count();
+        assert!(index_matches_under_lock(&git_dir, &link_snap).unwrap());
+        assert_eq!(watcher.count(), 1);
+        assert_eq!(take_lock_index_read_count(), 1);
+    }
+}
