@@ -3,7 +3,7 @@ import test from "node:test";
 import type * as vscode from "vscode";
 import type * as CommitGraphProviderModule from "../src/commitGraphProvider";
 import { OrdClient, OrdClientError } from "../src/ordClient";
-import type { LogData, LogRevision, ShowData } from "../src/types";
+import type { DiffData, LogData, LogRevision, ShowData } from "../src/types";
 import {
   createMockUriApi,
   MockThemeIcon,
@@ -158,6 +158,7 @@ test("CommitGraphViewProvider echoes activeFilter and repoKey on ready, status m
       searchText: "",
       selectedRef: "",
       conflictsOnly: false,
+      revset: "",
     });
 
     // No-repo status includes repoKey and empty filter.
@@ -170,6 +171,7 @@ test("CommitGraphViewProvider echoes activeFilter and repoKey on ready, status m
       searchText: "",
       selectedRef: "",
       conflictsOnly: false,
+      revset: "",
     });
 
     // Load repoA and apply active filter + loadMore.
@@ -198,6 +200,7 @@ test("CommitGraphViewProvider echoes activeFilter and repoKey on ready, status m
       searchText: "feat",
       selectedRef: "main",
       conflictsOnly: true,
+      revset: "",
     });
 
     // Error status also includes repoKey and current activeFilter.
@@ -210,6 +213,7 @@ test("CommitGraphViewProvider echoes activeFilter and repoKey on ready, status m
       searchText: "feat",
       selectedRef: "main",
       conflictsOnly: true,
+      revset: "",
     });
     failLog = false;
 
@@ -231,6 +235,7 @@ test("CommitGraphViewProvider echoes activeFilter and repoKey on ready, status m
       searchText: "",
       selectedRef: "",
       conflictsOnly: false,
+      revset: "",
     });
     assert.equal(logLimits[logLimits.length - 1], 51, "repo switch must reset pagination limit");
 
@@ -466,4 +471,194 @@ test("OrdClient.show forwards CallJsonOptions signal and stays backward compatib
     () => client.show("rev1", { stat: true }, { signal: ac.signal }),
     (err: unknown) => err instanceof OrdClientError && err.kind === "cancelled"
   );
+});
+
+test("CommitGraphViewProvider handles setRevset, resets limit, prunes missing parents, formats invalid revset errors, and clears on repo switch/untrusted", async () => {
+  const posted: Array<Record<string, unknown>> = [];
+  const trustedRef = { value: true };
+  const vscodeStub = createVscodeStub(trustedRef);
+  let activeRoot: string | undefined = "/workspace/repoA";
+  const logCalls: Array<{ all?: boolean; revision?: string; limit?: number; signal?: AbortSignal }> = [];
+
+  await withMockedVscode(vscodeStub, async () => {
+    const { CommitGraphViewProvider } =
+      require("../src/commitGraphProvider") as typeof CommitGraphProviderModule;
+    const { OrdClientError: MockedOrdClientError } =
+      require("../src/ordClient") as typeof import("../src/ordClient");
+
+    const fakeClient = {
+      log: async (opts: { all?: boolean; revision?: string; limit?: number; signal?: AbortSignal }): Promise<LogData> => {
+        logCalls.push(opts);
+        if (opts.revision === "bad(((") {
+          throw new MockedOrdClientError("log", "invalid_revset", "unexpected token", "check revset syntax");
+        }
+        return {
+          schema: "pqvcs/log/v1",
+          mode: "revisions",
+          revisions: opts.revision
+            ? [
+                makeRev({
+                  revision: "rev3",
+                  parents: ["revHidden"],
+                  effective_parents: ["rev1"],
+                  description: "Scoped top",
+                }),
+                makeRev({ revision: "rev1", parents: [], description: "Scoped root" }),
+              ]
+            : [makeRev({ revision: "rev1", parents: [], description: "Default root" })],
+        };
+      },
+    } as unknown as OrdClient;
+
+    const provider = new CommitGraphViewProvider(
+      vscodeStub,
+      vscodeStub.Uri.file("/ext"),
+      () => fakeClient,
+      () => activeRoot
+    );
+    const mockView = createMockWebviewView(posted);
+    provider.resolveWebviewView(mockView.view);
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Initial load uses all: true and omits revision.
+    assert.equal(logCalls[0].all, true);
+    assert.equal(logCalls[0].revision, undefined);
+    assert.equal(logCalls[0].limit, 51);
+
+    // Load more increases limit to 101.
+    await provider.handleMessage({ type: "loadMore" });
+    assert.equal(logCalls[1].limit, 101);
+
+    // Setting a revset passes revision, omits all, resets limit to 51, echoes revset, and prunes missing parents.
+    await provider.handleMessage({ type: "setRevset", revset: "  ancestors(@)  " });
+    assert.equal(logCalls[2].revision, "ancestors(@)");
+    assert.equal(logCalls[2].all, undefined);
+    assert.equal(logCalls[2].limit, 51);
+    const scopedMsg = posted[posted.length - 1];
+    assert.equal(scopedMsg.status, "ready");
+    assert.equal((scopedMsg.filter as { revset: string }).revset, "ancestors(@)");
+    const scopedRows = scopedMsg.rows as Array<{ edges: Array<{ isEffective: boolean }> }>;
+    assert.equal(scopedRows[0].edges[0].isEffective, true);
+
+    // Invalid revset surfaces OrdClientError.formatForUser() and keeps revset in filter snapshot.
+    await provider.handleMessage({ type: "setRevset", revset: "bad(((" });
+    const errMsg = posted[posted.length - 1];
+    assert.equal(errMsg.status, "error");
+    assert.equal(errMsg.message, "ord log [invalid_revset]: unexpected token (Hint: check revset syntax)");
+    assert.equal((errMsg.filter as { revset: string }).revset, "bad(((");
+
+    // Clearing revset restores all: true.
+    await provider.handleMessage({ type: "setRevset", revset: "" });
+    assert.equal(logCalls[4].all, true);
+    assert.equal(logCalls[4].revision, undefined);
+    assert.equal((posted[posted.length - 1].filter as { revset: string }).revset, "");
+
+    // Repo switch and untrusted mode both clear activeRevset.
+    await provider.handleMessage({ type: "setRevset", revset: "conflicts()" });
+    activeRoot = "/workspace/repoB";
+    await provider.refresh();
+    assert.equal((posted[posted.length - 1].filter as { revset: string }).revset, "");
+    assert.equal(logCalls[logCalls.length - 1].all, true);
+
+    await provider.handleMessage({ type: "setRevset", revset: "mutable()" });
+    trustedRef.value = false;
+    await provider.refresh();
+    assert.equal(posted[posted.length - 1].status, "untrusted");
+    assert.equal((posted[posted.length - 1].filter as { revset: string }).revset, "");
+
+    provider.dispose();
+  });
+});
+
+test("CommitGraphViewProvider handles compareRevisions via client.diff, cancels overlapping requests, and propagates errors", async () => {
+  const posted: Array<Record<string, unknown>> = [];
+  const trustedRef = { value: true };
+  const vscodeStub = createVscodeStub(trustedRef);
+  const diffCalls: Array<{
+    opts: { from?: string; to?: string; stat?: boolean };
+    signal?: AbortSignal;
+    deferred: ReturnType<typeof createDeferred<DiffData>>;
+  }> = [];
+
+  await withMockedVscode(vscodeStub, async () => {
+    const { CommitGraphViewProvider } =
+      require("../src/commitGraphProvider") as typeof CommitGraphProviderModule;
+    const { OrdClientError: MockedOrdClientError } =
+      require("../src/ordClient") as typeof import("../src/ordClient");
+
+    const fakeClient = {
+      log: async (): Promise<LogData> => ({
+        schema: "pqvcs/log/v1",
+        mode: "revisions",
+        revisions: [makeRev({ revision: "rev2", parents: ["rev1"] }), makeRev({ revision: "rev1" })],
+      }),
+      diff: (
+        opts?: { from?: string; to?: string; stat?: boolean },
+        callOpts?: { signal?: AbortSignal }
+      ): Promise<DiffData> => {
+        const deferred = createDeferred<DiffData>();
+        diffCalls.push({ opts: opts ?? {}, signal: callOpts?.signal, deferred });
+        return deferred.promise;
+      },
+    } as unknown as OrdClient;
+
+    const provider = new CommitGraphViewProvider(
+      vscodeStub,
+      vscodeStub.Uri.file("/ext"),
+      () => fakeClient,
+      () => "/workspace/repoA"
+    );
+    const mockView = createMockWebviewView(posted);
+    provider.resolveWebviewView(mockView.view);
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Overlapping compareRevisions: first request is aborted and ignored.
+    const cmp1 = provider.handleMessage({ type: "compareRevisions", fromRev: "rev1", toRev: "rev2" });
+    const cmp2 = provider.handleMessage({ type: "compareRevisions", fromRev: "rev2", toRev: "@" });
+    assert.equal(diffCalls.length, 2);
+    assert.deepEqual(diffCalls[0].opts, { from: "rev1", to: "rev2", stat: true });
+    assert.deepEqual(diffCalls[1].opts, { from: "rev2", to: "@", stat: true });
+    assert.equal(diffCalls[0].signal?.aborted, true);
+    assert.equal(diffCalls[1].signal?.aborted, false);
+
+    diffCalls[1].deferred.resolve({
+      from: "rev2",
+      to: "rev3",
+      files: [{ path: "src/app.ts", change: "modified", binary: false, insertions: 5, deletions: 2 }],
+      summary: { files: 1, insertions: 5, deletions: 2 },
+    });
+    await cmp2;
+
+    diffCalls[0].deferred.resolve({
+      from: "rev1",
+      to: "rev2",
+      files: [{ path: "stale.ts", change: "added", binary: false }],
+      summary: { files: 1, insertions: 1, deletions: 0 },
+    });
+    await cmp1;
+
+    const cmpMsgs = posted.filter((m) => m.type === "compareFiles");
+    assert.equal(cmpMsgs.length, 1);
+    assert.equal(cmpMsgs[0].status, "ready");
+    assert.equal(cmpMsgs[0].fromRev, "rev2");
+    assert.equal(cmpMsgs[0].toRev, "rev3");
+    assert.equal(cmpMsgs[0].requestedToRev, "@");
+    assert.deepEqual(cmpMsgs[0].summary, { files: 1, insertions: 5, deletions: 2 });
+
+    // Error propagation formats OrdClientError.
+    const cmp3 = provider.handleMessage({ type: "compareRevisions", fromRev: "rev1", toRev: "missing" });
+    diffCalls[2].deferred.reject(new MockedOrdClientError("diff", "not_found", "unknown revision"));
+    await cmp3;
+    const errMsg = posted[posted.length - 1];
+    assert.equal(errMsg.type, "compareFiles");
+    assert.equal(errMsg.status, "error");
+    assert.equal(errMsg.errorMessage, "ord diff [not_found]: unknown revision");
+
+    // Dispose aborts in-flight compare.
+    const cmp4 = provider.handleMessage({ type: "compareRevisions", fromRev: "rev1", toRev: "rev2" });
+    provider.dispose();
+    assert.equal(diffCalls[3].signal?.aborted, true);
+    diffCalls[3].deferred.reject(new Error("after dispose"));
+    await cmp4;
+  });
 });

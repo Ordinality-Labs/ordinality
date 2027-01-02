@@ -112,6 +112,18 @@ test("buildCommitGraphHtml enforces strict CSP with no remote requests or inline
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)/i);
   assert.match(html, /<script src="vscode-webview:\/\/test-id\/media\/commitGraph\.js"><\/script>/);
   assert.match(html, /id="btn-jump-wc"/);
+  for (const id of [
+    "filter-revset",
+    "filter-revset-preset",
+    "btn-revset-clear",
+    "compare-banner",
+    "btn-compare-pin",
+    "btn-compare-wc",
+    "btn-compare-swap",
+    "btn-compare-exit",
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`), `expected element #${id}`);
+  }
   for (const action of [
     "describe",
     "switch",
