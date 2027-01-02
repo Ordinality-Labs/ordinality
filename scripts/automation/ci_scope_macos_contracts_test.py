@@ -9,6 +9,7 @@ import tomllib
 from pathlib import Path
 
 from ci_scope_test_support import BASH, CHECK_WORKFLOW, ROOT, git
+from harness_helpers import read_check_workflow_suite_text, read_gate_script_text
 
 
 class CiScopeMacosContractsMixin:
@@ -113,6 +114,8 @@ class CiScopeMacosContractsMixin:
         )
 
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        macos_workflow_text = (CHECK_WORKFLOW.parent / "macos-checks.yml").read_text(encoding="utf-8")
+        suite_text = read_check_workflow_suite_text(ROOT)
         scope_body = self._extract_check_workflow_job_body(workflow_text, "scope")
         for output_name in ("macos_rust", "macos_fault", "macos_no_default", "macos_secondary_lanes", "macos_specific"):
             self.assertIn(f"{output_name}: ${{{{ steps.scope.outputs.{output_name} }}}}", scope_body)
@@ -157,14 +160,15 @@ class CiScopeMacosContractsMixin:
                 self.assertEqual(out["macos_rust"], "true")
                 self.assertEqual(out["local_rust"], "true")
 
-        macos_build_body = self._extract_check_workflow_job_body(workflow_text, "macos_build")
-        macos_clippy_body = self._extract_check_workflow_job_body(workflow_text, "macos_clippy")
-        macos_pr_core_build_body = self._extract_check_workflow_job_body(workflow_text, "macos_pr_core_build")
-        macos_pr_core_shard_body = self._extract_check_workflow_job_body(workflow_text, "macos_pr_core_shard")
-        macos_secondary_body = self._extract_check_workflow_job_body(workflow_text, "macos_secondary")
-        macos_shard_body = self._extract_check_workflow_job_body(workflow_text, "macos_shard")
-        self.assertNotIn("  macos_extra_checks:\n", workflow_text)
+        macos_build_body = self._extract_check_workflow_job_body(macos_workflow_text, "macos_build")
+        macos_clippy_body = self._extract_check_workflow_job_body(macos_workflow_text, "macos_clippy")
+        macos_pr_core_build_body = self._extract_check_workflow_job_body(macos_workflow_text, "macos_pr_core_build")
+        macos_pr_core_shard_body = self._extract_check_workflow_job_body(macos_workflow_text, "macos_pr_core_shard")
+        macos_secondary_body = self._extract_check_workflow_job_body(macos_workflow_text, "macos_secondary")
+        macos_shard_body = self._extract_check_workflow_job_body(macos_workflow_text, "macos_shard")
+        self.assertNotIn("  macos_extra_checks:\n", suite_text)
         macos_body = self._extract_check_workflow_job_body(workflow_text, "macos")
+        macos_verify_body = self._extract_check_workflow_job_body(macos_workflow_text, "macos_verify")
 
         for macos_runner_body in (
             macos_build_body,
@@ -178,7 +182,7 @@ class CiScopeMacosContractsMixin:
             self.assertNotIn("mold", macos_runner_body)
 
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')",
+            "if: inputs.skip != 'true' && inputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || inputs.macos_specific == 'true')",
             macos_build_body,
         )
         cargo_manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
@@ -186,8 +190,8 @@ class CiScopeMacosContractsMixin:
             member.split("/", 1)[1] for member in cargo_manifest["workspace"]["default-members"]
         )
         self.assertEqual(len(default_member_crates), 37)
-        workflow_header = workflow_text.split("\njobs:\n", 1)[0]
-        self.assertEqual(workflow_text.count("MACOS_TESTED_PACKAGES:"), 1)
+        workflow_header = macos_workflow_text.split("\njobs:\n", 1)[0]
+        self.assertEqual(macos_workflow_text.count("MACOS_TESTED_PACKAGES:"), 1)
         self.assertIn("MACOS_TESTED_PACKAGES:", workflow_header)
         self.assertIn("MACOS_PR_CORE_PACKAGES:", workflow_header)
         tested_block_match = re.search(
@@ -238,23 +242,22 @@ class CiScopeMacosContractsMixin:
         )
 
         macos_pr_core_if = (
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' "
-            "&& needs.scope.outputs.macos_pr_core == 'true' "
+            "if: inputs.skip != 'true' && inputs.macos_rust == 'true' "
+            "&& inputs.macos_pr_core == 'true' "
             "&& github.event_name == 'pull_request' "
             "&& !contains(github.event.pull_request.labels.*.name, 'full-ci') "
-            "&& needs.scope.outputs.macos_specific != 'true'"
+            "&& inputs.macos_specific != 'true'"
         )
         for token in (
             "name: check (macos pr core build)",
-            "needs: [scope]",
             macos_pr_core_if,
             "ORD_BUILD_COMMIT: ci-build",
             "CARGO_PROFILE_DEV_STRIP: symbols",
             "CARGO_PROFILE_TEST_STRIP: symbols",
             "rust-target-macosbuild-",
-            "MACOS_PR_CORE_SCOPED_PACKAGES: ${{ needs.scope.outputs.macos_pr_core_packages || 'all' }}",
-            "MACOS_PR_CORE_SHARD_COUNT: ${{ needs.scope.outputs.macos_pr_core_shard_count || '2' }}",
-            "INCLUDE_ORD_BINARY: ${{ (needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true') && 'true' || 'false' }}",
+            "MACOS_PR_CORE_SCOPED_PACKAGES: ${{ inputs.macos_pr_core_packages || 'all' }}",
+            "MACOS_PR_CORE_SHARD_COUNT: ${{ inputs.macos_pr_core_shard_count || '2' }}",
+            "INCLUDE_ORD_BINARY: ${{ (inputs.ord_tui == 'true' || inputs.vscode_extension == 'true') && 'true' || 'false' }}",
             "bash scripts/macos-pr-core-build.sh",
             "uses: ./actions/batch-upload-artifacts",
             "manifest-file: ${{ runner.temp }}/macos-pr-core-upload-manifest.json",
@@ -283,17 +286,17 @@ class CiScopeMacosContractsMixin:
         self.assertNotIn("- name: Save target cache", macos_pr_core_build_body)
 
         for macos_ui_job in ("macos_ord_tui", "macos_vscode_extension"):
-            macos_ui_body = self._extract_check_workflow_job_body(workflow_text, macos_ui_job)
-            self.assertIn("needs: [scope, macos_build, macos_pr_core_build]", macos_ui_body)
+            macos_ui_body = self._extract_check_workflow_job_body(macos_workflow_text, macos_ui_job)
+            self.assertIn("needs: [macos_build, macos_pr_core_build]", macos_ui_body)
             self.assertIn("ORD_BUILD_COMMIT: ci-build", macos_ui_body)
             self.assertIn("key: rust-target-macosbuild-", macos_ui_body)
             self.assertNotIn("rust-target-build-", macos_ui_body)
 
         for token in (
             "name: check (macos pr core shard ${{ matrix.shard }})",
-            "needs: [scope, macos_pr_core_build]",
+            "needs: [macos_pr_core_build]",
             macos_pr_core_if,
-            "shard: ${{ fromJSON(needs.scope.outputs.macos_pr_core_shard_matrix || '[1,2]') }}",
+            "shard: ${{ fromJSON(inputs.macos_pr_core_shard_matrix || '[1,2]') }}",
             "fail-fast: false",
             "PROPTEST_CASES: 32",
             "name: macos-pr-core-helpers",
@@ -301,7 +304,7 @@ class CiScopeMacosContractsMixin:
             "scripts/automation/macos_weighted_shard.py",
             "--weights-file .config/macos-shard-weights.json",
             "--ignore-manifest-shard-overhead",
-            '--shard-count "${{ needs.scope.outputs.macos_pr_core_shard_count || \'2\' }}"',
+            '--shard-count "${{ inputs.macos_pr_core_shard_count || \'2\' }}"',
             "--runner-concurrency 3",
             "cargo-nextest nextest run",
             '--archive-file "${RUNNER_TEMP}/macos-pr-core-archive-shard-${{ matrix.shard }}.tar.zst"',
@@ -425,19 +428,17 @@ class CiScopeMacosContractsMixin:
         )
 
         self.assertIn("ORD_BUILD_COMMIT: ci-build", macos_build_body)
-        self.assertIn("needs: [scope]", macos_clippy_body)
         self.assertIn("ORD_BUILD_COMMIT: static-check", macos_clippy_body)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && needs.scope.outputs.macos_clippy == 'true'",
+            "if: inputs.skip != 'true' && inputs.macos_rust == 'true' && inputs.macos_clippy == 'true'",
             macos_clippy_body,
         )
         self.assertIn("rust-target-macosclippy-", macos_clippy_body)
 
         for snippet in (
-            "needs: [scope]",
             "ORD_BUILD_COMMIT: ci-build",
-            "if: needs.scope.outputs.skip != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true') && (needs.scope.outputs.macos_fault == 'true' || needs.scope.outputs.macos_no_default == 'true')",
-            "lane: ${{ fromJSON(needs.scope.outputs.macos_secondary_lanes || '[]') }}",
+            "if: inputs.skip != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || inputs.macos_specific == 'true') && (inputs.macos_fault == 'true' || inputs.macos_no_default == 'true')",
+            "lane: ${{ fromJSON(inputs.macos_secondary_lanes || '[]') }}",
             "rust-target-macos${{ matrix.lane }}-",
             "--no-default-features",
             "Test pqvcs-sign (--features https-transport)",
@@ -448,14 +449,14 @@ class CiScopeMacosContractsMixin:
             "--features fault-injection",
         ):
             self.assertIn(snippet, macos_secondary_body)
-        self.assertNotIn("needs.scope.outputs.macos_rust == 'true'", macos_secondary_body)
+        self.assertNotIn("inputs.macos_rust == 'true'", macos_secondary_body)
         self.assertNotIn(
             'cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test unit_backend --test backend_integration >> "$CARGO_ACTIVE_UNITS_FILE"',
             macos_secondary_body,
         )
 
         for snippet in (
-            "needs: [scope, macos_build]",
+            "needs: [macos_build]",
             "shard: [1, 2, 3, 4]",
             "fail-fast: false",
             "- name: Extract pqvcs-sign and ord binaries from macOS nextest archive",
@@ -515,28 +516,21 @@ class CiScopeMacosContractsMixin:
         for snippet in (
             "name: check (macos apple silicon)",
             "runs-on: ubuntu-latest",
-            "needs: [scope, macos_build, macos_clippy, macos_pr_core_build, macos_pr_core_shard, macos_shard, macos_secondary, macos_ord_tui, macos_vscode_extension]",
+            "needs: [scope, macos_checks]",
             "if: always() && !cancelled()",
         ):
             self.assertIn(snippet, macos_body)
+        self.assertIn(
+            "needs: [macos_build, macos_clippy, macos_pr_core_build, macos_pr_core_shard, macos_shard, macos_secondary, macos_ord_tui, macos_vscode_extension]",
+            macos_verify_body,
+        )
         self.assertNotIn("macos_extra_checks", macos_body)
 
         prune_body = self._extract_check_workflow_job_body(workflow_text, "prune_target_caches")
-        for dep in ("macos_build", "macos_clippy", "macos_secondary"):
-            self.assertIn(dep, prune_body)
+        self.assertIn("macos_checks", prune_body)
         self.assertNotIn(", macos]", prune_body)
 
-        gate_match = re.search(
-            r"^      - name: Require macOS checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            macos_body,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(gate_match, "missing Require macOS checks to pass script")
-        assert gate_match is not None
-        gate_script = "\n".join(
-            line[10:] if line.startswith(" " * 10) else line
-            for line in gate_match.group(1).splitlines()
-        )
+        gate_script = read_gate_script_text(ROOT, "macos")
         base_macos_env = {
             "SCOPE_RESULT": "success",
             "SCOPE_SKIP": "false",
@@ -598,13 +592,13 @@ class CiScopeMacosContractsMixin:
                 )
                 self.assertEqual(res.returncode, expected_rc, res.stdout + res.stderr)
 
-        pr_core_if = "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')"
-        pr_core_build_body = self._extract_check_workflow_job_body(workflow_text, "windows_pr_core_build")
+        pr_core_if = "if: inputs.skip != 'true' && inputs.windows_rust == 'true' && inputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')"
+        pr_core_build_body = self._extract_check_workflow_job_body(suite_text, "windows_pr_core_build")
         for needle in ("runs-on: windows-latest", pr_core_if, "./scripts/check.ps1 -CiPrCore -CiBuild", "scripts/partition-nextest-archive.py", "windows-pr-core-helpers", "windows-ord-binary=target/debug/ord.exe", "uses: ./actions/batch-upload-artifacts", "manifest-file: ${{ runner.temp }}/windows-pr-core-upload-manifest.json"):
             self.assertIn(needle, pr_core_build_body)
 
-        pr_core_shard_body = self._extract_check_workflow_job_body(workflow_text, "windows_pr_core_shard")
-        for needle in ("needs: [scope, windows_pr_core_build]", "runs-on: windows-latest", pr_core_if, "PROPTEST_CASES: 32", "name: windows-pr-core-helpers", "name: windows-pr-core-archive-shard-${{ matrix.shard }}", "./scripts/check.ps1 -CiPrCore", "-ArchiveFile", "-TestListJson"):
+        pr_core_shard_body = self._extract_check_workflow_job_body(suite_text, "windows_pr_core_shard")
+        for needle in ("needs: [windows_pr_core_build]", "runs-on: windows-latest", pr_core_if, "PROPTEST_CASES: 32", "name: windows-pr-core-helpers", "name: windows-pr-core-archive-shard-${{ matrix.shard }}", "./scripts/check.ps1 -CiPrCore", "-ArchiveFile", "-TestListJson"):
             self.assertIn(needle, pr_core_shard_body)
 
         toolchain_action = (
@@ -614,7 +608,7 @@ class CiScopeMacosContractsMixin:
         self.assertIn("x86_64-apple-darwin", toolchain_action)
 
     def test_macos_shard_4_binary_extraction_handles_zstd_epipe(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        workflow_text = (CHECK_WORKFLOW.parent / "macos-checks.yml").read_text(encoding="utf-8")
         macos_shard_body = self._extract_check_workflow_job_body(workflow_text, "macos_shard")
         extract_match = re.search(
             r"^      - name: Extract pqvcs-sign and ord binaries from macOS nextest archive\n"

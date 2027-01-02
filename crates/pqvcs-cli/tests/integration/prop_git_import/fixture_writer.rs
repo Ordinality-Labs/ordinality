@@ -4,7 +4,8 @@ use std::fs;
 use pqvcs_cli::git::index::dirc::{serialize_dirc, DircEntry, StatFields};
 use pqvcs_cli::git::objects::{tree_body, GitTreeEntry, LooseWriter};
 use pqvcs_cli_test_support::git::{
-    git_ok, read_loose_objects_in_process, read_refs_in_process_or_git,
+    git_ok, read_loose_object_meta_in_process, read_loose_object_types_and_meta_in_process,
+    read_loose_object_types_in_process, read_refs_in_process_or_git, LooseObjectMeta,
 };
 use pqvcs_cli_test_support::OrdHarness;
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType};
@@ -106,6 +107,18 @@ fn stat_fields_for_metadata(meta: &fs::Metadata) -> StatFields {
     }
 }
 
+pub(super) fn is_regular_inline_tree(tree: &BTreeMap<String, TreeEntry>) -> bool {
+    tree.values().all(|entry| {
+        matches!(
+            entry,
+            TreeEntry::Inline {
+                mode: "100644" | "100755",
+                ..
+            }
+        )
+    })
+}
+
 pub(super) fn checkout_regular_tree_in_process(
     ord: &OrdHarness,
     tree: &BTreeMap<String, TreeEntry>,
@@ -127,19 +140,29 @@ pub(super) fn checkout_regular_tree_in_process(
 
     let mut dirc_entries = Vec::with_capacity(tree.len());
     for (rel_path, entry) in tree {
-        let TreeEntry::Inline { data, .. } = entry else {
-            unreachable!("regular-file checkout only handles inline 100644 entries");
+        let TreeEntry::Inline { mode, data } = entry else {
+            unreachable!("regular-file checkout only handles inline 100644/100755 entries");
+        };
+        let dirc_mode = match *mode {
+            "100644" => 0o100644,
+            "100755" => 0o100755,
+            other => unreachable!("unexpected regular-file mode {other}"),
         };
         let full_path = work.join(rel_path);
         if let Some(parent) = full_path.parent() {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(&full_path, data).unwrap();
+        #[cfg(unix)]
+        if dirc_mode == 0o100755 {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&full_path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let meta = fs::symlink_metadata(&full_path).unwrap();
         let blob_id = git_object_id(FORMAT, GitObjectType::Blob, data);
         dirc_entries.push(DircEntry {
             stat: stat_fields_for_metadata(&meta),
-            mode: 0o100644,
+            mode: dirc_mode,
             oid: blob_id.bytes().to_vec(),
             skip_worktree: false,
             path: rel_path.as_bytes().to_vec(),
@@ -156,13 +179,7 @@ pub(super) struct Freeze {
     pub(super) head: String,
 }
 
-fn object_catalog(ord: &OrdHarness) -> BTreeMap<String, String> {
-    if let Some(objects) = read_loose_objects_in_process(&ord.work().join(".git")) {
-        return objects
-            .into_iter()
-            .map(|(id, (kind, _))| (id, kind))
-            .collect();
-    }
+fn object_catalog_git(ord: &OrdHarness) -> BTreeMap<String, String> {
     let out = git_ok(
         ord,
         &[
@@ -181,6 +198,13 @@ fn object_catalog(ord: &OrdHarness) -> BTreeMap<String, String> {
         .collect()
 }
 
+fn object_catalog(ord: &OrdHarness) -> BTreeMap<String, String> {
+    if let Some(objects) = read_loose_object_types_in_process(&ord.work().join(".git")) {
+        return objects;
+    }
+    object_catalog_git(ord)
+}
+
 fn freeze_refs_and_head(ord: &OrdHarness) -> (BTreeMap<String, String>, String) {
     let refs = read_refs_in_process_or_git(ord);
     let head = fs::read_to_string(ord.work().join(".git/HEAD"))
@@ -190,10 +214,50 @@ fn freeze_refs_and_head(ord: &OrdHarness) -> (BTreeMap<String, String>, String) 
     (refs, head)
 }
 
-pub(super) fn freeze(ord: &OrdHarness) -> Freeze {
+pub(super) fn freeze_with_loose_meta(
+    ord: &OrdHarness,
+) -> (Freeze, Option<BTreeMap<String, LooseObjectMeta>>) {
     let (refs, head) = freeze_refs_and_head(ord);
+    if let Some((objects, meta)) =
+        read_loose_object_types_and_meta_in_process(&ord.work().join(".git"))
+    {
+        return (
+            Freeze {
+                objects,
+                refs,
+                head,
+            },
+            Some(meta),
+        );
+    }
+    (
+        Freeze {
+            objects: object_catalog_git(ord),
+            refs,
+            head,
+        },
+        None,
+    )
+}
+
+pub(super) fn freeze_reusing_unchanged(
+    ord: &OrdHarness,
+    previous_objects: &BTreeMap<String, String>,
+    previous_meta: Option<&BTreeMap<String, LooseObjectMeta>>,
+) -> Freeze {
+    let (refs, head) = freeze_refs_and_head(ord);
+    let objects = match previous_meta {
+        Some(prev)
+            if read_loose_object_meta_in_process(&ord.work().join(".git"))
+                .as_ref()
+                .is_some_and(|curr| curr == prev) =>
+        {
+            previous_objects.clone()
+        }
+        _ => object_catalog(ord),
+    };
     Freeze {
-        objects: object_catalog(ord),
+        objects,
         refs,
         head,
     }
