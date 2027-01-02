@@ -697,10 +697,31 @@ pub(super) fn targets_proof_verify(args: &[OsString]) -> bool {
 }
 
 pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
-    let clap_color = resolve_clap_color_choice(args);
+    let mut cached_clap_color: Option<clap::ColorChoice> = None;
+    let mut clap_color =
+        || *cached_clap_color.get_or_insert_with(|| resolve_clap_color_choice(args));
+
     if let Some(stage_one) = scan_stage_one(args) {
-        let cmd = apply_clap_color(build_scoped_command(stage_one), clap_color);
-        let matches = cmd.try_get_matches_from(args)?;
+        let mut cmd = build_scoped_command(stage_one);
+        if stage_one.help_level != HelpLevel::None {
+            cmd = apply_clap_color(cmd, clap_color());
+        }
+        let matches = match cmd.try_get_matches_from(args) {
+            Ok(matches) => matches,
+            Err(err) => {
+                if stage_one.help_level == HelpLevel::None
+                    && clap_color() == clap::ColorChoice::Never
+                {
+                    let plain_cmd =
+                        apply_clap_color(build_scoped_command(stage_one), clap::ColorChoice::Never);
+                    return match plain_cmd.try_get_matches_from(args) {
+                        Err(plain_err) => Err(plain_err),
+                        Ok(_) => Err(err),
+                    };
+                }
+                return Err(err);
+            }
+        };
         let global = GlobalArgs::from_arg_matches(&matches)?;
         if !(stage_one.top.is_group() && stage_one.child.is_none())
             && let Some((_, sub_matches)) = matches.subcommand()
@@ -709,8 +730,9 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
             return Ok(Cli { global, command });
         }
     }
+    let color = clap_color();
     if is_version_request(args) {
-        let cmd = apply_clap_color(build_version_command(), clap_color);
+        let cmd = apply_clap_color(build_version_command(), color);
         let _matches = cmd.try_get_matches_from(args)?;
     }
     if is_top_level_help_request(args) {
@@ -720,18 +742,18 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
         {
             let cmd = apply_clap_color(
                 build_shallow_top_level_command_inner(is_help_all_at(args, help_idx)),
-                clap_color,
+                color,
             );
             let mut effective = Vec::with_capacity(help_idx.saturating_add(1));
             effective.extend_from_slice(prefix);
             effective.push(OsString::from("--help"));
             let _matches = cmd.try_get_matches_from(&effective)?;
         } else {
-            let cmd = apply_clap_color(build_shallow_top_level_command(), clap_color);
+            let cmd = apply_clap_color(build_shallow_top_level_command(), color);
             let _matches = cmd.try_get_matches_from(args)?;
         }
     }
-    let shallow_err_cmd = apply_clap_color(build_shallow_error_command(), clap_color);
+    let shallow_err_cmd = apply_clap_color(build_shallow_error_command(), color);
     match shallow_err_cmd.try_get_matches_from(args) {
         Ok(_) => {}
         Err(err)
@@ -742,7 +764,6 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
                 && has_help_for_known_command(args)) => {}
         Err(err) => return Err(err),
     }
-    let matches =
-        apply_clap_color(super::build_cli_command(), clap_color).try_get_matches_from(args)?;
+    let matches = apply_clap_color(super::build_cli_command(), color).try_get_matches_from(args)?;
     Cli::from_arg_matches(&matches)
 }

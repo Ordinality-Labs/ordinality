@@ -42,7 +42,7 @@ pub fn run_binary() -> ExitCode {
             );
             let rendered = help::format_help_topic(topic_req.topic, presentation.style());
             if let Err(e) = crate::term::print_paged(&rendered, presentation) {
-                let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+                let _stderr_guard = presentation.install_stderr_color_guard();
                 let rendered_err = e.diagnostic().render_terminal();
                 helpers::write_error(rendered_err.strip_prefix("ord: ").unwrap_or(&rendered_err));
                 return ExitCode::FAILURE;
@@ -74,7 +74,7 @@ pub fn run_binary() -> ExitCode {
                 Verbosity::Normal,
                 &UiPreferences::default(),
             );
-            let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+            let _stderr_guard = presentation.install_stderr_color_guard();
             let early_ctx = RunContext::without_directory(presentation);
             return ExitCode::from(early_error::render_alias_error(
                 &early_ctx,
@@ -151,7 +151,7 @@ pub fn run_binary() -> ExitCode {
             &startup.ui_prefs,
         )
     };
-    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    let _stderr_guard = presentation.install_stderr_color_guard();
     let finish_ctx = RunContext::without_directory(presentation);
     ExitCode::from(finish_exit_code(
         run_with_sinks(
