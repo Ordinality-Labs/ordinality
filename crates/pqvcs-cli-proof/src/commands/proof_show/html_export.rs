@@ -324,7 +324,7 @@ pub(super) fn render_html(envelope: &ProofEnvelope, display_path: &Path) -> Stri
             ("Status", vec!["present_unverified".to_owned()]),
             (
                 "Note",
-                vec!["Not cryptographically verified; run 'ord proof verify'.".to_owned()],
+                vec!["Not cryptographically verified; run 'ord proof verify <path>'.".to_owned()],
             ),
         ];
         push_json_section(
@@ -584,7 +584,7 @@ pub(super) fn render_html(envelope: &ProofEnvelope, display_path: &Path) -> Stri
         banner: Some(Banner {
             tone: Tone::Warn,
             label: "Diagnostic Only",
-            message: "diagnostic_only: true — This report shows unverified producer-reported bundle fields. Run 'ord proof verify' to cryptographically verify acceptance.",
+            message: "diagnostic_only: true — This report shows unverified producer-reported bundle fields. Run 'ord proof verify <path>' to cryptographically verify acceptance.",
         }),
         body_html: &body,
         extra_css: "",
