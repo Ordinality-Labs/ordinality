@@ -70,6 +70,7 @@ from site_audit_css import (
     audit_control_states_completeness,
     audit_css_layer_order,
     audit_mobile_css,
+    audit_undefined_css_vars,
 )
 from site_audit_links import (
     DEFAULT_EXTERNAL_LINK_TIMEOUT,
@@ -654,6 +655,7 @@ def run_audit(
         "sandbox_and_metadata_parity": audit_sandbox_and_metadata_parity(site_dir),
         "mobile_css": audit_mobile_css(site_dir),
         "css_layer_order": audit_css_layer_order(site_dir),
+        "undefined_css_vars": audit_undefined_css_vars(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
         "try_fixtures": audit_try_fixtures(site_dir),
         "appliance_cli_parity": audit_portal_appliance_cli(site_dir, repo_root),

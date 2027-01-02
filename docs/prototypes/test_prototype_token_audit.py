@@ -76,6 +76,39 @@ class PrototypeTokenAuditTest(unittest.TestCase):
             self.assertFalse(report["passed"])
             self.assertEqual(report["inline_style_count"], 1)
 
+    def test_rejects_undefined_css_var_and_allows_local_and_js_vars(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = self._make_minimal_fixture(
+                Path(tmpdir),
+                css_body=".box {\n  background: var(--missing-token);\n}\n",
+            )
+            report = audit_design_tokens(tmp)
+            self.assertFalse(report["passed"], report)
+            self.assertEqual(report["undefined_var_count"], 1)
+            self.assertTrue(
+                any("styles.css:2:" in err and "--missing-token" in err for err in report["errors"]),
+                report["errors"],
+            )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = self._make_minimal_fixture(
+                Path(tmpdir),
+                css_body=(
+                    ".box {\n"
+                    "  --local-bg: var(--surface);\n"
+                    "  background: var(--local-bg);\n"
+                    "  top: var(--js-top-offset, 0px);\n"
+                    "}\n"
+                ),
+            )
+            (tmp / "app.js").write_text(
+                "document.documentElement.style.setProperty('--js-top-offset', '16px');\n",
+                encoding="utf-8",
+            )
+            report = audit_design_tokens(tmp)
+            self.assertTrue(report["passed"], report)
+            self.assertEqual(report["undefined_var_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

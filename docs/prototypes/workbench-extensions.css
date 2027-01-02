@@ -14,7 +14,7 @@
   justify-content: space-between;
   gap: var(--space-1-5);
   padding: var(--space-1-5) var(--space-2-5);
-  background: var(--surface-subtle);
+  background: var(--surface-low);
 }
 
 .wc-branches-toggle {
@@ -73,7 +73,7 @@
   padding: var(--space-1) var(--space-1-5);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
+  background: var(--surface);
   font-size: var(--text-xs);
 }
 
@@ -167,7 +167,7 @@
   padding: var(--space-1-5) var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
+  background: var(--surface-low);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   color: var(--ink);
