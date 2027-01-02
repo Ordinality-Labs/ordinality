@@ -32,17 +32,19 @@
   var NEEDS_YES_HINT =
     'confirmation_required: --json mode requires --yes for non-interactive ord undo --run execution';
   var PROOF_VALUE_FLAGS = Object.freeze({
-    '--trust-anchors': true,
-    '--repo': true,
-    '--evaluation-time': true,
-    '--object-root': true,
-    '--witness-trust-anchors': true,
-    '--out': true,
-    '--output': true,
-    '--warrant': true,
-    '--scope': true,
-    '--run': true
+    '--trust-anchors': true, '--repo': true, '--evaluation-time': true, '--object-root': true,
+    '--witness-trust-anchors': true, '-o': true, '--output': true, '-m': true, '--message': true,
+    '--revision': true, '--warrant': true, '--run': true, '--descriptor': true, '--reconciliation': true
   });
+  var PROOF_CREATE_VALUE_FLAGS = Object.freeze({ '-m': true, '--message': true, '--revision': true, '--run': true, '--warrant': true, '-o': true, '--output': true });
+  var PROOF_CREATE_BOOL_FLAGS = Object.freeze({ '--json': true });
+  var PROOF_WARRANT_VALUE_FLAGS = Object.freeze({ '--run': true, '-o': true, '--output': true });
+  var PROOF_WARRANT_BOOL_FLAGS = Object.freeze({ '--latest': true, '--json': true });
+  var PROOF_PROTECT_VALUE_FLAGS = Object.freeze({
+    '--descriptor': true, '--reconciliation': true, '--evaluation-time': true, '--object-root': true,
+    '--trust-anchors': true, '--repo': true, '-o': true, '--output': true, '--witness-trust-anchors': true
+  });
+  var PROOF_PROTECT_BOOL_FLAGS = Object.freeze({ '--non-strict-witness': true, '--json': true });
 
   function tokenizeCommand(raw) {
     var trimmed = String(raw || '').trim().replace(/^\$\s*/, '');
@@ -58,15 +60,20 @@
     return false;
   }
 
-  function getFlagValue(tokens, longFlag) {
+  function getFlagValue(tokens, longFlag, shortFlag) {
     for (var i = 0; i < tokens.length; i += 1) {
       var tok = tokens[i];
-      if (tok === longFlag) {
+      if (tok === '--') break;
+      if (tok === longFlag || (shortFlag && tok === shortFlag)) {
         return i + 1 < tokens.length && tokens[i + 1].indexOf('-') !== 0 ? tokens[i + 1] : null;
       }
       if (tok.indexOf(longFlag + '=') === 0) {
         var val = tok.slice(longFlag.length + 1);
         return val || null;
+      }
+      if (shortFlag && tok.indexOf(shortFlag + '=') === 0) {
+        var sVal = tok.slice(shortFlag.length + 1);
+        return sVal || null;
       }
     }
     return null;
@@ -81,16 +88,53 @@
         for (var j = i + 1; j < tokens.length; j += 1) positionals.push(tokens[j]);
         break;
       }
-      if (tok.indexOf('--') === 0) {
+      if (tok.indexOf('-') === 0) {
         if (tok.indexOf('=') === -1 && PROOF_VALUE_FLAGS[tok] && i + 1 < tokens.length) {
           i += 1;
         }
         continue;
       }
-      if (tok.indexOf('-') === 0) continue;
       positionals.push(tok);
     }
     return positionals;
+  }
+
+  function proofCmdLabel(subcommand) {
+    return ['ord', 'proof', subcommand].join(' ');
+  }
+
+  function validateSubcommandFlags(tokens, subcommand, allowedValueFlags, allowedBoolFlags) {
+    for (var i = 0; i < tokens.length; i += 1) {
+      var tok = tokens[i];
+      if (!tok) continue;
+      if (tok === '--') break;
+      if (tok.indexOf('-') !== 0) continue;
+      var eqIdx = tok.indexOf('=');
+      var flagName = eqIdx === -1 ? tok : tok.slice(0, eqIdx);
+      if (allowedValueFlags[flagName]) {
+        if (eqIdx !== -1) {
+          if (!tok.slice(eqIdx + 1)) {
+            return "missing value for '" + flagName + "' in '" + proofCmdLabel(subcommand) + "'";
+          }
+        } else if (i + 1 >= tokens.length || tokens[i + 1].indexOf('-') === 0) {
+          return "missing value for '" + flagName + "' in '" + proofCmdLabel(subcommand) + "'";
+        } else {
+          i += 1;
+        }
+        continue;
+      }
+      if (allowedBoolFlags[flagName] && eqIdx === -1) continue;
+      return "unknown flag '" + flagName + "' for '" + proofCmdLabel(subcommand) + "'";
+    }
+    return null;
+  }
+
+  function makeProofUsageError(subcommand, json, env, message, hint) {
+    var fullMsg = hint ? message + '\n' + hint : message;
+    var errOut = json && env && typeof env.cliErrorEnvelope === 'function'
+      ? env.cliErrorEnvelope('proof ' + subcommand, 'invalid_arguments', message, hint || '')
+      : fullMsg;
+    return { ok: false, subcommand: subcommand, output: errOut, exitCode: 2, announcement: message + ' (exit 2).', isError: true };
   }
 
   function formatWarrantWindowHint(code, notBefore, expiry, evaluationTime) {
@@ -494,109 +538,68 @@
     }
 
     if (parsed.subcommand === 'create') {
-      var createPath = getFlagValue(parsed.restArgs, '--out') || getFlagValue(parsed.restArgs, '--output') || targetPath;
-      var createWarrant = getFlagValue(parsed.restArgs, '--warrant') || (bundle && bundle.acwId) || 'acw_4092_8f2a';
+      var createUsage = 'Usage: ord proof create [-m <MESSAGE>] [--revision <REV>] [--run <RUN_ID>] [--warrant <PATH>] [-o <PATH>] [--json]';
+      var createFlagErr = validateSubcommandFlags(parsed.restArgs, 'create', PROOF_CREATE_VALUE_FLAGS, PROOF_CREATE_BOOL_FLAGS);
+      if (createFlagErr) return makeProofUsageError('create', parsed.json, env, createFlagErr, createUsage);
+      var hasMsg = hasFlag(parsed.restArgs, '--message', '-m'), hasRev = hasFlag(parsed.restArgs, '--revision', null);
+      var hasRun = hasFlag(parsed.restArgs, '--run', null), hasWarrant = hasFlag(parsed.restArgs, '--warrant', null);
+      if (hasRev && (hasRun || hasMsg || hasWarrant)) {
+        return makeProofUsageError('create', parsed.json, env, "'--revision' cannot be used with '--run', '--message', or '--warrant'", createUsage);
+      }
+      if (hasRun && (hasMsg || hasWarrant)) {
+        return makeProofUsageError('create', parsed.json, env, "'--run' cannot be used with '--message' or '--warrant'", createUsage);
+      }
+      var createPath = getFlagValue(parsed.restArgs, '--output', '-o') || targetPath;
+      var explicitWarrant = getFlagValue(parsed.restArgs, '--warrant', null);
+      var isHumanCreate = !explicitWarrant;
+      var createWarrantId = isHumanCreate ? null : (explicitWarrant.replace(/^.*\//, '').replace(/\.acw$/, '') || 'acw_4092_8f2a');
       var createChange = (bundle && bundle.changeId) || (rev && rev.changeId) || 'ord-change-3e90';
-      var createText =
-        'repo: ' +
-        repoLabel +
-        ' | proof create (static preview, no cryptographic signing): planned bundle ' +
-        createPath +
-        ' for ' +
-        createChange +
-        ' (warrant: ' +
-        createWarrant +
-        ', 0 network calls).';
-      var createOut =
-        parsed.json && env && typeof env.buildProofCreate === 'function'
-          ? env.buildProofCreate({
-              proof_path: createPath,
-              warrant_id: createWarrant,
-              branch: ctx.branch || 'main'
-            })
-          : createText;
-      return {
-        ok: true,
-        subcommand: 'create',
-        output: createOut,
-        exitCode: 0,
-        announcement: 'ord proof create preview exited 0 for ' + createPath + ' (static preview).',
-        isError: false
-      };
+      var createText = 'repo: ' + repoLabel + ' | proof create (static preview, no cryptographic signing): planned bundle ' + createPath + ' for ' + createChange + ' (warrant: ' + (createWarrantId || 'none') + ', 0 network calls).';
+      var createOut = parsed.json && env && typeof env.buildProofCreate === 'function'
+        ? env.buildProofCreate({ proof_path: createPath, human: isHumanCreate, warrant_id: createWarrantId, warrant_path: isHumanCreate ? null : explicitWarrant, branch: ctx.branch || 'main' })
+        : createText;
+      return { ok: true, subcommand: 'create', output: createOut, exitCode: 0, announcement: 'ord proof create preview exited 0 for ' + createPath + ' (static preview).', isError: false };
     }
 
     if (parsed.subcommand === 'warrant') {
-      var warrantScope = getFlagValue(parsed.restArgs, '--scope') || (bundle && bundle.warrantScope) || 'src/auth/*';
-      var warrantRun = getFlagValue(parsed.restArgs, '--run') || '8f2a';
+      var warrantUsage = 'Usage: ' + proofCmdLabel('warrant') + ' [--run <RUN_ID> | --latest] -o <PATH> [--json]';
+      var warrantFlagErr = validateSubcommandFlags(parsed.restArgs, 'warrant', PROOF_WARRANT_VALUE_FLAGS, PROOF_WARRANT_BOOL_FLAGS);
+      if (warrantFlagErr) return makeProofUsageError('warrant', parsed.json, env, warrantFlagErr, warrantUsage);
+      if (parsed.positionals.length > 0) {
+        return makeProofUsageError('warrant', parsed.json, env, "unexpected positional argument '" + parsed.positionals[0] + "' for '" + proofCmdLabel('warrant') + "'", warrantUsage);
+      }
+      var hasWarrantRun = hasFlag(parsed.restArgs, '--run', null), hasWarrantLatest = hasFlag(parsed.restArgs, '--latest', null);
+      if (hasWarrantRun && hasWarrantLatest) return makeProofUsageError('warrant', parsed.json, env, "'--run' cannot be used with '--latest'", warrantUsage);
+      var warrantPath = getFlagValue(parsed.restArgs, '--output', '-o');
+      if (!warrantPath) return makeProofUsageError('warrant', parsed.json, env, "missing required argument '--output <PATH>' (-o) for '" + proofCmdLabel('warrant') + "'", warrantUsage);
+      var warrantRun = getFlagValue(parsed.restArgs, '--run', null) || (hasWarrantLatest ? 'latest' : '8f2a');
       var warrantId = (bundle && bundle.acwId && bundle.acwId !== 'human-direct-sign' && bundle.acwId) || 'acw_4092_' + warrantRun;
-      var warrantPath = '.ord/proofs/warrants/' + warrantId + '.acw';
-      var nowMs = Date.now();
-      var warrantText =
-        'repo: ' +
-        repoLabel +
-        ' | proof warrant (static preview, no cryptographic signing): planned warrant ' +
-        warrantId +
-        ' (' +
-        warrantPath +
-        ') for run ' +
-        warrantRun +
-        ' | scope: ' +
-        warrantScope +
-        ' | window: [' +
-        nowMs +
-        ', ' +
-        (nowMs + 3600000) +
-        '] ms (0 network calls).';
-      var warrantOut =
-        parsed.json && env && typeof env.cliEnvelope === 'function'
-          ? env.cliEnvelope('proof warrant', {
-              preview: true,
-              signed: false,
-              warrant_id: warrantId,
-              warrant_path: warrantPath,
-              run_id: warrantRun,
-              scope: [warrantScope],
-              not_before_ms: nowMs,
-              expiry_ms: nowMs + 3600000,
-              network_calls: 0
-            })
-          : warrantText;
-      return {
-        ok: true,
-        subcommand: 'warrant',
-        output: warrantOut,
-        exitCode: 0,
-        announcement: 'ord proof warrant preview exited 0 for ' + warrantId + ' (static preview).',
-        isError: false
-      };
+      var warrantText = 'repo: ' + repoLabel + ' | proof warrant (static preview, no cryptographic signing): planned warrant ' + warrantId + ' (' + warrantPath + ') for run ' + warrantRun + ' (0 network calls).';
+      var warrantOut = parsed.json && env && typeof env.buildProofWarrant === 'function'
+        ? env.buildProofWarrant({ warrant_id: warrantId, warrant_path: warrantPath })
+        : warrantText;
+      return { ok: true, subcommand: 'warrant', output: warrantOut, exitCode: 0, announcement: 'ord proof warrant preview exited 0 for ' + warrantId + ' (static preview).', isError: false };
     }
 
-    var protectOutPath = getFlagValue(parsed.restArgs, '--out') || getFlagValue(parsed.restArgs, '--output') || targetPath;
-    var protectText =
-      'repo: ' +
-      repoLabel +
-      ' | proof protect (static preview, no cryptographic signing): planned protected proof composition for ' +
-      protectOutPath +
-      ' (format: pqvcs/change-proof/v2, 0 network calls).';
-    var protectOut =
-      parsed.json && env && typeof env.cliEnvelope === 'function'
-        ? env.cliEnvelope('proof protect', {
-            preview: true,
-            signed: false,
-            proof_path: protectOutPath,
-            format: 'pqvcs/change-proof/v2',
-            witness_quorum: 'preview_only',
-            network_calls: 0
-          })
-        : protectText;
-    return {
-      ok: true,
-      subcommand: 'protect',
-      output: protectOut,
-      exitCode: 0,
-      announcement: 'ord proof protect preview exited 0 for ' + protectOutPath + ' (static preview).',
-      isError: false
-    };
+    var protectUsage = 'Usage: ' + proofCmdLabel('protect') + ' <PROOF> --descriptor <DESCRIPTOR> --reconciliation <RECONCILIATION> --evaluation-time <EVALUATION_TIME> (--trust-anchors <PATH> | --repo <PATH>) -o <PATH> [--json]';
+    var protectFlagErr = validateSubcommandFlags(parsed.restArgs, 'protect', PROOF_PROTECT_VALUE_FLAGS, PROOF_PROTECT_BOOL_FLAGS);
+    if (protectFlagErr) return makeProofUsageError('protect', parsed.json, env, protectFlagErr, protectUsage);
+    if (!parsed.path) return makeProofUsageError('protect', parsed.json, env, "missing required positional argument '<PROOF>' for '" + proofCmdLabel('protect') + "'", protectUsage);
+    if (!getFlagValue(parsed.restArgs, '--descriptor', null)) return makeProofUsageError('protect', parsed.json, env, "missing required argument '--descriptor <DESCRIPTOR>' for '" + proofCmdLabel('protect') + "'", protectUsage);
+    if (!getFlagValue(parsed.restArgs, '--reconciliation', null)) return makeProofUsageError('protect', parsed.json, env, "missing required argument '--reconciliation <RECONCILIATION>' for '" + proofCmdLabel('protect') + "'", protectUsage);
+    var protectEvalRaw = getFlagValue(parsed.restArgs, '--evaluation-time', null);
+    if (!protectEvalRaw || !/^\d+$/.test(protectEvalRaw)) return makeProofUsageError('protect', parsed.json, env, "missing or invalid required argument '--evaluation-time <EVALUATION_TIME>' for '" + proofCmdLabel('protect') + "'", protectUsage);
+    var protectOutPath = getFlagValue(parsed.restArgs, '--output', '-o');
+    if (!protectOutPath) return makeProofUsageError('protect', parsed.json, env, "missing required argument '--output <PATH>' (-o) for '" + proofCmdLabel('protect') + "'", protectUsage);
+    if (!getFlagValue(parsed.restArgs, '--trust-anchors', null) && !getFlagValue(parsed.restArgs, '--repo', null)) {
+      return makeProofUsageError('protect', parsed.json, env, MISSING_TRUST_ANCHORS_HINT, protectUsage);
+    }
+    var protectEvalTime = Number(protectEvalRaw), strictWitness = !hasFlag(parsed.restArgs, '--non-strict-witness', null);
+    var protectText = 'repo: ' + repoLabel + ' | proof protect (static preview, no cryptographic signing): planned protected proof composition for ' + protectOutPath + ' (evaluation_time: ' + protectEvalTime + ', strict_witness: ' + String(strictWitness) + ', 0 network calls).';
+    var protectOut = parsed.json && env && typeof env.buildProofProtect === 'function'
+      ? env.buildProofProtect({ output_path: protectOutPath, bytes_written: 4096, evaluation_time: protectEvalTime, strict_witness: strictWitness })
+      : protectText;
+    return { ok: true, subcommand: 'protect', output: protectOut, exitCode: 0, announcement: 'ord proof protect preview exited 0 for ' + protectOutPath + ' (static preview).', isError: false };
   }
 
   function buildUndoRunCommand(options) {

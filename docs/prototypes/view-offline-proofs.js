@@ -67,9 +67,6 @@
         { key: 'publication', checkKey: 'treeHash', value: proofData.publication },
         { key: 'first_refusal', checkKey: verification.failingKey || 'warrantScope', value: proofData.first_refusal }
       ];
-      if (!isDirty && verification.missingObjects && verification.missingObjects.length > 0) {
-        entries.push({ key: 'missing_dependencies', checkKey: 'parentChain', value: verification.missingObjects });
-      }
       return entries;
     }
 
@@ -93,10 +90,7 @@
       if (highlightKey === 'warrantScope' && entry.key === 'warrant_scope') {
         return true;
       }
-      if (
-        highlightKey === 'parentChain' &&
-        (entry.key === 'publication' || entry.key === 'missing_dependencies')
-      ) {
+      if (highlightKey === 'parentChain' && entry.key === 'publication') {
         return true;
       }
       if (

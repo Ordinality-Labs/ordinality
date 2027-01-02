@@ -343,12 +343,19 @@ if (fs.existsSync(buildersPath)) {
   const showRes = b.dispatchProofCommand('ord proof show .ord/proofs/p.ocp --json', { envelope: env });
   const showEnv = JSON.parse(showRes.output);
   assert(showRes.exitCode === 0 && showEnv.command === 'proof show' && showEnv.data.diagnostic_only === true, 'proof show --json must emit diagnostic_only envelope');
-  const createRes = b.dispatchProofCommand('ord proof create --json', { envelope: env });
-  assert(createRes.exitCode === 0 && JSON.parse(createRes.output).command === 'proof create', 'proof create --json mismatch');
-  const warrantRes = b.dispatchProofCommand('ord proof warrant --json', { envelope: env });
-  assert(warrantRes.exitCode === 0 && JSON.parse(warrantRes.output).command === 'proof warrant', 'proof warrant --json mismatch');
-  const protectRes = b.dispatchProofCommand('ord proof protect --json', { envelope: env });
-  assert(protectRes.exitCode === 0 && JSON.parse(protectRes.output).command === 'proof protect', 'proof protect --json mismatch');
+  const createRes = b.dispatchProofCommand('ord proof create -o .ord/proofs/p.ocp --json', { envelope: env });
+  const createEnv = JSON.parse(createRes.output);
+  assert(createRes.exitCode === 0 && createEnv.command === 'proof create' && createEnv.data.evidence.warrant.present === false, 'proof create --json mismatch');
+  assert(b.dispatchProofCommand('ord proof create --out .ord/proofs/p.ocp --json', { envelope: env }).exitCode === 2, 'proof create --out must exit 2');
+  const warrantRes = b.dispatchProofCommand('ord proof warrant --run 8f2a -o .ord/proofs/warrants/acw.acw --json', { envelope: env });
+  const warrantEnv = JSON.parse(warrantRes.output);
+  assert(warrantRes.exitCode === 0 && warrantEnv.command === 'proof warrant' && Object.keys(warrantEnv.data).sort().join(',') === 'warrant_id,warrant_path', 'proof warrant --json mismatch');
+  assert(b.dispatchProofCommand('ord proof warrant --scope src/auth/*', { envelope: env }).exitCode === 2, 'proof warrant --scope must exit 2');
+  assert(b.dispatchProofCommand('ord proof warrant --json', { envelope: env }).exitCode === 2, 'bare proof warrant must exit 2');
+  const protectRes = b.dispatchProofCommand('ord proof protect .ord/proofs/p.ocp --descriptor d.bin --reconciliation r.bin --evaluation-time 1797868330000 --trust-anchors .ord/signers -o .ord/proofs/p_v2.ocp --json', { envelope: env });
+  const protectEnv = JSON.parse(protectRes.output);
+  assert(protectRes.exitCode === 0 && protectEnv.command === 'proof protect' && Object.keys(protectEnv.data).sort().join(',') === 'bytes_written,evaluation_time,output_path,strict_witness', 'proof protect --json mismatch');
+  assert(b.dispatchProofCommand('ord proof protect .ord/proofs/p.ocp', { envelope: env }).exitCode === 2, 'bare proof protect must exit 2');
   const missingSub = b.dispatchProofCommand('ord proof', { envelope: env });
   assert(missingSub.exitCode === 2 && missingSub.output.includes('create|warrant|verify|protect|show'), `expected exit 2 usage for missing subcommand, got ${JSON.stringify(missingSub)}`);
   const unknownSub = b.dispatchProofCommand('ord proof unknown', { envelope: env });
@@ -357,10 +364,15 @@ if (fs.existsSync(buildersPath)) {
   assert(noYes.code === 'confirmation_required', `expected confirmation_required, got ${noYes.code}`);
 }
 
-const pc = parseEnv(env.buildProofCreate({ proof_path: '.ord/proofs/p.ocp' }), 'proof create');
+const pc = parseEnv(env.buildProofCreate({ proof_path: '.ord/proofs/p.ocp', human: true }), 'proof create');
 if (pc) {
   assert(pc.data.accepted === true && pc.data.proof_path === '.ord/proofs/p.ocp' && pc.data.durable_receipt, 'proof create missing canonical fields');
+  assert(pc.data.evidence.repository.repository_id && pc.data.evidence.policy.policy_id && pc.data.evidence.warrant.absence === 'explicit_human_device', 'proof create missing nested evidence metadata');
 }
+const pw = parseEnv(env.buildProofWarrant({ warrant_id: 'acw_1', warrant_path: 'w.acw' }), 'proof warrant');
+if (pw) assert(Object.keys(pw.data).sort().join(',') === 'warrant_id,warrant_path', 'proof warrant data keys mismatch');
+const pp = parseEnv(env.buildProofProtect({ output_path: 'p2.ocp', bytes_written: 128, evaluation_time: 1797868330000, strict_witness: true }), 'proof protect');
+if (pp) assert(Object.keys(pp.data).sort().join(',') === 'bytes_written,evaluation_time,output_path,strict_witness', 'proof protect data keys mismatch');
 
 const rp = parseEnv(env.buildRehearsePairs({ overlay_cap_mib: 64, candidates: [{ index: 0 }], pairs: [{ class: 'clean-disjoint' }] }), 'rehearse pairs');
 if (rp) {
