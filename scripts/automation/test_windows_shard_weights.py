@@ -477,7 +477,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         for job_name in ("refresh", "refresh_linux", "refresh_macos"):
             self.assertEqual(
                 extract_job_permissions(text, job_name),
-                {"actions: read", "contents: write", "pull-requests: write"},
+                {"actions: read", "contents: write", "pull-requests: write", "issues: write"},
             )
 
     def test_macos_platform_mode_generates_manifest_and_preserves_shard_overhead(self) -> None:

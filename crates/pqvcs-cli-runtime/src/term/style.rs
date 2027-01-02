@@ -1,5 +1,7 @@
 //! Zero-dependency semantic ANSI SGR styler.
 
+use std::collections::{BTreeSet, HashMap};
+
 /// Zero-dependency semantic ANSI SGR styler.
 ///
 /// When disabled, every method returns the input text unchanged with zero
@@ -242,4 +244,51 @@ impl Style {
             format!("{}{}", highlight(self, head), self.dim(tail))
         }
     }
+}
+
+pub(super) fn shortest_unique_prefixes<'a>(
+    ids: impl IntoIterator<Item = &'a str>,
+    min_len: usize,
+) -> HashMap<String, usize> {
+    let sorted: Vec<&'a str> = ids
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut out = HashMap::with_capacity(sorted.len());
+    for (idx, &id) in sorted.iter().enumerate() {
+        let prev_lcp = idx
+            .checked_sub(1)
+            .and_then(|p| sorted.get(p))
+            .map_or(0, |prev| common_ascii_prefix_len(prev, id));
+        let next_lcp = idx
+            .checked_add(1)
+            .and_then(|n| sorted.get(n))
+            .map_or(0, |next| common_ascii_prefix_len(id, next));
+        let unique = prev_lcp
+            .max(next_lcp)
+            .saturating_add(1)
+            .max(min_len)
+            .min(id.len());
+        out.insert(id.to_owned(), unique);
+    }
+    out
+}
+
+fn common_ascii_prefix_len(a: &str, b: &str) -> usize {
+    a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
+}
+
+pub(super) fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            let _ = chars.by_ref().find(|&c| c == 'm');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
