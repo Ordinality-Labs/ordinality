@@ -272,6 +272,14 @@ impl IndexData {
                 }
             }
         }
+        let mut unhydrated_git_syncs = unhydrated_git_syncs;
+        unhydrated_git_syncs.retain(|(pos, _)| {
+            ops.get(*pos)
+                .is_some_and(|op| op.op_type == op_type::GIT_IMPORT)
+        });
+        if !unhydrated_git_syncs.is_sorted_by_key(|(pos, _)| *pos) {
+            unhydrated_git_syncs.sort_unstable_by_key(|(pos, _)| *pos);
+        }
         Self {
             ops,
             heads,
@@ -284,6 +292,12 @@ impl IndexData {
             marked_by,
             marks_set_by,
         }
+    }
+
+    pub(crate) fn is_unhydrated_git_import(&self, position: usize) -> bool {
+        self.unhydrated_git_syncs
+            .binary_search_by_key(&position, |(pos, _)| *pos)
+            .is_ok()
     }
 }
 

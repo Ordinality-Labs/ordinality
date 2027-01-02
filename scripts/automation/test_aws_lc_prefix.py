@@ -12,6 +12,11 @@ from unittest import mock
 
 from scripts import aws_lc_prefix as _aws_lc_prefix
 
+try:
+    from scripts.automation.harness_helpers import read_check_workflow_suite_text
+except ModuleNotFoundError:
+    from harness_helpers import read_check_workflow_suite_text
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "aws-lc-prefix.py"
 ACTION_YML = ROOT / "actions" / "restore-aws-lc-prefix" / "action.yml"
@@ -715,19 +720,12 @@ class AwsLcPrefixTest(unittest.TestCase):
         self.assertNotIn("retry 3", action_text)
 
     def test_check_yml_wires_aws_lc_prefix_cache_across_linux_and_windows_jobs(self) -> None:
-        text = CHECK_YML.read_text(encoding="utf-8")
+        text = read_check_workflow_suite_text(ROOT)
         restore_jobs = (
-            "linux_build",
-            "linux_static",
-            "linux_secondary",
-            "linux_sign_action",
+            "linux_build", "linux_static", "linux_secondary", "linux_sign_action",
             "linux_verify_proof_action", "linux_verify_provenance_action",
-            "windows_build",
-            "windows_static",
-            "windows_e5",
-            "windows_pr_core_build",
-            "windows_secondary_fault_build",
-            "windows_secondary_no_default_build",
+            "windows_build", "windows_static", "windows_e5", "windows_pr_core_build",
+            "windows_secondary_fault_build", "windows_secondary_no_default_build",
         )
         save_jobs = {"linux_build", "windows_static"}
         for job_name in restore_jobs:
@@ -755,7 +753,7 @@ class AwsLcPrefixTest(unittest.TestCase):
                     self.assertNotIn("- name: Save AWS-LC static prefix cache", body)
 
     def test_check_yml_gates_aws_lc_prefix_retries_to_main_non_producers(self) -> None:
-        text = CHECK_YML.read_text(encoding="utf-8")
+        text = read_check_workflow_suite_text(ROOT)
         producer_jobs = {"linux_build", "windows_static", "macos_build"}
         expected_jobs = (
             "linux_build",
@@ -808,7 +806,7 @@ class AwsLcPrefixTest(unittest.TestCase):
                 if job_name == "linux_static":
                     self.assertIn("needs.scope.outputs.linux_rust == 'true'", step_body)
                 elif job_name == "linux_verify_proof_action":
-                    self.assertIn("needs.scope.outputs.linux_rust != 'true'", step_body)
+                    self.assertIn("inputs.linux_rust != 'true'", step_body)
 
         nightly_text = NIGHTLY_YML.read_text(encoding="utf-8")
         tier4_match = re.search(
