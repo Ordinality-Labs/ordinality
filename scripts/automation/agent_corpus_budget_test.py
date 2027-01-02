@@ -19,8 +19,10 @@ try:
     from scripts.automation.agent_corpus_budget_support import (
         INLINE_TEST_CFG_RE,
         MAX_INLINE_RUST_TEST_BYTES,
+        MAX_UNIGNORED_CRATES_CORPUS_BYTES,
         MAX_UNIGNORED_DOCS_CORPUS_BYTES,
         MAX_UNIGNORED_SCRIPTS_CORPUS_BYTES,
+        MAX_UNIGNORED_SIDECARS_CORPUS_BYTES,
         MAX_UNIGNORED_SITE_CORPUS_BYTES,
         UNIGNORED_AREA_CORPUS_BUDGETS,
         compile_ignore_patterns,
@@ -51,8 +53,10 @@ except ModuleNotFoundError:
     from agent_corpus_budget_support import (
         INLINE_TEST_CFG_RE,
         MAX_INLINE_RUST_TEST_BYTES,
+        MAX_UNIGNORED_CRATES_CORPUS_BYTES,
         MAX_UNIGNORED_DOCS_CORPUS_BYTES,
         MAX_UNIGNORED_SCRIPTS_CORPUS_BYTES,
+        MAX_UNIGNORED_SIDECARS_CORPUS_BYTES,
         MAX_UNIGNORED_SITE_CORPUS_BYTES,
         UNIGNORED_AREA_CORPUS_BUDGETS,
         compile_ignore_patterns,
@@ -87,13 +91,7 @@ SITE_SEARCHABLE_SOURCE_PATHS: tuple[str, ...] = (
     "site/build.mjs",
     "site/handler.mjs",
     "site/site.js",
-    "site/site.css",
-    "site/home.html",
-    "site/docs.html",
-    "site/workflow.html",
-    "site/try.html",
-    "site/status.html",
-    "site/layout.html",
+    "site/deploy_alert_issue.py",
     "site/README.md",
 )
 
@@ -183,6 +181,8 @@ class AgentCorpusBudgetMixin:
         self.assertEqual(
             UNIGNORED_AREA_CORPUS_BUDGETS,
             {
+                "crates": MAX_UNIGNORED_CRATES_CORPUS_BYTES,
+                "sidecars": MAX_UNIGNORED_SIDECARS_CORPUS_BYTES,
                 "scripts": MAX_UNIGNORED_SCRIPTS_CORPUS_BYTES,
                 "site": MAX_UNIGNORED_SITE_CORPUS_BYTES,
                 "docs": MAX_UNIGNORED_DOCS_CORPUS_BYTES,
@@ -197,6 +197,7 @@ class AgentCorpusBudgetMixin:
                 buf = io.StringIO()
                 self._assert_repo_corpus_within_cap(
                     files,
+                    area_budgets={},
                     stderr=buf,
                     github_actions=True,
                 )
@@ -224,6 +225,7 @@ class AgentCorpusBudgetMixin:
         gha_buf = io.StringIO()
         self._assert_repo_corpus_within_cap(
             warning_files,
+            area_budgets={},
             stderr=gha_buf,
             github_actions=True,
         )
@@ -236,6 +238,7 @@ class AgentCorpusBudgetMixin:
         local_buf = io.StringIO()
         self._assert_repo_corpus_within_cap(
             warning_files,
+            area_budgets={},
             stderr=local_buf,
             github_actions=False,
         )
@@ -254,6 +257,7 @@ class AgentCorpusBudgetMixin:
         with self.assertRaises(AssertionError) as ctx:
             self._assert_repo_corpus_within_cap(
                 over_cap_files,
+                area_budgets={},
                 stderr=over_buf,
                 github_actions=True,
             )
@@ -264,8 +268,10 @@ class AgentCorpusBudgetMixin:
         self.assertIn("Largest unignored directories:", error_text)
         self.assertEqual(over_buf.getvalue(), "")
 
-        # Area sub-budgets (scripts/, site/, docs/): below warning, warning band, and over cap.
+        # Area sub-budgets (crates/, sidecars/, scripts/, site/, docs/): below warning, warning band, and over cap.
         for area, sample_path in (
+            ("crates", "crates/pqvcs-kernel/src/sample.rs"),
+            ("sidecars", "sidecars/ord-mcp/src/sample.rs"),
             ("scripts", "scripts/automation/sample.py"),
             ("site", "site/sample.mjs"),
             ("docs", "docs/guides/sample.md"),

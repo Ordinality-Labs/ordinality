@@ -366,8 +366,13 @@ class CargoMetadataPrecomputeMixin:
                 barrier.wait()
                 return None
 
-            def fake_ci_scope(*, workers: int = 1, include_tracked_non_crate_scopes: bool = True) -> Path | None:
-                _ = workers, include_tracked_non_crate_scopes
+            def fake_ci_scope(
+                *,
+                workers: int = 1,
+                include_tracked_non_crate_scopes: bool = True,
+                include_referenced_repo_paths: bool = True,
+            ) -> Path | None:
+                _ = workers, include_tracked_non_crate_scopes, include_referenced_repo_paths
                 thread_ids.append(threading.get_ident())
                 barrier.wait()
                 return None

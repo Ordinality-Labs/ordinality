@@ -72,6 +72,7 @@ CI_SCOPE_FIXTURE_MODULES: frozenset[str] = frozenset(
 TRACKED_NON_CRATE_SCOPE_MODULES: frozenset[str] = frozenset(
     {"test_ci_scope", "test_ci_scope_workflow_contracts"}
 )
+REFERENCED_REPO_PATHS_MODULES: frozenset[str] = frozenset({"test_ci_scope_automation_runner"})
 
 
 def normalize_repo_path(raw: str) -> str:
@@ -320,35 +321,32 @@ def _run_batches(
         yield _run_batch(start_dir, isolated_test_ids)
 
 
+def _batches_need_module(batches: Sequence[Sequence[str]], modules: frozenset[str]) -> bool:
+    return any(_module_name(test_id) in modules for batch in batches for test_id in batch)
+
+
 def _needs_cargo_metadata(batches: Sequence[Sequence[str]]) -> bool:
     """Return True if any scheduled test ID belongs to a registered cargo metadata consumer."""
-    return any(
-        _module_name(test_id) in CARGO_METADATA_MODULES
-        for batch in batches
-        for test_id in batch
-    )
+    return _batches_need_module(batches, CARGO_METADATA_MODULES)
 
 
 def _needs_ci_scope_fixtures(batches: Sequence[Sequence[str]]) -> bool:
     """Return True if any scheduled test ID belongs to a CI scope fixture consumer."""
-    return any(
-        _module_name(test_id) in CI_SCOPE_FIXTURE_MODULES
-        for batch in batches
-        for test_id in batch
-    )
+    return _batches_need_module(batches, CI_SCOPE_FIXTURE_MODULES)
 
 
 def _needs_tracked_non_crate_scopes(batches: Sequence[Sequence[str]]) -> bool:
     """Return True if any scheduled test ID belongs to a tracked non-crate scope consumer."""
-    return any(
-        _module_name(test_id) in TRACKED_NON_CRATE_SCOPE_MODULES
-        for batch in batches
-        for test_id in batch
-    )
+    return _batches_need_module(batches, TRACKED_NON_CRATE_SCOPE_MODULES)
+
+
+def _needs_referenced_repo_paths(batches: Sequence[Sequence[str]]) -> bool:
+    """Return True if any scheduled test ID belongs to a referenced repo paths consumer."""
+    return _batches_need_module(batches, REFERENCED_REPO_PATHS_MODULES)
 
 
 def _needs_githooks_template(batches: Sequence[Sequence[str]]) -> bool:
-    return any(_module_name(test_id) in GITHOOKS_MODULES for batch in batches for test_id in batch)
+    return _batches_need_module(batches, GITHOOKS_MODULES)
 
 
 def _is_valid_githooks_template_dir(path: Path) -> bool:
@@ -385,7 +383,10 @@ def _is_valid_ci_scope_fixtures_dir(path: Path) -> bool:
 
 
 def _precompute_ci_scope_fixtures(
-    *, workers: int = 1, include_tracked_non_crate_scopes: bool = True
+    *,
+    workers: int = 1,
+    include_tracked_non_crate_scopes: bool = True,
+    include_referenced_repo_paths: bool = True,
 ) -> Path | None:
     try:
         from scripts.automation.ci_scope_shared_fixtures import precompute_shared_ci_scope_fixtures
@@ -395,7 +396,9 @@ def _precompute_ci_scope_fixtures(
         except ModuleNotFoundError:
             return None
     return precompute_shared_ci_scope_fixtures(
-        workers=workers, include_tracked_non_crate_scopes=include_tracked_non_crate_scopes
+        workers=workers,
+        include_tracked_non_crate_scopes=include_tracked_non_crate_scopes,
+        include_referenced_repo_paths=include_referenced_repo_paths,
     )
 
 
@@ -613,11 +616,15 @@ def main(argv: list[str] | None = None) -> int:
     precompute_count = int(need_cargo) + int(need_ci_scope) + int(need_githooks)
     if precompute_count >= 2:
         include_tracked = _needs_tracked_non_crate_scopes(batches) if need_ci_scope else False
+        include_ref_paths = _needs_referenced_repo_paths(batches) if need_ci_scope else False
         with concurrent.futures.ThreadPoolExecutor(max_workers=precompute_count) as pre_exec:
             meta_fut = pre_exec.submit(_precompute_cargo_metadata, repo_root) if need_cargo else None
             ci_fut = (
                 pre_exec.submit(
-                    _precompute_ci_scope_fixtures, workers=workers, include_tracked_non_crate_scopes=include_tracked
+                    _precompute_ci_scope_fixtures,
+                    workers=workers,
+                    include_tracked_non_crate_scopes=include_tracked,
+                    include_referenced_repo_paths=include_ref_paths,
                 )
                 if need_ci_scope else None
             )
@@ -630,7 +637,9 @@ def main(argv: list[str] | None = None) -> int:
             shared_metadata_path = _precompute_cargo_metadata(repo_root)
         if need_ci_scope:
             shared_ci_scope_fixtures_dir = _precompute_ci_scope_fixtures(
-                workers=workers, include_tracked_non_crate_scopes=_needs_tracked_non_crate_scopes(batches)
+                workers=workers,
+                include_tracked_non_crate_scopes=_needs_tracked_non_crate_scopes(batches),
+                include_referenced_repo_paths=_needs_referenced_repo_paths(batches),
             )
         if need_githooks:
             shared_githooks_template_dir = _precompute_githooks_template()

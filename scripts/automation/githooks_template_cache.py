@@ -160,4 +160,3 @@ def get_or_init_worker_scope_cache(
         helper.addr if helper is not None else None,
         helper.token if helper is not None else None,
     )
-
