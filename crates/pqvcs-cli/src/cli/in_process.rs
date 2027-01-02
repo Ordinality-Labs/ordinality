@@ -5,9 +5,9 @@ use std::path::Path;
 
 use super::fast_path::FastPathCommand;
 use super::{
-    color, dispatch, early_error, expand_cli_aliases_with_state, help, json_command,
-    match_fast_path, run_fast_path, run_with_sinks, startup_prefs_mode, Command, FastPath,
-    StartupPrefsMode, StartupState, StartupUiContext,
+    cli_flags_decide_ui_prefs, color, dispatch, early_error, expand_cli_aliases_with_state, help,
+    json_command, match_fast_path, run_fast_path, run_with_sinks, startup_prefs_mode, Command,
+    FastPath, StartupPrefsMode, StartupState, StartupUiContext,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::{OutputBuffer, RunContext};
@@ -361,7 +361,15 @@ where
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
     let prefs_mode = startup_prefs_mode(&cli.command);
-    let startup = if json_cmd.is_some() || prefs_mode == StartupPrefsMode::None {
+    let skip_ui_prefs = json_cmd.is_some()
+        || prefs_mode == StartupPrefsMode::None
+        || cli_flags_decide_ui_prefs(
+            cli.global.color,
+            cli.global.no_pager,
+            cli.global.time,
+            verbosity,
+        );
+    let startup = if skip_ui_prefs {
         let resolved_ctx = (prefs_mode != StartupPrefsMode::GlobalOnly)
             .then(|| {
                 startup_state
