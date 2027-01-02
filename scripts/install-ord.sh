@@ -304,14 +304,14 @@ init_release_download_context() {
 }
 
 verify_archive_attestation() {
-    local archive_path="$1" archive_name="$2"
-    if [ "$skip_attestation" -eq 1 ]; then
-        return 0
-    fi
-    if ! command -v gh >/dev/null 2>&1; then
-        fail "gh CLI is required for build provenance attestation verification; install gh (https://cli.github.com/), rerun with --from-source, or pass --skip-attestation to bypass provenance checks"
-    fi
-    if ! env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN gh attestation verify "$archive_path" --repo "$release_repo" >&2; then
+    local archive_path="$1" archive_name="$2" signer_workflow
+    [ "$skip_attestation" -eq 1 ] && return 0
+    command -v gh >/dev/null 2>&1 || fail "gh CLI is required for build provenance attestation verification; install gh (https://cli.github.com/), rerun with --from-source, or pass --skip-attestation to bypass provenance checks"
+    case "$release_tag" in
+        v0.1.0-preview.*) signer_workflow="${release_repo}/.github/workflows/preview-release.yml" ;;
+        *) signer_workflow="${release_repo}/.github/workflows/release.yml" ;;
+    esac
+    if ! env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN gh attestation verify "$archive_path" --repo "$release_repo" --signer-workflow "$signer_workflow" >&2; then
         fail "GitHub build provenance attestation verification failed for ${archive_name}"
     fi
 }
