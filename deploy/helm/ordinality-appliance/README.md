@@ -182,6 +182,27 @@ helm upgrade ordinality deploy/helm/ordinality-appliance \
 > **Local recovery:** `--appliance-dir /var/lib/ordinality` remains supported
 > for emergency offline recovery when the HTTPS endpoint is unavailable.
 
+## Read-Only Diagnostics & Support Bundles
+
+`pqvcs-appliance doctor` and `pqvcs-appliance bugreport` are permanently
+unlocked read-only diagnostic commands—they inspect appliance config, IAM,
+license state, TLS certificates, and readiness without requiring an active
+license:
+
+```sh
+# Run read-only diagnostics against the mounted appliance directory
+# (add --json for machine-readable output or --strict to fail on warnings/errors):
+kubectl -n ordinality-system exec deploy/ordinality-hosted-service -- \
+  pqvcs-appliance doctor \
+    --appliance-dir /var/lib/ordinality
+
+# Generate a redacted Markdown (or --json) support bundle for incident triage:
+kubectl -n ordinality-system exec deploy/ordinality-hosted-service -- \
+  pqvcs-appliance bugreport \
+    --appliance-dir /var/lib/ordinality \
+    --output /tmp/appliance-bugreport.md
+```
+
 ## Security Posture
 
 - Production installs run in single-tenant self-hosted mode
