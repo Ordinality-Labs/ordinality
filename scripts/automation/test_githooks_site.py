@@ -15,6 +15,8 @@ try:
         fast_import_head,
         git,
         make_standalone_minimal_path,
+        posix_key_log_stub,
+        posix_unittest_key_log_stub,
         with_hook_git_env,
         write_executable,
         write_text,
@@ -26,6 +28,8 @@ except ModuleNotFoundError:
         fast_import_head,
         git,
         make_standalone_minimal_path,
+        posix_key_log_stub,
+        posix_unittest_key_log_stub,
         with_hook_git_env,
         write_executable,
         write_text,
@@ -38,72 +42,47 @@ def _setup_site_files(repo: Path) -> str:
         {
             "site/build.mjs": "console.log('built');\n",
             "site/smoke.mjs": "console.log('smoked');\n",
-            "site/site_audit.py": (
-                "import os, sys\n"
-                "args = ' '.join(sys.argv[1:])\n"
-                "key = 'site_audit_json' if '--json' in sys.argv[1:] else ('site_audit:' + args if args else 'site_audit')\n"
-                "with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-                "    f.write(key + '\\n')\n"
-                "fail_target = os.environ.get('HOOK_TEST_FAIL_SITE_PY', '')\n"
-                "if fail_target in (key, 'site_audit'):\n"
-                "    sys.stderr.write(f'simulated failure: {key}\\n')\n"
-                "    sys.exit(1)\n"
-                "if '--json' in sys.argv[1:]:\n"
-                "    print('{\"ok\": true}')\n"
+            "site/site_audit.py": posix_key_log_stub(
+                "HOOK_TEST_SITE_PY_LOG",
+                "site_audit",
+                with_args=True,
+                json_key="site_audit_json",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+                stdout_if_arg=("--json", '{"ok": true}'),
             ),
-            "site/run_tests.py": (
-                "import os, sys\n"
-                "with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-                "    f.write('site_run_tests\\n')\n"
-                "if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'site_run_tests':\n"
-                "    sys.stderr.write('simulated failure: site_run_tests\\n')\n"
-                "    sys.exit(1)\n"
+            "site/run_tests.py": posix_key_log_stub(
+                "HOOK_TEST_SITE_PY_LOG",
+                "site_run_tests",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
             ),
-            "site/test_site_audit.py": (
-                "import os, unittest\n\n"
-                "class SiteStubTest(unittest.TestCase):\n"
-                "    def test_ok(self):\n"
-                "        with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-                "            f.write('site_unittest\\n')\n"
-                "        if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'site_unittest':\n"
-                "            self.fail('simulated site_unittest failure')\n"
+            "site/test_site_audit.py": posix_unittest_key_log_stub(
+                "HOOK_TEST_SITE_PY_LOG",
+                "site_unittest",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+                class_name="SiteStubTest",
             ),
-            "docs/prototypes/prototype_audit.py": (
-                "import os, sys\n"
-                "args = ' '.join(sys.argv[1:])\n"
-                "key = 'prototype_audit' + (':' + args if args else '')\n"
-                "with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-                "    f.write(key + '\\n')\n"
-                "fail_target = os.environ.get('HOOK_TEST_FAIL_SITE_PY', '')\n"
-                "if fail_target in (key, 'prototype_audit'):\n"
-                "    sys.stderr.write(f'simulated failure: {key}\\n')\n"
-                "    sys.exit(1)\n"
+            "docs/prototypes/prototype_audit.py": posix_key_log_stub(
+                "HOOK_TEST_SITE_PY_LOG",
+                "prototype_audit",
+                with_args=True,
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
             ),
-            "scripts/cli_contract_audit.py": (
-                "import os, sys\n"
-                "with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-                "    f.write('cli_contract_audit\\n')\n"
-                "if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'cli_contract_audit':\n"
-                "    sys.stderr.write('simulated failure: cli_contract_audit\\n')\n"
-                "    sys.exit(1)\n"
+            "scripts/cli_contract_audit.py": posix_key_log_stub(
+                "HOOK_TEST_SITE_PY_LOG",
+                "cli_contract_audit",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
             ),
-            "docs/prototypes/test_prototype_site_audit.py": (
-                "import os, unittest\n\n"
-                "class PrototypeSiteStubTest(unittest.TestCase):\n"
-                "    def test_ok(self):\n"
-                "        with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-                "            f.write('prototype_site_unittest\\n')\n"
-                "        if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'prototype_site_unittest':\n"
-                "            self.fail('simulated prototype_site_unittest failure')\n"
+            "docs/prototypes/test_prototype_site_audit.py": posix_unittest_key_log_stub(
+                "HOOK_TEST_SITE_PY_LOG",
+                "prototype_site_unittest",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+                class_name="PrototypeSiteStubTest",
             ),
-            "docs/prototypes/test_prototype_css_audit.py": (
-                "import os, unittest\n\n"
-                "class PrototypeCssStubTest(unittest.TestCase):\n"
-                "    def test_ok(self):\n"
-                "        with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-                "            f.write('prototype_css_unittest\\n')\n"
-                "        if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'prototype_css_unittest':\n"
-                "            self.fail('simulated prototype_css_unittest failure')\n"
+            "docs/prototypes/test_prototype_css_audit.py": posix_unittest_key_log_stub(
+                "HOOK_TEST_SITE_PY_LOG",
+                "prototype_css_unittest",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+                class_name="PrototypeCssStubTest",
             ),
         },
         "add site scripts",

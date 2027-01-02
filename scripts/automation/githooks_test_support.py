@@ -19,8 +19,7 @@ try:
         NOOP_UNITTEST_FAIL_STUB_MARKER,
         NOOP_UNITTEST_STUB,
         POSIX_SHIM_STUB_MARKER,
-        posix_arg_log_stub,
-        posix_exit_stub,
+        posix_arg_log_stub, posix_exit_stub, posix_key_log_stub, posix_unittest_key_log_stub,
         python3_noop_shim_script,
     )
     from scripts.automation.githooks_warm_python import get_warm_python_dispatcher
@@ -41,8 +40,7 @@ except ModuleNotFoundError:
         NOOP_UNITTEST_FAIL_STUB_MARKER,
         NOOP_UNITTEST_STUB,
         POSIX_SHIM_STUB_MARKER,
-        posix_arg_log_stub,
-        posix_exit_stub,
+        posix_arg_log_stub, posix_exit_stub, posix_key_log_stub, posix_unittest_key_log_stub,
         python3_noop_shim_script,
     )
     from githooks_warm_python import get_warm_python_dispatcher

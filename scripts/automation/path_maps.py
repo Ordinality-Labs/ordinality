@@ -84,6 +84,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_permissions",
     ),
     ".github/workflows/stitch-loop-sync.yml": (
+        "test_agent_navigation_hygiene",
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
@@ -91,6 +92,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/workflows/spannercg-scip-index.yml": (
+        "test_agent_navigation_hygiene",
         "test_check_action_pins",
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_workflow",
@@ -482,6 +484,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/update_third_party_notice.py": ("test_update_third_party_notice",),
     "actions/fetch-preview-binary.sh": ("test_preview_release",),
     "actions/resolve-source-build-cache-keys.sh": (
+        "test_resolve_source_build_cache_keys",
         "test_sign_action_contracts",
         "test_verify_proof_action_contracts",
         "test_verify_provenance_action_contracts",
@@ -562,6 +565,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "CODE_OF_CONDUCT.md": ("test_storefront_audit",),
     "scripts/automation/__init__.py": (*CI_SCOPE_MODULES, "test_required_checks", "test_stitch_snapshot"),
     "scripts/automation/action_cache_keys_contract_support.py": (
+        "test_resolve_source_build_cache_keys",
         "test_sign_action_contracts",
         "test_verify_proof_action_contracts",
         "test_verify_provenance_action_contracts",
@@ -595,6 +599,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/review_check.py": ("test_preflight",),
     "scripts/automation/run_tests_batching.py": ("test_ci_scope_automation_runner", "test_run_tests"),
     "scripts/automation/run_tests_cargo_metadata_test.py": ("test_run_tests",),
+    "scripts/automation/run_tests_ci_scope_fixtures_test.py": ("test_run_tests",),
     "scripts/automation/run_tests_githooks_cache_test.py": ("test_run_tests",),
     "scripts/automation/run_tests_template_cache_test.py": ("test_run_tests",),
     "scripts/automation/repair_worker.py": ("test_repair_worker",),
@@ -673,6 +678,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/agent_corpus_budget_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/agent_hook_hygiene_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/agent_ignore_hygiene_test.py": ("test_agent_navigation_hygiene",),
+    "scripts/automation/agent_workflow_parity_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/check_ps1_fault_workers_test.py": ("test_check_ps1",),
     "scripts/automation/check_ps1_notice_parity_test.py": ("test_check_ps1",),
     "scripts/automation/check_ps1_partitioner_test.py": ("test_check_ps1",),

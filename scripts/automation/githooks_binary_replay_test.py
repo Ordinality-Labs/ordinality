@@ -132,6 +132,9 @@ class PrePushBinaryReplayHooksMixin:
             "scripts/m8_replay.py",
         )
         stub_replay = (
+            "# posix-shim-stub\n"
+            "# log-env-val: HOOK_TEST_REPLAY_LOG ORD_M8_REPLAY_BIN\n"
+            "# require-env: ORD_M8_REPLAY_BIN\n"
             "import os\nimport unittest\n\n\n"
             "class StubReplayTest(unittest.TestCase):\n"
             "    def test_ord_env(self):\n"

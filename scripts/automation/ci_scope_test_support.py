@@ -116,7 +116,7 @@ def _resolve_sibling_automation_module(node: ast.ImportFrom, automation_dir: Pat
     if not submod or "." in submod:
         return None
     target = (automation_dir / f"{submod}.py").resolve()
-    if target.parent != automation_dir.resolve() or not target.is_file():
+    if target.parent != automation_dir or not target.is_file():
         return None
     return target
 
@@ -148,12 +148,29 @@ def _eval_repo_path_div(
     return None
 
 
+def _parse_module_ast(resolved: Path, ast_cache: dict[Path, ast.Module] | None) -> ast.Module:
+    if ast_cache is not None:
+        cached = ast_cache.get(resolved)
+        if cached is not None:
+            return cached
+    tree = ast.parse(resolved.read_text(encoding="utf-8"), filename=str(resolved))
+    if ast_cache is not None and resolved.name.startswith("test_"):
+        ast_cache[resolved] = tree
+    return tree
+
+
 def _extract_module_path_bindings(
     py_file: Path,
     automation_dir: Path,
     visiting: frozenset[Path],
     bindings_cache: dict[Path, dict[str, frozenset[str]]],
+    ast_cache: dict[Path, ast.Module] | None = None,
 ) -> tuple[dict[str, frozenset[str]], bool]:
+    if py_file in visiting:
+        return {}, True
+    cached = bindings_cache.get(py_file)
+    if cached is not None:
+        return cached, False
     resolved = py_file.resolve()
     if resolved in visiting:
         return {}, True
@@ -164,7 +181,7 @@ def _extract_module_path_bindings(
         return {}, False
 
     next_visiting = visiting | {resolved}
-    tree = ast.parse(resolved.read_text(encoding="utf-8"), filename=str(resolved))
+    tree = _parse_module_ast(resolved, ast_cache)
     root_names: set[str] = {"ROOT"}
     bindings: dict[str, frozenset[str]] = {}
     hit_cycle = False
@@ -177,7 +194,7 @@ def _extract_module_path_bindings(
                 if target is None:
                     continue
                 target_bindings, target_cycle = _extract_module_path_bindings(
-                    target, automation_dir, next_visiting, bindings_cache
+                    target, automation_dir, next_visiting, bindings_cache, ast_cache
                 )
                 hit_cycle = hit_cycle or target_cycle
                 for alias in stmt.names:
@@ -229,13 +246,16 @@ def extract_referenced_repo_paths(
     test_file: Path,
     *,
     automation_dir: Path | None = None,
+    bindings_cache: dict[Path, dict[str, frozenset[str]]] | None = None,
+    resolved_automation_dir: Path | None = None,
+    ast_cache: dict[Path, ast.Module] | None = None,
 ) -> set[str]:
-    base_dir = (automation_dir or test_file.parent).resolve()
+    base_dir = resolved_automation_dir if resolved_automation_dir is not None else (automation_dir or test_file.parent).resolve()
     resolved_test_file = test_file.resolve()
-    tree = ast.parse(resolved_test_file.read_text(encoding="utf-8"), filename=str(resolved_test_file))
+    tree = _parse_module_ast(resolved_test_file, ast_cache)
     root_names: set[str] = {"ROOT"}
     path_bindings: dict[str, frozenset[str]] = {}
-    bindings_cache: dict[Path, dict[str, frozenset[str]]] = {}
+    cache = bindings_cache if bindings_cache is not None else {}
     discovered: set[str] = set()
 
     def visit(node: ast.AST, loop_vars: dict[str, list[str]]) -> None:
@@ -243,7 +263,7 @@ def extract_referenced_repo_paths(
             target = _resolve_sibling_automation_module(node, base_dir)
             if target is not None:
                 target_bindings, _ = _extract_module_path_bindings(
-                    target, base_dir, frozenset({resolved_test_file}), bindings_cache
+                    target, base_dir, frozenset({resolved_test_file}), cache, ast_cache
                 )
                 for alias in node.names:
                     if alias.name == "*":
@@ -297,6 +317,34 @@ def extract_referenced_repo_paths(
 
     visit(tree, {})
     return discovered
+
+
+def extract_all_referenced_repo_paths(
+    automation_dir: Path | None = None,
+    *,
+    repo_root: Path = ROOT,
+) -> dict[str, list[str]]:
+    resolved_dir = (automation_dir or (repo_root / "scripts" / "automation")).resolve()
+    resolved_root = repo_root.resolve()
+    bindings_cache: dict[Path, dict[str, frozenset[str]]] = {}
+    ast_cache: dict[Path, ast.Module] = {}
+    result: dict[str, list[str]] = {}
+    for test_file in sorted(resolved_dir.glob("test_*.py")):
+        if not test_file.is_file():
+            continue
+        resolved_file = test_file.resolve()
+        try:
+            key = resolved_file.relative_to(resolved_root).as_posix()
+        except ValueError:
+            key = str(resolved_file)
+        paths = extract_referenced_repo_paths(
+            resolved_file,
+            resolved_automation_dir=resolved_dir,
+            bindings_cache=bindings_cache,
+            ast_cache=ast_cache,
+        )
+        result[key] = sorted(paths)
+    return result
 
 
 def expected_check_outputs(

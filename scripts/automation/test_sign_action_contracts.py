@@ -9,13 +9,13 @@ from pathlib import Path
 try:
     from scripts.automation.action_cache_keys_contract_support import (
         SIGN_SOURCE_BUILD_CRATES,
-        assert_action_cache_keys_execution_contract,
+        assert_action_cache_keys_smoke_contract,
         assert_action_windows_exe_cache_path_contract,
     )
 except ImportError:
     from action_cache_keys_contract_support import (
         SIGN_SOURCE_BUILD_CRATES,
-        assert_action_cache_keys_execution_contract,
+        assert_action_cache_keys_smoke_contract,
         assert_action_windows_exe_cache_path_contract,
     )
 
@@ -109,13 +109,12 @@ class SignActionContractsTest(unittest.TestCase):
             guard_block,
         )
 
-    def test_sign_action_deps_env_hash_reacts_to_compiler_env_and_missing_cargo_config(self) -> None:
-        assert_action_cache_keys_execution_contract(
+    def test_sign_action_cache_keys_step_smoke(self) -> None:
+        assert_action_cache_keys_smoke_contract(
             self,
             action_name="sign",
             cache_keys_step_name="Resolve cache keys (opt-in)",
             crates=SIGN_SOURCE_BUILD_CRATES,
-            target_dir="pqvcs-sign-target",
             binary_name="pqvcs-sign",
             feature_tag="https-transport",
             check_secret_isolation=True,
