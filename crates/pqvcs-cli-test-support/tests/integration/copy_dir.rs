@@ -135,3 +135,111 @@ fn copy_dir_linking_objects_skips_unconditional_make_writable_on_copied_files() 
         }
     }
 }
+
+#[test]
+fn repo_template_instantiate_copies_writable_and_preserves_executable_bits() {
+    use pqvcs_cli_test_support::git::RepoTemplate;
+
+    let template = RepoTemplate::new("copy-writable-exec", |ord| {
+        let regular = ord.work().join("plain.txt");
+        fs::write(&regular, b"plain\n").unwrap();
+        let script = ord.work().join("run.sh");
+        fs::write(&script, b"#!/bin/sh\necho hi\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&regular, fs::Permissions::from_mode(0o444)).unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let mut perms = fs::metadata(&regular).unwrap().permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(&regular, perms).unwrap();
+        }
+    });
+
+    let inst = template.instantiate("copy-writable-exec-case");
+    let plain = inst.work().join("plain.txt");
+    let script = inst.work().join("run.sh");
+    assert_eq!(fs::read(&plain).unwrap(), b"plain\n");
+    assert_eq!(fs::read(&script).unwrap(), b"#!/bin/sh\necho hi\n");
+
+    // Both copied files must be writable in the instantiated worktree.
+    fs::write(&plain, b"edited\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let plain_mode = fs::metadata(&plain).unwrap().permissions().mode();
+        let script_mode = fs::metadata(&script).unwrap().permissions().mode();
+        assert_eq!(
+            plain_mode & 0o111,
+            0,
+            "plain file must not become executable"
+        );
+        assert_ne!(script_mode & 0o111, 0, "executable bit must be preserved");
+        assert_ne!(script_mode & 0o200, 0, "copied script must be writable");
+        // Restore permissions on template files before TestDir cleanup.
+        fs::set_permissions(
+            template.work().join("plain.txt"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        fs::set_permissions(
+            template.work().join("run.sh"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let mut perms = fs::metadata(template.work().join("plain.txt"))
+            .unwrap()
+            .permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        fs::set_permissions(template.work().join("plain.txt"), perms).unwrap();
+    }
+}
+
+#[test]
+fn read_loose_object_types_and_meta_matches_full_reader() {
+    use pqvcs_cli_git::git::objects::LooseWriter;
+    use pqvcs_cli_test_support::git::{
+        read_loose_object_meta_in_process, read_loose_object_types_and_meta_in_process,
+        read_loose_object_types_in_process, read_loose_objects_in_process,
+    };
+    use pqvcs_kernel::git::{GitObjectType, ObjectFormat};
+
+    let root = TestDir::new("loose-header-meta");
+    let git_dir = root.path().join(".git");
+    let writer = LooseWriter::new(git_dir.join("objects"), ObjectFormat::Sha1);
+    let blob_id = writer
+        .write(GitObjectType::Blob, b"hello header-only world\n")
+        .unwrap();
+    writer.flush().unwrap();
+
+    let full = read_loose_objects_in_process(&git_dir).expect("full loose read");
+    let types_only = read_loose_object_types_in_process(&git_dir).expect("header-only read");
+    let (types_with_meta, meta1) =
+        read_loose_object_types_and_meta_in_process(&git_dir).expect("header+meta read");
+    let meta2 = read_loose_object_meta_in_process(&git_dir).expect("meta-only read");
+
+    let expected_types: std::collections::BTreeMap<String, String> =
+        full.into_iter().map(|(id, (kind, _))| (id, kind)).collect();
+    assert_eq!(types_only, expected_types);
+    assert_eq!(types_with_meta, expected_types);
+    assert_eq!(meta1, meta2);
+    assert_eq!(
+        types_only
+            .get(&hex::encode(blob_id.bytes()))
+            .map(String::as_str),
+        Some("blob")
+    );
+
+    // Adding a new loose object must change the metadata snapshot.
+    writer.write(GitObjectType::Blob, b"second blob\n").unwrap();
+    writer.flush().unwrap();
+    let meta3 = read_loose_object_meta_in_process(&git_dir).expect("meta after add");
+    assert_ne!(meta1, meta3);
+}
