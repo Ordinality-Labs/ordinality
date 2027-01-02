@@ -4,7 +4,8 @@
 # checks when action_pins=true, path-targeted automation unit tests when
 # automation=true, M8 lab unit tests when m8_lab=true, Pulumi TypeScript
 # typecheck/build when pulumi=true, VS Code extension compile when
-# editors/vscode/* is staged, Sentry telemetry sidecar fmt/clippy when
+# editors/vscode/* is staged, Neovim plugin Lua syntax checks when
+# editors/neovim/* is staged, Sentry telemetry sidecar fmt/clippy when
 # sentry_sidecar=true, ord-tui sidecar fmt/clippy when sidecars/ord-tui/* is
 # staged, rustfmt --check on staged .rs files, cargo clippy on
 # changed crates only, and build-firewall + cargo-deny only when deps=true.
@@ -271,6 +272,61 @@ run_vscode_extension_pre_commit_checks() {
     step "VS Code extension compile (editors/vscode)" run_npm_in_dir "editors/vscode" run compile
 }
 
+resolve_nvim_bin() {
+    _nvim_candidate="${NVIM_BIN:-nvim}"
+    if command -v "$_nvim_candidate" >/dev/null 2>&1; then
+        printf '%s\n' "$_nvim_candidate"
+        return 0
+    fi
+    return 1
+}
+
+run_neovim_lua_syntax_check() {
+    _nlsc_nvim="$1"
+    _nlsc_files="$2"
+    while IFS= read -r _nlsc_file; do
+        [ -n "$_nlsc_file" ] || continue
+        (
+            export ORD_NEOVIM_SYNTAX_FILE="$_nlsc_file"
+            without_hook_git_environment_command "$python_bin" "$_nlsc_nvim" --headless -u NONE \
+                -c "lua local ok, err = loadfile(vim.env.ORD_NEOVIM_SYNTAX_FILE); if not ok then io.stderr:write(tostring(err) .. '\n'); vim.cmd('cquit 1') end; vim.cmd('qa!')" \
+                < /dev/null
+        ) || return 1
+    done <<EOF
+$_nlsc_files
+EOF
+}
+
+run_neovim_plugin_pre_commit_checks() {
+    if [ ! -d "editors/neovim" ]; then
+        return 0
+    fi
+    _neovim_lua_files=""
+    if [ "$fail_open" = "true" ]; then
+        _neovim_lua_files="$(find editors/neovim -type f -name '*.lua' 2>/dev/null | LC_ALL=C sort || true)"
+    else
+        _neovim_lua_files="$(printf '%s\n' "$staged_files" | while IFS= read -r _path; do
+            case "$_path" in
+                editors/neovim/*.lua)
+                    if [ -f "$_path" ]; then
+                        printf '%s\n' "$_path"
+                    fi
+                    ;;
+            esac
+        done | LC_ALL=C sort -u)"
+    fi
+    if [ -z "$_neovim_lua_files" ]; then
+        return 0
+    fi
+    if ! _nvim_bin="$(resolve_nvim_bin)"; then
+        printf 'FAILED [pre-commit]: nvim (or NVIM_BIN) is required for Neovim plugin Lua syntax checks in editors/neovim but was not found.\n' >&2
+        printf 'Install Neovim (0.10+) or set NVIM_BIN, then verify locally with:\n' >&2
+        printf '  bash editors/neovim/tests/run.sh < /dev/null\n' >&2
+        exit 1
+    fi
+    step "Neovim plugin Lua syntax check (editors/neovim)" run_neovim_lua_syntax_check "$_nvim_bin" "$_neovim_lua_files"
+}
+
 staged_has_scripts_python() {
     printf '%s\n' "$staged_files" | (
         while IFS= read -r _path; do
@@ -334,6 +390,18 @@ staged_has_vscode_extension() {
             case "$_path" in
                 editors/vscode/*.md) ;;
                 editors/vscode/*) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
+}
+
+staged_has_neovim_plugin() {
+    printf '%s\n' "$staged_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                editors/neovim/*.md) ;;
+                editors/neovim/*) exit 0 ;;
             esac
         done
         exit 1
@@ -438,6 +506,7 @@ sentry_sidecar=true
 ord_tui=true
 ord_mcp=true
 vscode_extension=true
+neovim_plugin=true
 pulumi=true
 site=true
 affected_crates=""
@@ -460,6 +529,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             ord_tui=false
             ord_mcp=false
             vscode_extension=false
+            neovim_plugin=false
             pulumi=false
             site=false
             fail_open=false
@@ -481,6 +551,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             parsed_ord_tui=""
             parsed_ord_mcp=""
             parsed_vscode_extension=""
+            parsed_neovim_plugin=""
             parsed_pulumi=""
             parsed_site=""
             parsed_affected_crates=""
@@ -504,6 +575,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                     ord_tui=true|ord_tui=false) parsed_ord_tui="${line#ord_tui=}" ;;
                     ord_mcp=true|ord_mcp=false) parsed_ord_mcp="${line#ord_mcp=}" ;;
                     vscode_extension=true|vscode_extension=false) parsed_vscode_extension="${line#vscode_extension=}" ;;
+                    neovim_plugin=true|neovim_plugin=false) parsed_neovim_plugin="${line#neovim_plugin=}" ;;
                     pulumi=true|pulumi=false) parsed_pulumi="${line#pulumi=}" ;;
                     site=true|site=false) parsed_site="${line#site=}" ;;
                     affected_crates=*) parsed_affected_crates="${line#affected_crates=}" ;;
@@ -528,6 +600,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                 ord_tui="${parsed_ord_tui:-true}"
                 ord_mcp="${parsed_ord_mcp:-true}"
                 vscode_extension="${parsed_vscode_extension:-true}"
+                neovim_plugin="${parsed_neovim_plugin:-true}"
                 pulumi="${parsed_pulumi:-true}"
                 site="${parsed_site:-true}"
                 rust_compile="${parsed_rust_compile:-true}"
@@ -557,6 +630,13 @@ run_vscode_extension=false
 if [ "$vscode_extension" = "true" ]; then
     if [ "$fail_open" = "true" ] || staged_has_vscode_extension; then
         run_vscode_extension=true
+    fi
+fi
+
+run_neovim_plugin=false
+if [ "$neovim_plugin" = "true" ]; then
+    if [ "$fail_open" = "true" ] || staged_has_neovim_plugin; then
+        run_neovim_plugin=true
     fi
 fi
 
@@ -885,8 +965,8 @@ if [ "$hygiene_rc" -ne 0 ]; then
     exit "$hygiene_rc"
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$python_imports" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_ord_mcp" = "false" ] && [ "$run_vscode_extension" = "false" ] && [ "$pulumi" = "false" ] && [ "$site" = "false" ] && [ "$run_cli_contract_audit" = "false" ] && [ "$run_prototype_css_audit" = "false" ]; then
-    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, scripts Python, Sentry sidecar, ord-tui, ord-mcp, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$python_imports" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_ord_mcp" = "false" ] && [ "$run_vscode_extension" = "false" ] && [ "$run_neovim_plugin" = "false" ] && [ "$pulumi" = "false" ] && [ "$site" = "false" ] && [ "$run_cli_contract_audit" = "false" ] && [ "$run_prototype_css_audit" = "false" ]; then
+    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, scripts Python, Sentry sidecar, ord-tui, ord-mcp, VS Code extension, Neovim plugin, Pulumi, or site files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -1049,6 +1129,10 @@ fi
 
 if [ "$run_vscode_extension" = "true" ]; then
     run_vscode_extension_pre_commit_checks
+fi
+
+if [ "$run_neovim_plugin" = "true" ]; then
+    run_neovim_plugin_pre_commit_checks
 fi
 
 if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_ord_mcp" = "false" ]; then

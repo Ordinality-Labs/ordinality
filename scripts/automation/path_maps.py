@@ -28,7 +28,7 @@ CI_SCOPE_MODULES: tuple[str, ...] = (
 GITHOOKS_MODULES: tuple[str, ...] = (
     "test_githooks_guards",
     "test_githooks_launcher_env",
-    "test_githooks_ord_mcp",
+    "test_githooks_neovim", "test_githooks_ord_mcp",
     "test_githooks_pre_commit",
     "test_githooks_pre_push",
     "test_githooks_site",
@@ -254,7 +254,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ruleset_sync.py": ("test_required_checks",),
     ".github/workflows/linux-neovim-plugin.yml": (
         "test_ci_scope_visual_tools",
-        "test_gha_sccache_and_scoped_caches",
+        "test_gha_sccache_and_scoped_caches", "test_neovim_workflow_checksum",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
         "test_workflow_permissions",
@@ -303,7 +303,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".githooks/pre-commit": (
         "test_githooks_guards",
         "test_githooks_launcher_env",
-        "test_githooks_ord_mcp",
+        "test_githooks_neovim", "test_githooks_ord_mcp",
         "test_githooks_pre_commit",
         "test_githooks_site",
         "test_static_guardrail_parity",
@@ -316,7 +316,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_docs_static_scope",
         "test_githooks_guards",
         "test_githooks_launcher_env",
-        "test_githooks_ord_mcp",
+        "test_githooks_neovim", "test_githooks_ord_mcp",
         "test_githooks_pre_push",
         "test_githooks_site",
         "test_githooks_worker",
