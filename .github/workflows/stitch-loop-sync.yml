@@ -25,6 +25,15 @@ on:
       - '.github/npm-tools/package-lock.json'
       - '.github/scip/**'
       - '.github/workflows/spannercg-scip-index.yml'
+      - '!docs/prototypes/**'
+      - '!**/test_*.py'
+      - '!**/*_test.py'
+      - '!scripts/**/check_*.py'
+      - '!scripts/cli_contract_*.py'
+      - '!scripts/automation/required_checks_support.py'
+      - '!site/*smoke*.mjs'
+      - '!crates/*/tests/**'
+      - '!sidecars/*/tests/**'
   workflow_run:
     workflows: ['SpannerCG SCIP Index']
     types: [completed]
