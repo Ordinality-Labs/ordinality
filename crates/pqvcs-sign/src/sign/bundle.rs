@@ -16,7 +16,8 @@ use pqvcs_kernel::error::{ArtifactError, SigError};
 use pqvcs_keystore::SignerBackend;
 
 use crate::bundle::{
-    load_verification_material, write_bundle_atomic, BundleVerificationMaterial, PqBundle,
+    load_verification_material, render_signature_bundle_json, write_bundle_atomic,
+    BundleVerificationMaterial,
 };
 use crate::display::escape;
 use crate::error::ToolError;
@@ -91,17 +92,22 @@ pub(super) fn sign_bundles(
                 args,
             )?;
 
-            let mut vm: BundleVerificationMaterial = base_vm.clone();
-            if let (Some(url), Some(ctx)) = (tlog_url, tlog_ctx.as_ref()) {
-                let (proof_json, _verified) =
+            let tlog_proof = if let (Some(url), Some(ctx)) = (tlog_url, tlog_ctx.as_ref()) {
+                let submitted =
                     submit_statement_to_tlog(url, &sig_bytes, args.ca_bundle.as_deref(), ctx)?;
-                let proof_val = parse_json(&proof_json)
-                    .map_err(|e| ToolError::Bundle(format!("invalid tlog proof JSON: {e}")))?;
-                vm.tlog_proof = Some(proof_val);
-            }
+                let proof_val = match submitted.proof_value {
+                    Some(val) => val,
+                    None => parse_json(&submitted.proof_json)
+                        .map_err(|e| ToolError::Bundle(format!("invalid tlog proof JSON: {e}")))?,
+                };
+                Some(proof_val)
+            } else {
+                None
+            };
 
-            let bundle = PqBundle::from_signature(sig_bytes, vm);
-            write_bundle_atomic(&p.out, &bundle.to_json_string(), args.force)?;
+            let bundle_json =
+                render_signature_bundle_json(&sig_bytes, &base_vm, tlog_proof.as_ref());
+            write_bundle_atomic(&p.out, &bundle_json, args.force)?;
 
             bundles.push(&p.out);
             emit_bundle_signed(
@@ -592,9 +598,8 @@ fn stage_bundle_worker(
                         });
                         Ok(BundleWorkerItem::AwaitingTlog { digest, sig_bytes })
                     } else {
-                        let bundle = PqBundle::from_signature(sig_bytes, base_vm.clone());
-                        let tmp =
-                            stage_bundle_file(&bp.plan, &bundle.to_json_string(), defer_file_sync)?;
+                        let bundle_json = render_signature_bundle_json(&sig_bytes, base_vm, None);
+                        let tmp = stage_bundle_file(&bp.plan, &bundle_json, defer_file_sync)?;
                         Ok(BundleWorkerItem::Staged(StagedBundle { tmp, digest }))
                     }
                 });
@@ -777,12 +782,13 @@ fn stage_one_tlog_bundle(
         }
         Err(e) => return Err(e),
     };
-    let (proof_json, _verified) = tlog_result?;
-    let proof_val = parse_json(&proof_json)
-        .map_err(|e| ToolError::Bundle(format!("invalid tlog proof JSON: {e}")))?;
-    let mut vm = base_vm.clone();
-    vm.tlog_proof = Some(proof_val);
-    let bundle = PqBundle::from_signature(sig_bytes, vm);
-    let tmp = stage_bundle_file(plan, &bundle.to_json_string(), defer_file_sync)?;
+    let submitted = tlog_result?;
+    let proof_val = match submitted.proof_value {
+        Some(val) => val,
+        None => parse_json(&submitted.proof_json)
+            .map_err(|e| ToolError::Bundle(format!("invalid tlog proof JSON: {e}")))?,
+    };
+    let bundle_json = render_signature_bundle_json(&sig_bytes, base_vm, Some(&proof_val));
+    let tmp = stage_bundle_file(plan, &bundle_json, defer_file_sync)?;
     Ok(StagedBundle { tmp, digest })
 }
