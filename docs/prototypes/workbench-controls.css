@@ -1,9 +1,7 @@
 /* Core Workbench Controls: Workspace Selector, Sparse Filter, Patch Shelf, and Bisect Mode.
  * Strict flat zero-clutter aesthetic: no gradients, no drop shadows, WCAG 2.2 AA contrast & >= 24px targets.
  */
-
 /* ── Top Header Workspace Selector & Popover ───────────────────────────── */
-
 @layer workbench-base {
 .workspace-selector-wrap {
   position: relative; display: inline-flex; align-items: center;

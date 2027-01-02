@@ -28,9 +28,7 @@
   padding: var(--space-1-5) var(--space-4);
 }
 
-.ord-preview-banner:last-child {
-  border-bottom: none;
-}
+.ord-preview-banner:last-child { border-bottom: none; }
 
 .ord-preview-banner-inner {
   width: 100%;
