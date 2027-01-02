@@ -1,7 +1,12 @@
 import re
 import tomllib
 from pathlib import Path
-from scripts.automation.harness_helpers import read_check_ps1_text
+from scripts.automation.harness_helpers import (
+    extract_indented_block,
+    extract_workflow_job_body,
+    read_check_ps1_text,
+    strip_yaml_scalar,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
@@ -136,6 +141,21 @@ def validate_windows_pr_core_parity(
     return errors
 
 
+def parse_job_env(workflow_text: str, job_name: str) -> dict[str, str]:
+    body_lines = extract_workflow_job_body(workflow_text, job_name).splitlines()
+    env_map: dict[str, str] = {}
+    for idx, line in enumerate(body_lines):
+        if line == "    env:":
+            for env_line in extract_indented_block(body_lines, idx, 4):
+                stripped = env_line.strip()
+                if not stripped or stripped.startswith("#") or ":" not in stripped:
+                    continue
+                key, raw_value = stripped.split(":", 1)
+                env_map[key.strip()] = strip_yaml_scalar(raw_value)
+            break
+    return env_map
+
+
 class CheckPs1PrCoreParityMixin:
     def test_check_ps1_pr_core_packages_parity_with_macos_and_kernel_family(self) -> None:
         pr_core_packages = parse_pr_core_packages(read_check_ps1_text(CHECK_PS1))
@@ -166,4 +186,26 @@ class CheckPs1PrCoreParityMixin:
         self.assertTrue(
             any("pqvcs-kernel-store" in err for err in errors),
             f"expected parity guard to reject omitting pqvcs-kernel-store, got: {errors}",
+        )
+
+    def test_workflow_shard_jobs_set_ord_test_no_fsync_except_fault_shard(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        for job_name in (
+            "windows_pr_core_shard",
+            "windows_secondary_no_default_shard",
+            "macos_pr_core_shard",
+            "macos_shard",
+        ):
+            job_env = parse_job_env(workflow_text, job_name)
+            self.assertEqual(
+                job_env.get("ORD_TEST_NO_FSYNC"),
+                "1",
+                f"expected {job_name} env to set ORD_TEST_NO_FSYNC: 1, got: {job_env!r}",
+            )
+
+        fault_env = parse_job_env(workflow_text, "windows_secondary_fault_shard")
+        self.assertNotIn(
+            "ORD_TEST_NO_FSYNC",
+            fault_env,
+            f"windows_secondary_fault_shard must omit ORD_TEST_NO_FSYNC so fault tests run real disk flushes: {fault_env!r}",
         )

@@ -4945,6 +4945,7 @@ jobs:
         shard: [1, 2]
     env:
       CARGO_INCREMENTAL: 0
+      ORD_TEST_NO_FSYNC: 1
     steps:
       - name: Disable Defender real-time scanning
         shell: powershell
@@ -5394,6 +5395,7 @@ jobs:
         shard: ${{ fromJSON(needs.scope.outputs.windows_pr_core_shard_matrix || '[1,2,3,4,5,6]') }}
     env:
       CARGO_INCREMENTAL: 0
+      ORD_TEST_NO_FSYNC: 1
       RUSTC_WRAPPER: ""
       PROPTEST_CASES: 32
     steps:
