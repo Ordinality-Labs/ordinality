@@ -24,15 +24,11 @@ pub(crate) enum TemplateBacking {
 /// directories instead of spawning per-case initialization subprocesses.
 pub struct RepoTemplate {
     backing: TemplateBacking,
-    readonly: bool,
 }
 
 impl RepoTemplate {
     pub(crate) fn from_backing(backing: TemplateBacking) -> Self {
-        Self {
-            backing,
-            readonly: false,
-        }
+        Self { backing }
     }
 
     /// Builds a clean template repository in a fresh isolated environment.
@@ -41,7 +37,6 @@ impl RepoTemplate {
         init(&ord);
         Self {
             backing: TemplateBacking::Local(ord),
-            readonly: false,
         }
     }
 
@@ -51,7 +46,6 @@ impl RepoTemplate {
         init(&ord);
         Self {
             backing: TemplateBacking::Local(ord),
-            readonly: false,
         }
     }
 
@@ -114,7 +108,6 @@ impl RepoTemplate {
     pub(crate) fn from_persistent_dir(path: PathBuf) -> Self {
         Self {
             backing: TemplateBacking::Local(OrdHarness::from_persistent_dir(path)),
-            readonly: true,
         }
     }
 
@@ -163,15 +156,11 @@ impl RepoTemplate {
         }
     }
 
-    /// Copies a directory from this template into `to`, normalizing copied
-    /// non-linked files to be writable when the template itself is stored
-    /// read-only on disk.
+    /// Copies a directory from this template into `to`, writing non-linked
+    /// mutable files directly into new writable files without redundant
+    /// `fchmod` or `make_writable` calls.
     pub(crate) fn copy_dir(&self, from: &Path, to: &Path) {
-        if self.readonly {
-            crate::fixture::copy_dir_linking_objects_writable(from, to);
-        } else {
-            crate::fixture::copy_dir_linking_objects(from, to);
-        }
+        crate::fixture::copy_dir_linking_objects_writable(from, to);
     }
 
     /// Copies a sibling directory stored inside the template root (`self.dir()`)
