@@ -698,12 +698,7 @@ impl<'a> Scan<'a> {
                     stack.push(child.events.into_iter());
                 }
                 WalkEvent::FreshUnchanged { old_idx, rec_idx } => {
-                    if let Some(slot) = self.visited_old.get_mut(old_idx) {
-                        *slot = true;
-                    }
-                    if let Some(slot) = self.visited_records.get_mut(rec_idx) {
-                        *slot = true;
-                    }
+                    self.visited.mark_both(old_idx, rec_idx);
                 }
                 WalkEvent::FreshFile {
                     path,
