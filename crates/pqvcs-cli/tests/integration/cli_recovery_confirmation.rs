@@ -220,7 +220,7 @@ fn op_restore_enforces_needs_yes_and_supports_interactive_accept_decline_stat_di
     {
         let (_env, ctx, _stdout, _stderr) = captured_ctx(&ord);
         let args = OpRestoreArgs {
-            op: save_a_id.clone(),
+            op: Some(save_a_id.clone()),
             ..OpRestoreArgs::default()
         };
         let mut input = Cursor::new(b"y\n".to_vec());
@@ -234,7 +234,7 @@ fn op_restore_enforces_needs_yes_and_supports_interactive_accept_decline_stat_di
     {
         let (_env, ctx, stdout, _stderr) = captured_ctx(&ord);
         let args = OpRestoreArgs {
-            op: save_a_id.clone(),
+            op: Some(save_a_id.clone()),
             ..OpRestoreArgs::default()
         };
         let mut input = Cursor::new(b"s\nd\nn\n".to_vec());
@@ -270,7 +270,7 @@ fn op_restore_enforces_needs_yes_and_supports_interactive_accept_decline_stat_di
     {
         let (_env, ctx, stdout, _stderr) = captured_ctx(&ord);
         let args = OpRestoreArgs {
-            op: save_a_id.clone(),
+            op: Some(save_a_id.clone()),
             ..OpRestoreArgs::default()
         };
         let mut input = Cursor::new(b"y\n".to_vec());

@@ -69,9 +69,8 @@ impl clap::Args for UndoArgs {
             pqvcs_cli_runtime::cli_args::flag("interactive")
                 .short('i')
                 .long("interactive")
-                .requires("confirmable_undo")
                 .conflicts_with_all(["hunks", "dry_run", "json"])
-                .help("Interactively select individual diff hunks to undo"),
+                .help("Interactively pick an operation to undo, or select diff hunks with --selective/--run/--revision"),
         );
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::strings("hunks")
@@ -111,9 +110,18 @@ impl clap::FromArgMatches for UndoArgs {
     }
 
     fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        let op = pqvcs_cli_runtime::cli_args::take_opt(matches, "op")?;
+        let selective = pqvcs_cli_runtime::cli_args::take_flag(matches, "selective");
+        let interactive = pqvcs_cli_runtime::cli_args::take_flag(matches, "interactive");
+        if interactive && op.is_some() && !selective {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                "the argument '--interactive' cannot be used with '--op <OP>' unless '--selective' is also passed\n",
+            ));
+        }
         Ok(Self {
-            op: pqvcs_cli_runtime::cli_args::take_opt(matches, "op")?,
-            selective: pqvcs_cli_runtime::cli_args::take_flag(matches, "selective"),
+            op,
+            selective,
             run: pqvcs_cli_runtime::cli_args::take_opt(matches, "run")?,
             revision: pqvcs_cli_runtime::cli_args::take_opt(matches, "revision")?,
             parent: pqvcs_cli_runtime::cli_args::take_opt(matches, "parent")?,
@@ -122,7 +130,7 @@ impl clap::FromArgMatches for UndoArgs {
             dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
             stat: pqvcs_cli_runtime::cli_args::take_flag(matches, "stat"),
             patch: pqvcs_cli_runtime::cli_args::take_flag(matches, "patch"),
-            interactive: pqvcs_cli_runtime::cli_args::take_flag(matches, "interactive"),
+            interactive,
             hunks: pqvcs_cli_runtime::cli_args::take_vec(matches, "hunks")?,
             exclude: pqvcs_cli_runtime::cli_args::take_vec(matches, "exclude")?,
             paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
