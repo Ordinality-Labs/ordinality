@@ -44,7 +44,7 @@ jobs:
       cli_smoke: ${{ steps.scope.outputs.cli_smoke }}
       windows_rust: ${{ steps.scope.outputs.windows_rust }}
       windows_pr_core: ${{ steps.scope.outputs.windows_pr_core }}
-      windows_static: ${{ steps.scope.outputs.windows_static }}
+      windows_static: ${{ steps.scope.outputs.windows_static || steps.scope.outputs.windows_rust }}
       macos_rust: ${{ steps.scope.outputs.macos_rust }}
       macos_pr_core: ${{ steps.scope.outputs.macos_pr_core }}
       macos_clippy: ${{ steps.scope.outputs.macos_clippy }}
