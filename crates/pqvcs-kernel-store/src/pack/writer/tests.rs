@@ -1,10 +1,10 @@
 use super::{
-    build_window_key, encode_delta_payload, size_bucket, DeltaWindow, PackVersion, WindowKey,
+    build_window_key, encode_delta_payload, size_bucket, DeltaWindow, PackVersion,
     COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW, MAX_WINDOW_TOTAL_BYTES, OFS_DELTA_HEADER_LEN,
     OFS_DELTA_LZ4_HEADER_LEN,
 };
 use crate::pack::delta::{apply_delta, DeltaIndex};
-use crate::pack::window::{domain_payload_start, DeltaCodec};
+use crate::pack::window::{domain_payload_start, DeltaCodec, WindowKey};
 use pqvcs_kernel::encoding::DomainTag;
 use pqvcs_kernel::object::{chunk_header, content_header_len, CHUNK_HEADER_LEN};
 
@@ -41,7 +41,7 @@ fn selected_delta_single_pass_lz4_and_raw_framing_parity() {
     };
 
     let mut window = DeltaWindow::new();
-    window.insert(key.clone(), 100, 0, base.clone());
+    window.insert(key.clone(), 100, 0, base.clone(), None);
 
     // 1. Target with a repetitive literal tail so LZ4 delta beats raw delta.
     let mut target_lz4 = base.clone();
@@ -54,6 +54,7 @@ fn selected_delta_single_pass_lz4_and_raw_framing_parity() {
             entry_offset_lz4,
             target_lz4.len(),
             DeltaCodec::Lz4,
+            None,
         )
         .expect("expected LZ4 delta selection");
     assert_eq!(selected_lz4.comp, COMP_OFS_DELTA_LZ4);
@@ -90,6 +91,7 @@ fn selected_delta_single_pass_lz4_and_raw_framing_parity() {
             entry_offset_raw,
             target_raw.len(),
             DeltaCodec::Lz4,
+            None,
         )
         .expect("expected raw delta selection");
     assert_eq!(selected_raw.comp, COMP_OFS_DELTA_RAW);
@@ -127,13 +129,20 @@ fn delta_window_rejects_unrelated_domain_tagged_chunks_and_encodes_versioned_chu
 
     let key = build_window_key(&base, PackVersion::V2).expect("chunk should build a v2 window key");
     let mut window = DeltaWindow::new();
-    window.insert(key.clone(), 1_000, 0, base.clone());
+    window.insert(key.clone(), 1_000, 0, base.clone(), None);
 
     // Unrelated 8 KiB chunk sharing the exact 19-byte canonical chunk header must be rejected.
     let unrelated = domain_tagged_chunk(&pseudo_random_bytes(0x9999, 8_192));
     assert_eq!(&base[..CHUNK_HEADER_LEN], &unrelated[..CHUNK_HEADER_LEN]);
     assert!(window
-        .find_best_delta(&key, &unrelated, 10_000, unrelated.len(), DeltaCodec::Lz4)
+        .find_best_delta(
+            &key,
+            &unrelated,
+            10_000,
+            unrelated.len(),
+            DeltaCodec::Lz4,
+            None
+        )
         .is_none());
 
     // Shifted versioned chunk sharing payload bytes must still delta-encode and round-trip.
@@ -141,7 +150,7 @@ fn delta_window_rejects_unrelated_domain_tagged_chunks_and_encodes_versioned_chu
     shifted_payload.extend_from_slice(&base_payload[..base_payload.len() - 3]);
     let shifted = domain_tagged_chunk(&shifted_payload);
     let selected = window
-        .find_best_delta(&key, &shifted, 20_000, shifted.len(), DeltaCodec::Lz4)
+        .find_best_delta(&key, &shifted, 20_000, shifted.len(), DeltaCodec::Lz4, None)
         .expect("shifted domain-tagged chunk should delta-encode");
     let raw_delta = match selected.comp {
         COMP_OFS_DELTA_RAW => selected.body,
@@ -172,7 +181,7 @@ fn delta_window_eviction_accounts_for_index_memory_under_cap() {
             tag: format!("tag-{i:02}").into_bytes(),
             size_bucket: size_bucket(raw_len),
         };
-        window.insert(key, 1_000 + i * 1_000, 0, sample.clone());
+        window.insert(key, 1_000 + i * 1_000, 0, sample.clone(), None);
         assert!(
             window.total_bytes() <= MAX_WINDOW_TOTAL_BYTES,
             "window exceeded cap at entry {i}: total_bytes={}",
@@ -193,7 +202,14 @@ fn delta_window_eviction_accounts_for_index_memory_under_cap() {
             tag: format!("tag-{i:02}").into_bytes(),
             size_bucket: size_bucket(raw_len),
         };
-        let _ = window.find_best_delta(&key, &probe, 100_000 + i, probe.len(), DeltaCodec::Zstd);
+        let _ = window.find_best_delta(
+            &key,
+            &probe,
+            100_000 + i,
+            probe.len(),
+            DeltaCodec::Zstd,
+            None,
+        );
         assert!(
             window.total_bytes() <= MAX_WINDOW_TOTAL_BYTES,
             "window exceeded cap on lazy index lookup {i}: total_bytes={}",
@@ -219,16 +235,16 @@ fn delta_window_eviction_accounts_for_index_memory_under_cap() {
         tag: b"oversized".to_vec(),
         size_bucket: size_bucket(raw_len),
     };
-    tight_window.insert(key.clone(), 1_000, 0, sample.clone());
+    tight_window.insert(key.clone(), 1_000, 0, sample.clone(), None);
     assert_eq!(tight_window.total_bytes(), raw_len);
     assert!(tight_window
-        .find_best_delta(&key, &probe, 2_000, probe.len(), DeltaCodec::Zstd)
+        .find_best_delta(&key, &probe, 2_000, probe.len(), DeltaCodec::Zstd, None)
         .is_none());
     assert_eq!(tight_window.indexed_count(), 0);
     assert!(tight_window.total_bytes() <= tight_cap);
 
     let mut raw_oversized_window = DeltaWindow::with_max_total_bytes(raw_len - 1);
-    raw_oversized_window.insert(key, 1_000, 0, sample);
+    raw_oversized_window.insert(key, 1_000, 0, sample, None);
     assert_eq!(raw_oversized_window.total_bytes(), 0);
     assert!(raw_oversized_window.is_empty());
 }
@@ -389,10 +405,11 @@ fn streaming_parallel_sharded_encoding_matches_serial_byte_for_byte() {
         .collect();
     let (mut shards, start_seq) = parallel_writer.checkout_delta_shards();
     let encoded1 =
-        StreamingPackWriter::encode_prepared_parallel(&mut shards, start_seq, unique1).unwrap();
+        StreamingPackWriter::encode_prepared_parallel(&mut shards, start_seq, unique1, None)
+            .unwrap();
     parallel_writer.restore_delta_shards(shards);
     for entry in encoded1 {
-        parallel_writer.emit_encoded(entry).unwrap();
+        parallel_writer.emit_encoded(entry, None).unwrap();
     }
 
     // Chunk 2 via encode_and_emit_chunk_owned (same protocol as ensure_pack_writer).
