@@ -19,7 +19,7 @@ mod time;
 
 use color_policy::{apply_color_policy, resolve_color_policy, StreamColorPolicy};
 
-use pager::split_pager_command;
+use pager::resolve_pager_enabled;
 pub use pager::PagedWriter;
 #[cfg(test)]
 use pager::{resolve_pager_command, resolve_windows_default_pager, try_run_pager};
@@ -656,27 +656,6 @@ impl Presentation {
             pqvcs_cli_core::stderr::write_line(&format!("ord: verbose: {text}"));
         }
     }
-}
-
-fn resolve_pager_enabled(
-    no_pager: bool,
-    verbosity: Verbosity,
-    configured_pager: Option<&str>,
-    stdout_is_tty: &mut impl FnMut() -> bool,
-) -> bool {
-    if no_pager || verbosity.is_quiet() || !stdout_is_tty() {
-        return false;
-    }
-    if configured_pager.map(str::trim) == Some("never") {
-        if let Ok(spec) = crate::env::var("ORD_PAGER") {
-            return split_pager_command(&spec).is_some();
-        }
-        if let Ok(spec) = crate::env::var("PAGER") {
-            return split_pager_command(&spec).is_some();
-        }
-        return false;
-    }
-    true
 }
 
 /// Computes the shortest unique prefix length (at least `min_len`, capped at
