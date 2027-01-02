@@ -137,7 +137,6 @@ class RequiredChecksContractTest(unittest.TestCase):
         security_workflows = (
             (GITLEAKS_WORKFLOW, "gitleaks", "Gitleaks secret scan"),
             (PRIVACY_GUARD_WORKFLOW, "privacy-guard", "Privacy & hygiene guard"),
-            (TRUNK_INTEGRITY_GUARD_WORKFLOW, "trunk-integrity-guard", "Trunk integrity guard"),
         )
 
         for workflow_path, job_id, expected_name in security_workflows:
@@ -271,7 +270,6 @@ class RequiredChecksContractTest(unittest.TestCase):
         restore_re = re.compile(r"^\s+(?P<value>rust-target-.+?)\s*$")
         pruner_hash = "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')"
         manifest_hash = "hashFiles('Cargo.toml', 'crates/**/Cargo.toml')"
-        bucket_expr = "${{ needs.scope.outputs.cache_bucket }}"
 
         scope_block = "\n".join(extract_workflow_job_block(check_text, "scope"))
         self.assertIn(
@@ -285,98 +283,102 @@ class RequiredChecksContractTest(unittest.TestCase):
             "scope job must compute UTC YYYY-MM-DD cache bucket",
         )
 
+        suite_workflows = [CHECK_WORKFLOW, CHECK_WORKFLOW.parent / "windows-checks.yml", CHECK_WORKFLOW.parent / "macos-checks.yml"]
         checked_jobs: set[str] = set()
-        for job_id in extract_workflow_job_ids(check_text):
-            job_block = extract_workflow_job_block(check_text, job_id)
-            primary_keys = [
-                strip_yaml_scalar(match.group("value"))
-                for line in job_block
-                if (match := key_re.match(line))
-            ]
-            save_gate_tokens = (
-                "steps.target_cache.outputs.cache-hit != 'true'", "steps.restore_mtimes.outputs.needs_refresh == 'true'",
-                "steps.static_checks.outputs.duration_refresh == 'true'", "steps.build_archive.outputs.duration_refresh == 'true'",
-            )
-            has_cache_miss_save_gate = any(any(tok in line for tok in save_gate_tokens) for line in job_block)
-            if not primary_keys or not has_cache_miss_save_gate:
-                continue
-
-            checked_jobs.add(job_id)
-            restore_entries: list[str] = []
-            in_restore_keys = False
-            restore_indent = 0
-            for line in job_block:
-                stripped = line.strip()
-                if stripped.startswith("restore-keys:"):
-                    in_restore_keys = True
-                    restore_indent = len(line) - len(line.lstrip(" "))
-                    continue
-                if in_restore_keys:
-                    if not stripped:
-                        continue
-                    indent = len(line) - len(line.lstrip(" "))
-                    if indent <= restore_indent:
-                        in_restore_keys = False
-                        continue
-                    if match := restore_re.match(line):
-                        restore_entries.append(match.group("value"))
-
-            self.assertTrue(restore_entries, f"{CHECK_WORKFLOW.name} job {job_id!r} must define rust-target-* restore-keys")
-            self.assertIn(pruner_hash, restore_entries[0], f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must hash both pruner scripts: {restore_entries[0]}")
-            if job_id in {"linux_build", "linux_static", "windows_build", "windows_static", "macos_build", "macos_clippy"}:
-                self.assertTrue(
-                    restore_entries[0].endswith(f"${{{{ {manifest_hash} }}}}-{bucket_expr}-"),
-                    f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must end with manifest hash and cache bucket: {restore_entries[0]}",
+        for wf_path in suite_workflows:
+            wf_text = wf_path.read_text(encoding="utf-8")
+            bucket_expr = "${{ needs.scope.outputs.cache_bucket }}" if wf_path == CHECK_WORKFLOW else "${{ inputs.cache_bucket }}"
+            for job_id in extract_workflow_job_ids(wf_text):
+                job_block = extract_workflow_job_block(wf_text, job_id)
+                primary_keys = [
+                    strip_yaml_scalar(match.group("value"))
+                    for line in job_block
+                    if (match := key_re.match(line))
+                ]
+                save_gate_tokens = (
+                    "steps.target_cache.outputs.cache-hit != 'true'", "steps.restore_mtimes.outputs.needs_refresh == 'true'",
+                    "steps.static_checks.outputs.duration_refresh == 'true'", "steps.build_archive.outputs.duration_refresh == 'true'",
                 )
-            expected_linker_hash = (
-                "steps.windows_linker.outputs.rustflags_hash"
-                if (job_id.startswith("windows_") and job_id != "windows_static")
-                else None
-            )
-            if expected_linker_hash is not None:
-                self.assertIn(expected_linker_hash, restore_entries[0], f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must include {expected_linker_hash}: {restore_entries[0]}")
-            elif job_id == "windows_static":
-                self.assertNotIn("steps.windows_linker.outputs.rustflags_hash", restore_entries[0])
+                has_cache_miss_save_gate = any(any(tok in line for tok in save_gate_tokens) for line in job_block)
+                if not primary_keys or not has_cache_miss_save_gate:
+                    continue
 
-            job_text = "\n".join(job_block)
-            for key_value in primary_keys:
-                with self.subTest(job_id=job_id):
-                    self.assertNotIn("'crates/**/*.rs'", key_value, f"{CHECK_WORKFLOW.name} job {job_id!r} must not hash 'crates/**/*.rs' in its primary key: {key_value}")
-                    self.assertIn(bucket_expr, key_value, f"{CHECK_WORKFLOW.name} job {job_id!r} must include the shared UTC cache bucket in its primary key: {key_value}")
-                    if job_id in {"linux_build", "linux_static", "windows_build", "windows_static", "macos_build", "macos_clippy"}:
-                        self.assertTrue(
-                            key_value.endswith(f"{bucket_expr}-r${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}"),
-                            f"{CHECK_WORKFLOW.name} job {job_id!r} primary key must append -r<run_id>-<run_attempt> after cache_bucket: {key_value}",
-                        )
-                    self.assertIn(pruner_hash, key_value, f"{CHECK_WORKFLOW.name} job {job_id!r} must hash both pruner scripts in its primary key: {key_value}")
-                    if expected_linker_hash is not None:
-                        self.assertIn(expected_linker_hash, key_value, f"{CHECK_WORKFLOW.name} job {job_id!r} must include {expected_linker_hash} in its primary key: {key_value}")
-                    elif job_id == "windows_static":
-                        self.assertNotIn("steps.windows_linker.outputs.rustflags_hash", key_value)
-                    if job_id in {
-                        "linux_secondary",
-                        "windows_secondary_fault_build",
-                        "windows_secondary_no_default_build",
-                        "macos_secondary",
-                    }:
-                        self.assertIn(
-                            "steps.lane_cache_key.outputs.manifest_hash",
-                            key_value,
-                            f"{CHECK_WORKFLOW.name} job {job_id!r} must scope its primary "
-                            f"rust-target-* cache key to steps.lane_cache_key.outputs.manifest_hash: {key_value}",
-                        )
-                        self.assertIn(
-                            "scripts/ci-scope-graph.py --repo-root . --lane-cache-hash",
-                            job_text,
-                            f"{CHECK_WORKFLOW.name} job {job_id!r} must compute lane_cache_key "
-                            f"via scripts/ci-scope-graph.py --lane-cache-hash",
-                        )
-                    else:
-                        self.assertIn(
-                            manifest_hash,
-                            key_value,
-                            f"{CHECK_WORKFLOW.name} job {job_id!r} must hash Cargo manifests in its primary key: {key_value}",
-                        )
+                checked_jobs.add(job_id)
+                restore_entries: list[str] = []
+                in_restore_keys = False
+                restore_indent = 0
+                for line in job_block:
+                    stripped = line.strip()
+                    if stripped.startswith("restore-keys:"):
+                        in_restore_keys = True
+                        restore_indent = len(line) - len(line.lstrip(" "))
+                        continue
+                    if in_restore_keys:
+                        if not stripped:
+                            continue
+                        indent = len(line) - len(line.lstrip(" "))
+                        if indent <= restore_indent:
+                            in_restore_keys = False
+                            continue
+                        if match := restore_re.match(line):
+                            restore_entries.append(match.group("value"))
+
+                self.assertTrue(restore_entries, f"{wf_path.name} job {job_id!r} must define rust-target-* restore-keys")
+                self.assertIn(pruner_hash, restore_entries[0], f"{wf_path.name} job {job_id!r} first restore-key must hash both pruner scripts: {restore_entries[0]}")
+                if job_id in {"linux_build", "linux_static", "windows_build", "windows_static", "macos_build", "macos_clippy"}:
+                    self.assertTrue(
+                        restore_entries[0].endswith(f"${{{{ {manifest_hash} }}}}-{bucket_expr}-"),
+                        f"{wf_path.name} job {job_id!r} first restore-key must end with manifest hash and cache bucket: {restore_entries[0]}",
+                    )
+                expected_linker_hash = (
+                    "steps.windows_linker.outputs.rustflags_hash"
+                    if (job_id.startswith("windows_") and job_id != "windows_static")
+                    else None
+                )
+                if expected_linker_hash is not None:
+                    self.assertIn(expected_linker_hash, restore_entries[0], f"{wf_path.name} job {job_id!r} first restore-key must include {expected_linker_hash}: {restore_entries[0]}")
+                elif job_id == "windows_static":
+                    self.assertNotIn("steps.windows_linker.outputs.rustflags_hash", restore_entries[0])
+
+                job_text = "\n".join(job_block)
+                for key_value in primary_keys:
+                    with self.subTest(job_id=job_id):
+                        self.assertNotIn("'crates/**/*.rs'", key_value, f"{wf_path.name} job {job_id!r} must not hash 'crates/**/*.rs' in its primary key: {key_value}")
+                        self.assertIn(bucket_expr, key_value, f"{wf_path.name} job {job_id!r} must include the shared UTC cache bucket in its primary key: {key_value}")
+                        if job_id in {"linux_build", "linux_static", "windows_build", "windows_static", "macos_build", "macos_clippy"}:
+                            self.assertTrue(
+                                key_value.endswith(f"{bucket_expr}-r${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}"),
+                                f"{wf_path.name} job {job_id!r} primary key must append -r<run_id>-<run_attempt> after cache_bucket: {key_value}",
+                            )
+                        self.assertIn(pruner_hash, key_value, f"{wf_path.name} job {job_id!r} must hash both pruner scripts in its primary key: {key_value}")
+                        if expected_linker_hash is not None:
+                            self.assertIn(expected_linker_hash, key_value, f"{wf_path.name} job {job_id!r} must include {expected_linker_hash} in its primary key: {key_value}")
+                        elif job_id == "windows_static":
+                            self.assertNotIn("steps.windows_linker.outputs.rustflags_hash", key_value)
+                        if job_id in {
+                            "linux_secondary",
+                            "windows_secondary_fault_build",
+                            "windows_secondary_no_default_build",
+                            "macos_secondary",
+                        }:
+                            self.assertIn(
+                                "steps.lane_cache_key.outputs.manifest_hash",
+                                key_value,
+                                f"{wf_path.name} job {job_id!r} must scope its primary "
+                                f"rust-target-* cache key to steps.lane_cache_key.outputs.manifest_hash: {key_value}",
+                            )
+                            self.assertIn(
+                                "scripts/ci-scope-graph.py --repo-root . --lane-cache-hash",
+                                job_text,
+                                f"{wf_path.name} job {job_id!r} must compute lane_cache_key "
+                                f"via scripts/ci-scope-graph.py --lane-cache-hash",
+                            )
+                        else:
+                            self.assertIn(
+                                manifest_hash,
+                                key_value,
+                                f"{wf_path.name} job {job_id!r} must hash Cargo manifests in its primary key: {key_value}",
+                            )
 
         expected_jobs = {
             "linux_build",

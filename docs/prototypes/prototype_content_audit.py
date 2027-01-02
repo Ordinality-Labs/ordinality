@@ -549,13 +549,25 @@ def audit_wire_constant_parity(builders_js: Path = ORD_CLI_BUILDERS_JS, wire_rs:
     return {"passed": len(errors) == 0, "rust_pcc_max_bytes": rust_val, "js_pcc_max_bytes": js_val, "error_count": len(errors), "errors": errors}
 
 
+def _matches_repo_cli_layout(repo_root: Path, cli_rs: Path, commands_dir: Path | Sequence[Path]) -> bool:
+    expected_cli_rs = (repo_root / "crates" / "pqvcs-cli" / "src" / "cli.rs").resolve()
+    if cli_rs.resolve() != expected_cli_rs:
+        return False
+    if isinstance(commands_dir, Path):
+        return False
+    expected_dirs = tuple(
+        (repo_root / p.relative_to(REPO_ROOT)).resolve() for p in CLI_COMMAND_DIRS
+    )
+    return tuple(Path(p).resolve() for p in commands_dir) == expected_dirs
+
+
 def audit_cli_commands(
     prototype_dir: Path = PROTOTYPE_DIR, cli_rs: Path = CLI_RS,
     commands_dir: Path | Sequence[Path] = CLI_COMMAND_DIRS, exec_ord_bin: Path | None = None, repo_root: Path = REPO_ROOT,
     cli_contract_report: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Extract and validate all `ord` CLI invocations recursively across prototype files."""
-    if cli_rs == CLI_RS and commands_dir == CLI_COMMAND_DIRS:
+    if (cli_rs == CLI_RS and commands_dir == CLI_COMMAND_DIRS) or _matches_repo_cli_layout(repo_root, cli_rs, commands_dir):
         if cli_contract_report is not None:
             shared = cli_contract_report
         else:
@@ -563,7 +575,8 @@ def audit_cli_commands(
                 from docs.prototypes.prototype_site_audit import audit_prototype_cli_contract
             except ModuleNotFoundError:
                 from prototype_site_audit import audit_prototype_cli_contract  # type: ignore[import-not-found,no-redef]
-            shared = audit_prototype_cli_contract(prototype_dir, repo_root=REPO_ROOT)
+            contract_root = REPO_ROOT if (cli_rs == CLI_RS and commands_dir == CLI_COMMAND_DIRS) else repo_root
+            shared = audit_prototype_cli_contract(prototype_dir, repo_root=contract_root)
         errors: list[dict[str, object]] = [{**e, "file": str(e["file"]).removeprefix("docs/prototypes/")} for e in shared.get("errors", []) if "command" in e and "flag" not in e]  # type: ignore[union-attr]
         checked_count = int(shared.get("checked_command_count", 0))  # type: ignore[arg-type]
     else:

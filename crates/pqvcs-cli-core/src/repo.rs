@@ -12,7 +12,7 @@ use std::borrow::Cow;
 #[cfg(not(unix))]
 use std::fs::OpenOptions;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -28,13 +28,13 @@ use crate::temp_name;
 
 mod config;
 pub(crate) mod discovered;
-pub(crate) use self::config::FORMAT;
 pub use self::config::{
     bad, is_valid_tool_selector, parse_bool_setting, parse_hook_command, parse_size, Config,
     DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
     DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
     HOOK_TIMEOUT_ENV, MERGETOOL_PRESET_NAMES,
 };
+pub(crate) use self::config::{read_config_from_file, FORMAT};
 pub use self::discovered::{DiscoveredRepo, VerifiedRepoDiscovery};
 
 /// The repository directory's name (`Repo_Dir`).
@@ -769,19 +769,6 @@ mod init_layout;
 use init_layout::build_layout;
 pub use init_layout::{case_probe, normalization_probe};
 pub(crate) use init_layout::{claim, create_flushed_with_owner, make_init_dir, unclaim};
-
-/// Reads and parses an already-opened config file, refusing one over
-/// [`MAX_CONFIG_LEN`].
-pub(crate) fn read_config_from_file(path: &Path, file: File) -> Result<Config, CliError> {
-    let mut bytes = Vec::with_capacity(CONFIG_READ_CAP);
-    file.take(MAX_CONFIG_LEN.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|e| CliError::io(path, e))?;
-    if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_CONFIG_LEN) {
-        return Err(bad("config", "too long"));
-    }
-    Config::parse(&bytes)
-}
 
 #[cfg(test)]
 fn read_config(path: &Path) -> Result<Config, CliError> {

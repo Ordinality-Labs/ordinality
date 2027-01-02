@@ -1,8 +1,9 @@
 //! In-process `RunContext` helpers for colocated Git bridge integration tests.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use super::OrdHarness;
 
@@ -444,13 +445,41 @@ pub(crate) fn is_lowercase_hex(text: &str) -> bool {
     text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Reads all loose Git objects under `<git_dir>/objects/??/*` in-process using
-/// [`pqvcs_cli_git::git::objects::zlib::read_loose_zlib`].
-///
-/// Returns `None` if alternates exist, any `.pack` file exists under
-/// `<git_dir>/objects/pack/`, or any loose object cannot be decoded, signalling
-/// the caller to fall back to `git cat-file`.
-pub fn read_loose_objects_in_process(git_dir: &Path) -> Option<HashMap<String, (String, Vec<u8>)>> {
+/// File metadata fingerprint for a loose Git object, used to detect whether the
+/// loose-object directory changed without re-opening or re-inflating objects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LooseObjectMeta {
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+    #[cfg(unix)]
+    pub ino: u64,
+    #[cfg(unix)]
+    pub ctime: i64,
+    #[cfg(unix)]
+    pub ctime_nsec: i64,
+}
+
+impl LooseObjectMeta {
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            ino: meta.ino(),
+            #[cfg(unix)]
+            ctime: meta.ctime(),
+            #[cfg(unix)]
+            ctime_nsec: meta.ctime_nsec(),
+        }
+    }
+}
+
+fn walk_loose_object_entries(
+    git_dir: &Path,
+    mut visit: impl FnMut(String, PathBuf, fs::DirEntry) -> Option<()>,
+) -> Option<()> {
     let objects_dir = git_dir.join("objects");
     if !objects_dir.is_dir() || objects_dir.join("info").join("alternates").exists() {
         return None;
@@ -464,7 +493,6 @@ pub fn read_loose_objects_in_process(git_dir: &Path) -> Option<HashMap<String, (
             }
         }
     }
-    let mut objects = HashMap::new();
     for entry in fs::read_dir(&objects_dir).ok()? {
         let entry = entry.ok()?;
         let shard = entry.file_name().into_string().ok()?;
@@ -485,12 +513,75 @@ pub fn read_loose_objects_in_process(git_dir: &Path) -> Option<HashMap<String, (
             if !matches!(suffix.len(), 38 | 62) || !is_lowercase_hex(&suffix) {
                 return None;
             }
-            let (ty, body) =
-                pqvcs_cli_git::git::objects::zlib::read_loose_zlib(&obj.path()).ok()?;
-            objects.insert(format!("{shard}{suffix}"), (ty.as_str().to_owned(), body));
+            let path = obj.path();
+            visit(format!("{shard}{suffix}"), path, obj)?;
         }
     }
+    Some(())
+}
+
+/// Reads all loose Git objects under `<git_dir>/objects/??/*` in-process using
+/// [`pqvcs_cli_git::git::objects::zlib::read_loose_zlib`].
+///
+/// Returns `None` if alternates exist, any `.pack` file exists under
+/// `<git_dir>/objects/pack/`, or any loose object cannot be decoded, signalling
+/// the caller to fall back to `git cat-file`.
+pub fn read_loose_objects_in_process(git_dir: &Path) -> Option<HashMap<String, (String, Vec<u8>)>> {
+    let mut objects = HashMap::new();
+    walk_loose_object_entries(git_dir, |oid, path, _entry| {
+        let (ty, body) = pqvcs_cli_git::git::objects::zlib::read_loose_zlib(&path).ok()?;
+        objects.insert(oid, (ty.as_str().to_owned(), body));
+        Some(())
+    })?;
     Some(objects)
+}
+
+/// Reads only the `<type> <size>\0` header of all loose Git objects under
+/// `<git_dir>/objects/??/*` in-process using
+/// [`pqvcs_cli_git::git::objects::zlib::read_loose_header`], avoiding full
+/// object body decompression.
+///
+/// Returns `None` if alternates exist, any `.pack` file exists under
+/// `<git_dir>/objects/pack/`, or any loose object header cannot be decoded.
+pub fn read_loose_object_types_in_process(git_dir: &Path) -> Option<BTreeMap<String, String>> {
+    let mut types = BTreeMap::new();
+    walk_loose_object_entries(git_dir, |oid, path, _entry| {
+        let ty = pqvcs_cli_git::git::objects::zlib::read_loose_header(&path).ok()?;
+        types.insert(oid, ty.as_str().to_owned());
+        Some(())
+    })?;
+    Some(types)
+}
+
+/// Reads both the header-only object type and file metadata fingerprint for
+/// every loose Git object under `<git_dir>/objects/??/*` in a single pass.
+pub fn read_loose_object_types_and_meta_in_process(
+    git_dir: &Path,
+) -> Option<(BTreeMap<String, String>, BTreeMap<String, LooseObjectMeta>)> {
+    let mut types = BTreeMap::new();
+    let mut metas = BTreeMap::new();
+    walk_loose_object_entries(git_dir, |oid, path, entry| {
+        let meta = entry.metadata().ok()?;
+        let ty = pqvcs_cli_git::git::objects::zlib::read_loose_header(&path).ok()?;
+        types.insert(oid.clone(), ty.as_str().to_owned());
+        metas.insert(oid, LooseObjectMeta::from_metadata(&meta));
+        Some(())
+    })?;
+    Some((types, metas))
+}
+
+/// Collects the loose-object OID set and file metadata fingerprints under
+/// `<git_dir>/objects/??/*` without opening or inflating any loose object file.
+pub fn read_loose_object_meta_in_process(
+    git_dir: &Path,
+) -> Option<BTreeMap<String, LooseObjectMeta>> {
+    let mut metas = BTreeMap::new();
+    walk_loose_object_entries(git_dir, |oid, _path, entry| {
+        let meta = entry.metadata().ok()?;
+        metas.insert(oid, LooseObjectMeta::from_metadata(&meta));
+        Some(())
+    })?;
+    Some(metas)
 }
 
 /// Parses a Git config section header line (`[section]` or `[section "sub"]`).

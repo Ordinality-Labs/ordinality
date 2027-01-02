@@ -13,6 +13,7 @@ use pqvcs_kernel_store::FsStore;
 
 use crate::commands::file_diff;
 use crate::commands::sig_verify::write_trust_and_sig_json;
+use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
@@ -104,7 +105,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_revisions_json(
+    pub(super) fn print_revisions_json(
         &mut self,
         ordered: &[ObjectId],
         effective_parents: &HashMap<ObjectId, Vec<ObjectId>>,
@@ -113,7 +114,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         query: &RevisionQuery<'_>,
         follow_info: Option<&HashMap<ObjectId, FollowRevInfo>>,
         line_range_info: Option<&HashMap<ObjectId, LineRangeRevInfo>>,
-    ) -> Result<String, CliError> {
+        ctx: &RunContext,
+    ) -> Result<(), CliError> {
         let mut tree_cache = TreeCache::with_local_stats(self.store, self.repo);
         let conflict_by_rev = collect_conflicts(&mut tree_cache, ordered, changes);
         let working_copy = view.map(View::default_working_copy);
@@ -168,12 +170,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
-        let capacity = 160usize.saturating_add(ordered.len().saturating_mul(512));
-        json::try_success_stream("log", capacity, |w| {
-            w.object(|data| -> Result<(), CliError> {
+        json::print_success_stream(ctx, "log", |w| {
+            w.object(|data| {
                 data.field_str("schema", LOG_JSON_SCHEMA);
                 data.field_str("mode", "revisions");
-                data.field_array("revisions", |arr| -> Result<(), CliError> {
+                data.field_array("revisions", |arr| {
                     for id in ordered {
                         let Some(change) = changes.get(id) else {
                             continue;
@@ -400,15 +401,14 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                             }
                         });
                     }
-                    Ok(())
-                })
-            })
+                });
+            });
         })
     }
 }
 
-pub(super) fn empty_revisions_json() -> String {
-    json::success_stream("log", 128, |w| {
+pub(super) fn print_empty_revisions_json(ctx: &RunContext) -> Result<(), CliError> {
+    json::print_success_stream(ctx, "log", |w| {
         w.object(|data| {
             data.field_str("schema", LOG_JSON_SCHEMA);
             data.field_str("mode", "revisions");

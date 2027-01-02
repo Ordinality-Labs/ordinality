@@ -180,7 +180,7 @@ _FIXTURE_RUST_FIELD_SPECS: dict[str, tuple[tuple[str, str, str, bool, bool], ...
     "log": (
         (
             "crates/pqvcs-cli-inspect/src/commands/log/json_output.rs",
-            r"fn\s+render_revisions_json\b[^{]*\{",
+            r"fn\s+print_revisions_json\b[^{]*\{",
             "data",
             False,
             False,

@@ -26,6 +26,7 @@ from ci_scope_test_support import (
     write_executable,
 )
 from ci_scope_workflow_diff_gate_test import CiScopeWorkflowDiffGateMixin
+from harness_helpers import check_workflow_suite_paths
 from scripts import ci_scope_graph_cache as graph_cache_mod
 from scripts import ci_scope_helper as helper_mod
 from scripts import ci_scope_workflow_diff as wf_diff
@@ -48,19 +49,20 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
             re.findall(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$", workflow_text.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
         )
         self.assertEqual(parsed_jobs, regex_jobs)
-        self.assertEqual(len(parsed_jobs), 51)
+        self.assertEqual(len(parsed_jobs), 24)
 
         mapped_jobs = set(wf_diff.CHECK_WORKFLOW_JOB_SCOPE_MAP)
         actual_jobs = set(parsed_jobs)
+        suite_jobs = set(actual_jobs) | {j for p in check_workflow_suite_paths(ROOT) if p != CHECK_WORKFLOW for j in wf_diff.extract_workflow_job_ids(p.read_text(encoding="utf-8"))}
         self.assertEqual(
             sorted(actual_jobs - mapped_jobs),
             [],
             "check.yml contains top-level jobs missing from CHECK_WORKFLOW_JOB_SCOPE_MAP",
         )
         self.assertEqual(
-            sorted(mapped_jobs - actual_jobs),
+            sorted(mapped_jobs - suite_jobs),
             [],
-            "CHECK_WORKFLOW_JOB_SCOPE_MAP contains stale jobs not present in check.yml",
+            "CHECK_WORKFLOW_JOB_SCOPE_MAP contains stale jobs not present in check workflow suite",
         )
 
         for fail_closed_job in ("scope", "linux", "windows", "macos"):
@@ -246,21 +248,21 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
                 ):
                     self.assertEqual(out[false_key], "false", f"{false_key} should be false")
 
-        app_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["appliance"], "pull_request")
-        self.assertFalse(app_res.fail_closed, app_res.reason)
+        sat_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["satellites"], "pull_request")
+        self.assertFalse(sat_res.fail_closed, sat_res.reason)
         self.assertEqual(
-            app_res.flags,
-            frozenset({"actions", "action_pins", "automation", "appliance_container"}),
+            sat_res.flags,
+            frozenset({"actions", "action_pins", "automation", "appliance_container", "sentry_sidecar", "ord_tui", "ord_mcp", "vscode_extension"}),
         )
 
     def test_windows_pr_core_and_secondary_lane_edits_scope_to_target_lanes(self) -> None:
         repo, base_sha, shas = self.get_check_workflow_shared_repo()
 
-        win_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["win_core"], "pull_request")
+        win_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["win_checks"], "pull_request")
         self.assertFalse(win_res.fail_closed, win_res.reason)
         self.assertEqual(
             win_res.flags,
-            frozenset({"actions", "action_pins", "automation", "windows_rust", "windows_pr_core"}),
+            frozenset({"actions", "action_pins", "automation", "windows_rust", "windows_pr_core", "windows_fault", "windows_no_default", "e5", "doctest", "sentry_sidecar", "ord_tui", "vscode_extension"}),
         )
 
         # Secondary-only edit: linux_secondary enables linux_fault & linux_no_default without OS rust or Windows/macOS.
@@ -279,16 +281,12 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         self.assertEqual(sec_out["windows_rust"], "false")
         self.assertEqual(sec_out["macos_rust"], "false")
 
-        # macos_build enables macos_specific; macos_clippy/macos_pr_core_build enable macos_rust only.
-        for mac_job, expected_flags in (
-            ("macos_build", frozenset({"actions", "action_pins", "automation", "macos_rust", "macos_specific"})),
-            ("macos_clippy", frozenset({"actions", "action_pins", "automation", "macos_rust", "macos_clippy"})),
-            ("macos_pr_core_build", frozenset({"actions", "action_pins", "automation", "macos_rust", "macos_pr_core"})),
-        ):
-            with self.subTest(mac_job=mac_job):
-                mac_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas[mac_job], "pull_request")
-                self.assertFalse(mac_res.fail_closed, mac_res.reason)
-                self.assertEqual(mac_res.flags, expected_flags)
+        mac_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["macos_checks"], "pull_request")
+        self.assertFalse(mac_res.fail_closed, mac_res.reason)
+        self.assertEqual(
+            mac_res.flags,
+            frozenset({"actions", "action_pins", "automation", "macos_rust", "macos_specific", "macos_pr_core", "macos_clippy", "macos_fault", "macos_no_default", "ord_tui", "vscode_extension"}),
+        )
 
     def test_header_gate_and_unmapped_job_edits_fail_closed(self) -> None:
         repo, base_sha, shas = self.get_check_workflow_shared_repo()
@@ -600,7 +598,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         from ci_scope_test_support import BASH, SCRIPT
 
         repo, base_sha, shas = self.get_check_workflow_shared_repo()
-        main_adv = shas["appliance"]
+        main_adv = shas["satellites"]
         branch_head = shas["pulumi_plus_bench"]
 
         # three-dot (merge-base..head) sees only linux_pulumi (not main's linux_appliance_container).
