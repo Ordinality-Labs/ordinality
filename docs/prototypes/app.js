@@ -10,7 +10,7 @@
   var MORE_VIEWS = ['rehearsal-matrix', 'agent-guardrails', 'op-diff-evolog', 'key-trust-blame', 'hosted-policy-gates'];
   var VIEW_LABELS = { 'working-copy': 'Working Copy', 'action-log': 'Action Log', 'conflict-resolver': 'Conflict Resolver', 'offline-proofs': 'Offline Proofs', 'git-bridge': 'Git Bridge', 'pr-workbench': 'Pull Requests', 'rehearsal-matrix': 'Rehearsal Matrix', 'agent-guardrails': 'Agent Guardrails', 'op-diff-evolog': 'Op Diff & Evolog', 'key-trust-blame': 'Key Trust & Blame', 'hosted-policy-gates': 'Hosted Policy' };
   var VIEW_TITLES = {};
-  ALL_VIEWS.forEach(function (v) { VIEW_TITLES[v] = VIEW_LABELS[v] + ' — Ordinality Prototype Suite'; });
+  ALL_VIEWS.forEach(function (v) { VIEW_TITLES[v] = VIEW_LABELS[v] + ' — Ordinality Workbench'; });
   function getChangeToActionId() {
     return (state && state.data && state.data.changeToActionId) || {};
   }
@@ -1012,7 +1012,7 @@
         if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.reset === 'function') window.OrdPrWorkbench.reset();
         routeCoordinator.syncIntentFromState(false);
         routeCoordinator.replaceHashRoute(state.activeView);
-        moveFocusSafely([toggleSettingsBtn]); renderAll();
+        moveFocusSafely([toggleSettingsBtn]); renderAll(); if (window.OrdMobileChrome) window.OrdMobileChrome.syncMobileContextPill(state, VIEW_LABELS);
         if (shellBus.registerAppBaseline) { shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); shellBus.updateHeaderIndicators(state); }
         closeSettingsPopover(); announceStatus('Prototype fixtures reset to initial state.');
       });
