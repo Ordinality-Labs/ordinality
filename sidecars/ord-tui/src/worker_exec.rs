@@ -37,6 +37,14 @@ pub(crate) fn execute_request(
             client.log_revset_cancellable(revset.as_deref(), *limit, handle),
             WorkerPayload::Log,
         ),
+        RequestKind::LogShow { revision } => {
+            map_cancelled(client.show_stat_cancellable(revision, handle), |result| {
+                WorkerPayload::LogShow {
+                    revision: revision.clone(),
+                    result,
+                }
+            })
+        }
         RequestKind::Diff { target, label } => {
             let res = match target {
                 DiffTarget::WorkingCopy { path } => {

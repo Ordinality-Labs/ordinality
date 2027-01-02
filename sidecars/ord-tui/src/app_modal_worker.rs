@@ -1,7 +1,6 @@
 //! Background worker response handlers for modal reads, dry-run previews, and write mutations.
 
 use crate::app::{App, Tab, TabLoadState};
-use crate::graph::render_graph_prefixes;
 use crate::modal::{
     ActiveModal, ConfirmAction, ConfirmModal, LoadingModal, PickerAction, PickerItem, PickerModal,
     PromptAction, TextPromptModal,
@@ -176,19 +175,7 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok(data) => {
-                        self.log_revset = revset.clone();
-                        self.log_graph_prefixes = render_graph_prefixes(&data.revisions);
-                        self.log = data;
-                        self.log_selected = 0;
-                        self.log_scroll = 0;
-                        self.tab_states[Tab::Log.index()] = TabLoadState::Loaded;
-                        self.loaded_tabs[Tab::Log.index()] = true;
-                        match revset {
-                            Some(expr) => self.set_info(format!("log filtered by revset: {expr}")),
-                            None => self.set_info("cleared log revset filter (showing --all)"),
-                        }
-                    }
+                    Ok(data) => self.apply_log_revset_filter(revset, data),
                     Err(err) => self.set_active_error(&err),
                 }
             }
