@@ -5,6 +5,23 @@ use serde::Deserialize;
 
 use crate::model::{short_id, DiffData, DiffFile, DiffSummary, OpWorkingCopyDelta};
 
+/// Payload of `ord show --stat -- <rev> --json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ShowStatData {
+    #[serde(default)]
+    pub change_id: String,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: String,
+    #[serde(default)]
+    pub files: Vec<DiffFile>,
+    #[serde(default)]
+    pub summary: DiffSummary,
+}
+
 /// Typed source for the active patch shown in `Tab::Diff`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffTarget {
