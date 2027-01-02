@@ -24,7 +24,6 @@ use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::store::ObjectStore;
 
 use super::log::{device_algorithm, device_key, print_paged, warn_unreadable_key, Listing};
-use super::save::write_stdout;
 use super::tree_path::{self, TreeEntry};
 use super::RunContext;
 use crate::display::escape;
@@ -57,8 +56,7 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if !args.owners && args.path.is_none() {
         let (repo, _lock_status) = ctx.open_repo_read_only_nonblocking()?;
         if ctx.is_json() {
-            let out = key_report_json(&repo, ctx)?;
-            return write_stdout(ctx, &out);
+            return key_report_json(&repo, ctx);
         }
         let text = key_report(&repo, ctx, ctx.presentation().style())?;
         return print_paged(&text, ctx);
@@ -72,8 +70,7 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     if args.owners {
         if ctx.is_json() {
-            let out = owners_report_json(&repo, ctx, path)?;
-            return write_stdout(ctx, &out);
+            return owners_report_json(&repo, ctx, path);
         }
         let text = owners_report(&repo, ctx, path, ctx.presentation().style())?;
         return print_paged(&text, ctx);
@@ -82,14 +79,13 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
     if ctx.is_json() {
-        let out = path_report_json(&repo, ctx, path, args.revision.as_deref(), limit)?;
-        return write_stdout(ctx, &out);
+        return path_report_json(&repo, ctx, path, args.revision.as_deref(), limit);
     }
     let text = path_report(&repo, ctx, path, args.revision.as_deref(), limit)?;
     print_paged(&text, ctx)
 }
 
-fn key_report_json(repo: &Repo, ctx: &RunContext) -> Result<String, CliError> {
+fn key_report_json(repo: &Repo, ctx: &RunContext) -> Result<(), CliError> {
     let store = ctx.key_store()?;
     let config = repo.config();
     let (key_id, alg, label) = match device_key(repo, &store)? {
@@ -105,7 +101,7 @@ fn key_report_json(repo: &Repo, ctx: &RunContext) -> Result<String, CliError> {
         Profile::Strict => "strict",
     };
     let run_id = agent_run();
-    Ok(json::success_stream("who", 320, |w| {
+    json::print_success_stream(ctx, "who", |w| {
         w.object(|obj| {
             obj.field_str("schema", WHO_JSON_SCHEMA);
             obj.field_str("mode", "key");
@@ -125,7 +121,7 @@ fn key_report_json(repo: &Repo, ctx: &RunContext) -> Result<String, CliError> {
                 None => obj.field_null("agent_run_id"),
             }
         });
-    }))
+    })
 }
 
 fn change_action_name(here: &TreeEntry, before: &TreeEntry) -> &'static str {
@@ -142,7 +138,7 @@ fn path_report_json(
     path: &Path,
     revision: Option<&str>,
     limit: usize,
-) -> Result<String, CliError> {
+) -> Result<(), CliError> {
     let names = tree_path::repo_names(
         repo.root(),
         ctx.work_dir(),
@@ -224,36 +220,31 @@ fn path_report_json(
         ));
     }
 
-    Ok(json::success_stream(
-        "who",
-        256usize.saturating_add(rows.len().saturating_mul(192)),
-        |w| {
-            w.object(|obj| {
-                obj.field_str("schema", WHO_JSON_SCHEMA);
-                obj.field_str("mode", "path");
-                obj.field_str("path", &shown_path);
-                obj.field_array("revisions", |arr| {
-                    for (action, rev_id, rev_change, timestamp_ns, signer, signer_key_id, tag) in
-                        &rows
-                    {
-                        arr.object(|item| {
-                            item.field_str("action", action);
-                            item.field_str("revision_id", &rev_id.render());
-                            item.field_str("change_id", &rev_change.id.render());
-                            item.field_u64("timestamp_ns", *timestamp_ns);
-                            item.field_str("signer", signer);
-                            item.field_opt_str("signer_key_id", signer_key_id.as_deref());
-                            item.field_opt_str("tag", tag.as_deref());
-                            item.field_str(
-                                "description",
-                                &String::from_utf8_lossy(&rev_change.description),
-                            );
-                        });
-                    }
-                });
+    json::print_success_stream(ctx, "who", |w| {
+        w.object(|obj| {
+            obj.field_str("schema", WHO_JSON_SCHEMA);
+            obj.field_str("mode", "path");
+            obj.field_str("path", &shown_path);
+            obj.field_array("revisions", |arr| {
+                for (action, rev_id, rev_change, timestamp_ns, signer, signer_key_id, tag) in &rows
+                {
+                    arr.object(|item| {
+                        item.field_str("action", action);
+                        item.field_str("revision_id", &rev_id.render());
+                        item.field_str("change_id", &rev_change.id.render());
+                        item.field_u64("timestamp_ns", *timestamp_ns);
+                        item.field_str("signer", signer);
+                        item.field_opt_str("signer_key_id", signer_key_id.as_deref());
+                        item.field_opt_str("tag", tag.as_deref());
+                        item.field_str(
+                            "description",
+                            &String::from_utf8_lossy(&rev_change.description),
+                        );
+                    });
+                }
             });
-        },
-    ))
+        });
+    })
 }
 
 /// The Device_Key, one `name: value` line each.
@@ -445,7 +436,7 @@ pub(crate) fn path_report_with_listing<S: ObjectStore>(
     Ok(out)
 }
 
-fn owners_report_json(repo: &Repo, ctx: &RunContext, path: &Path) -> Result<String, CliError> {
+fn owners_report_json(repo: &Repo, ctx: &RunContext, path: &Path) -> Result<(), CliError> {
     let names = tree_path::repo_names(
         repo.root(),
         ctx.work_dir(),
@@ -461,7 +452,7 @@ fn owners_report_json(repo: &Repo, ctx: &RunContext, path: &Path) -> Result<Stri
     let matched: Option<&CodeownersRule> = codeowners
         .as_ref()
         .and_then(|co| co.owners_for(&shown_path));
-    Ok(json::success_stream("who", 320, |w| {
+    json::print_success_stream(ctx, "who", |w| {
         w.object(|obj| {
             obj.field_str("schema", WHO_JSON_SCHEMA);
             obj.field_str("mode", "owners");
@@ -489,7 +480,7 @@ fn owners_report_json(repo: &Repo, ctx: &RunContext, path: &Path) -> Result<Stri
                 }
             }
         });
-    }))
+    })
 }
 
 fn owners_report(

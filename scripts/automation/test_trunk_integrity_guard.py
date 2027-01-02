@@ -92,23 +92,19 @@ class TrunkIntegrityGuardWorkflowContractTest(unittest.TestCase):
     def setUp(self) -> None:
         self.text = WORKFLOW_PATH.read_text(encoding="utf-8")
 
-    def test_workflow_uses_pull_request_minimal_permissions_and_no_checkout(self) -> None:
+    def test_workflow_uses_pull_request_target_minimal_permissions_and_no_checkout(self) -> None:
         triggers = wf_concurrency.extract_on_triggers(self.text)
-        self.assertEqual(set(triggers.keys()), {"pull_request", "push", "workflow_dispatch"})
-        self.assertNotIn("pull_request_target", self.text)
+        self.assertEqual(set(triggers.keys()), {"pull_request_target"})
 
-        pr_block = extract_trigger_block(self.text, "pull_request")
-        self.assertIn("main", extract_trigger_branches(pr_block))
+        prt_block = extract_trigger_block(self.text, "pull_request_target")
+        self.assertIn("main", extract_trigger_branches(prt_block))
         self.assertFalse(
-            has_path_filters(pr_block),
-            "trunk-integrity-guard.yml must run unconditionally on pull_request without path filters",
+            has_path_filters(prt_block),
+            "trunk-integrity-guard.yml must run unconditionally without path filters",
         )
-
-        push_block = extract_trigger_block(self.text, "push")
-        self.assertIn("main", extract_trigger_branches(push_block))
-        self.assertFalse(
-            has_path_filters(push_block),
-            "trunk-integrity-guard.yml must run unconditionally on push without path filters",
+        self.assertEqual(
+            extract_trigger_types(prt_block),
+            ["opened", "synchronize", "reopened", "ready_for_review"],
         )
 
         self.assertEqual(
@@ -141,11 +137,6 @@ class TrunkIntegrityGuardWorkflowContractTest(unittest.TestCase):
         self.assertIsNone(extract_job_property(job_block, "if"))
         self.assertNotIn("actions/checkout", self.text)
         self.assertNotIn("git checkout", self.text)
-        step_header, _ = extract_workflow_step_script(
-            "\n".join(job_block),
-            "Verify fork PR does not modify CI workflows or scope scripts",
-        )
-        self.assertIn("EVENT_NAME: ${{ github.event_name }}", step_header)
 
     def test_check_scope_job_checks_out_base_commit_and_fetches_pr_head_only(self) -> None:
         check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -178,8 +169,6 @@ class TrunkIntegrityGuardExecutionTest(unittest.TestCase):
         *,
         head_repo: str,
         files_payload: object,
-        event_name: str = "pull_request",
-        pr_number: str = "4242",
         meta_payload: object | None = None,
         meta_exit_code: int = 0,
         files_exit_code: int = 0,
@@ -196,10 +185,9 @@ class TrunkIntegrityGuardExecutionTest(unittest.TestCase):
             env = {
                 **os.environ,
                 "PATH": f"{tmp_path}:{os.environ['PATH']}",
-                "EVENT_NAME": event_name,
                 "GH_TOKEN": "test-token",
                 "GH_REPO": "Ordinality-Labs/ordinality",
-                "PR_NUMBER": pr_number,
+                "PR_NUMBER": "4242",
                 "HEAD_REPO": head_repo,
             }
             proc = subprocess.run(
@@ -215,22 +203,6 @@ class TrunkIntegrityGuardExecutionTest(unittest.TestCase):
                 else []
             )
             return proc, calls
-
-    def test_non_pull_request_events_pass_without_api_call(self) -> None:
-        for event_name in ("push", "workflow_dispatch"):
-            with self.subTest(event_name=event_name):
-                proc, calls = self._run_guard(
-                    event_name=event_name,
-                    pr_number="",
-                    head_repo="",
-                    files_payload=[],
-                )
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn(
-                    f"Non-pull_request event ({event_name}): trunk integrity guard passed.",
-                    proc.stdout,
-                )
-                self.assertEqual(calls, [])
 
     def test_same_repo_pr_passes_without_api_call(self) -> None:
         proc, calls = self._run_guard(
