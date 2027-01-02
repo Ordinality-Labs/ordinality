@@ -421,7 +421,7 @@ class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
 
 
 def _write_fake_shared_ci_scope_fixtures_dir(
-    fixtures_dir: Path, *, include_tracked_scopes: bool = True
+    fixtures_dir: Path, *, include_tracked_scopes: bool = True, include_referenced_repo_paths: bool = True
 ) -> None:
     fixtures_dir.mkdir(parents=True, exist_ok=True)
     for repo_name in ("repo", "workspace_repo", "check_workflow_repo", "workspace_docs_repo"):
@@ -430,6 +430,10 @@ def _write_fake_shared_ci_scope_fixtures_dir(
     if include_tracked_scopes:
         (fixtures_dir / "tracked_non_crate_check_scopes.json").write_text(
             json.dumps({"README.md": {"rust": "false", "tier": "0"}}), encoding="utf-8"
+        )
+    if include_referenced_repo_paths:
+        (fixtures_dir / ci_scope_shared_fixtures.REFERENCED_REPO_PATHS_FILENAME).write_text(
+            json.dumps({"scripts/automation/test_sample.py": ["scripts/ci-scope.sh"]}), encoding="utf-8"
         )
     manifest = {
         "version": ci_scope_shared_fixtures.SHARED_FIXTURES_MANIFEST_VERSION,
@@ -458,6 +462,7 @@ def _worker_probe_shared_fixtures(expected_dir: str) -> dict[str, object]:
         docs_repo, docs_failed, docs_head = fixtures.get_workspace_docs_template_repo()
         graph_cache = fixtures.get_graph_cache_path()
         tracked = fixtures.get_tracked_non_crate_check_scopes()
+        ref_paths = {str(k): sorted(v) for k, v in fixtures.get_referenced_repo_paths_cache().items()}
         return {
             "env": os.environ.get(ci_scope_shared_fixtures.CI_SCOPE_FIXTURES_ENV_VAR),
             "expected_dir": expected_dir,
@@ -476,6 +481,7 @@ def _worker_probe_shared_fixtures(expected_dir: str) -> dict[str, object]:
             "docs_head": docs_head,
             "graph_cache": str(graph_cache),
             "tracked": tracked,
+            "ref_paths": ref_paths,
         }
     finally:
         fixtures.cleanup()
@@ -499,6 +505,8 @@ class CiScopeSharedFixturesTest(unittest.TestCase):
         fixtures._workspace_graph = {"graph": True}
         fixtures._root_cargo_bytes = b"[workspace]\n"
         fixtures._tracked_non_crate_check_scopes = {"README.md": {"rust": "false"}}
+        sample_ref = {ci_scope_shared_fixtures.ROOT / "scripts/automation/test_sample.py": frozenset({"scripts/ci-scope.sh"})}
+        fixtures._referenced_repo_paths_cache = sample_ref
         fixtures._tmp = mock.MagicMock()
         fixtures._classify_worker = mock.MagicMock()
         fixtures._helper_worker = mock.MagicMock()
@@ -512,6 +520,7 @@ class CiScopeSharedFixturesTest(unittest.TestCase):
         self.assertEqual(fixtures._workspace_graph, {"graph": True})
         self.assertEqual(fixtures._root_cargo_bytes, b"[workspace]\n")
         self.assertEqual(fixtures._tracked_non_crate_check_scopes, {"README.md": {"rust": "false"}})
+        self.assertEqual(fixtures._referenced_repo_paths_cache, sample_ref)
         self.assertIsNone(fixtures._tmp)
         self.assertIsNone(fixtures._classify_worker)
         self.assertIsNone(fixtures._helper_worker)
@@ -549,6 +558,10 @@ class CiScopeSharedFixturesTest(unittest.TestCase):
                             probe["graph_cache"], str(shared_dir / "workspace_graph_cache.json")
                         )
                         self.assertEqual(probe["tracked"], {"README.md": {"rust": "false", "tier": "0"}})
+                        self.assertEqual(
+                            probe["ref_paths"],
+                            {str(ci_scope_shared_fixtures.ROOT / "scripts/automation/test_sample.py"): ["scripts/ci-scope.sh"]},
+                        )
                         self.assertTrue(shared_dir.is_dir())
                         self.assertTrue((shared_dir / "manifest.json").is_file())
 
@@ -651,7 +664,7 @@ class CiScopeSharedFixturesTest(unittest.TestCase):
                             rc = run_tests.main(["-s", str(suite_dir), "-j", "2"])
                         self.assertEqual(rc, 1 if should_fail else 0)
                         pre_mock.assert_called_once_with(
-                            workers=2, include_tracked_non_crate_scopes=False
+                            workers=2, include_tracked_non_crate_scopes=False, include_referenced_repo_paths=False
                         )
                         self.assertEqual(observed_file.read_text(encoding="utf-8"), str(created_dir))
                         self.assertFalse(created_dir.exists())
@@ -681,12 +694,21 @@ class CiScopeSharedFixturesTest(unittest.TestCase):
             self.assertTrue(
                 run_tests._needs_tracked_non_crate_scopes([[f"scripts.automation.{consumer}.S.test_a"]])
             )
+        self.assertFalse(run_tests._needs_referenced_repo_paths([]))
+        self.assertFalse(run_tests._needs_referenced_repo_paths([["test_ci_scope.S.test_a"]]))
+        self.assertTrue(run_tests._needs_referenced_repo_paths([["test_ci_scope_automation_runner.S.test_a"]]))
+        self.assertTrue(
+            run_tests._needs_referenced_repo_paths([["scripts.automation.test_ci_scope_automation_runner.S.test_a"]])
+        )
 
     def test_manifest_valid_without_tracked_scopes_and_falls_back_on_demand(self) -> None:
         with tempfile.TemporaryDirectory(prefix="ci_scope_shared_") as tmp:
             shared_dir = Path(tmp)
-            _write_fake_shared_ci_scope_fixtures_dir(shared_dir, include_tracked_scopes=False)
+            _write_fake_shared_ci_scope_fixtures_dir(
+                shared_dir, include_tracked_scopes=False, include_referenced_repo_paths=False
+            )
             self.assertFalse((shared_dir / "tracked_non_crate_check_scopes.json").exists())
+            self.assertFalse((shared_dir / ci_scope_shared_fixtures.REFERENCED_REPO_PATHS_FILENAME).exists())
             self.assertIsNotNone(ci_scope_shared_fixtures.load_shared_ci_scope_fixtures_manifest(shared_dir))
 
             fixtures = ci_scope_shared_fixtures._SharedCiScopeFixtures()
@@ -702,6 +724,9 @@ class CiScopeSharedFixturesTest(unittest.TestCase):
                     mock.patch.object(fixtures, "run_classify_stdin_batch", return_value=fake_results) as batch_mock,
                 ):
                     self.assertEqual(fixtures.get_graph_cache_path(), shared_dir / "workspace_graph_cache.json")
+                    self.assertEqual(fixtures.get_referenced_repo_paths_cache(), {})
+                    (shared_dir / ci_scope_shared_fixtures.REFERENCED_REPO_PATHS_FILENAME).write_text("{bad", encoding="utf-8")
+                    self.assertEqual(fixtures.get_referenced_repo_paths_cache(), {})
                     scopes = fixtures.get_tracked_non_crate_check_scopes()
                     self.assertEqual(scopes, {"README.md": fake_results[0], "scripts/ci-scope.sh": fake_results[1]})
                     batch_mock.assert_called_once_with(
