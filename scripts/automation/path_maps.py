@@ -482,6 +482,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/update_third_party_notice.py": ("test_update_third_party_notice",),
     "actions/fetch-preview-binary.sh": ("test_preview_release",),
     "actions/resolve-source-build-cache-keys.sh": (
+        "test_resolve_source_build_cache_keys",
         "test_sign_action_contracts",
         "test_verify_proof_action_contracts",
         "test_verify_provenance_action_contracts",
@@ -562,6 +563,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "CODE_OF_CONDUCT.md": ("test_storefront_audit",),
     "scripts/automation/__init__.py": (*CI_SCOPE_MODULES, "test_required_checks", "test_stitch_snapshot"),
     "scripts/automation/action_cache_keys_contract_support.py": (
+        "test_resolve_source_build_cache_keys",
         "test_sign_action_contracts",
         "test_verify_proof_action_contracts",
         "test_verify_provenance_action_contracts",
