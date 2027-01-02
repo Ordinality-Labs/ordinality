@@ -75,7 +75,7 @@ cargo run --manifest-path sidecars/ord-tui/Cargo.toml -- --no-mouse -C /path/to/
 
 ## Configuration (TOML)
 
-`ord-tui` loads optional theme and keybinding customization from a TOML file using the following resolution order:
+`ord-tui` loads optional theme, diff view, and keybinding customization from a TOML file using the following resolution order:
 
 1. `--config <PATH>` CLI flag
 2. `ORD_TUI_CONFIG` environment variable
@@ -88,6 +88,7 @@ If no config file exists at the default XDG path, `ord-tui` starts cleanly with 
 - **`[theme]`**: select a built-in preset with `preset = "dark" | "light" | "high-contrast"` (top-level `theme = "light"` shorthand is also supported) and optionally override semantic color keys directly under `[theme]`.
 - **`[theme.colors]` / `[colors]`**: override individual semantic palette tokens (such as `accent`, `border_focused`, `diff_added`, `diff_deleted`, `diff_hunk_selected`) on top of the active preset.
 - **`[keys]` / `[keymap]`**: rebind normal-mode actions (snake_case or kebab-case action names) to a key string or array of key strings. `Ctrl+c` is reserved as a non-remappable emergency exit binding in all modes.
+- **`[diff]`**: configure default diff presentation with `layout = "unified" | "side-by-side"` (aliases `"split"` and `"sbs"` are also accepted; defaults to `"unified"`) and boolean `wrap = true | false` to set initial code line wrapping.
 - **`[commands.<id>]`**: declare user-defined commands surfaced in the Command Palette (`Ctrl+p`) and optionally bound to a shortcut key (`key`). Supports `title`, `command` (string or argv array), optional `tab` / `tabs` scope, optional `prompt`, and `output = "terminal" | "banner" | "modal"`. Template variables (`{{revision}}`, `{{change_id}}`, `{{file}}`, `{{agent_run}}`, `{{workspace}}`, `{{prompt}}`, `{{repo}}`) are expanded directly into structured `argv` elements without shell interpolation.
 
 Example `$XDG_CONFIG_HOME/ord-tui/config.toml`:
@@ -99,6 +100,10 @@ preset = "high-contrast"
 [theme.colors]
 accent = "cyan"
 diff_hunk_selected = "#22c55e"
+
+[diff]
+layout = "side-by-side"
+wrap = true
 
 [keys]
 next_block = "}"
@@ -139,11 +144,14 @@ Mouse capture is enabled by default in interactive terminals (and disabled clean
 | `PgUp` / `PgDn` | Scroll detail pane by 10 lines |
 | `{` / `}` | Jump to previous / next hunk (Diff tab) or conflict block (Conflicts tab) (`PrevBlock` / `NextBlock`) |
 | `Space` / `c` (Diff tab) | Toggle / clear hunk selection (`ToggleHunk` / `ClearHunks`); apply selected hunks with `x` (Restore), `L` (Split), or `S` (Squash) |
-| `h` / `l` / `Left` / `Right`, `Home` (Diff / Blame) | Pan horizontally / reset horizontal scroll to column 0 when line wrap is off (`ScrollLeft` / `ScrollRight` / `ResetHScroll`) |
-| `W` (Diff / Blame) | Toggle code line wrapping (`ToggleWrap`) |
+| `h` / `l` / `Left` / `Right`, `Home` (Status / Diff / Blame / Conflicts / PRs) | Pan horizontally / reset horizontal scroll to column 0 when line wrap is off (`ScrollLeft` / `ScrollRight` / `ResetHScroll`; on Conflicts, `h` resolves the selected hunk) |
+| `W` (Status / Diff / Blame / Conflicts / PRs) | Toggle code line wrapping (`ToggleWrap`) |
+| `v` (Diff / Conflicts / PRs) | Toggle diff layout between unified and side-by-side (`ToggleDiffLayout`) |
 | `/` (non-Log list tabs) / `f` | Incremental case-insensitive filter for the active list (`Enter` keeps filter, `Esc` clears) |
+| `/` / `n` / `N` (focused right detail pane) | Search inside detail pane and jump to next / previous match (`PaneSearch` / `SearchNext` / `SearchPrev`) |
 | `Enter` | Inspect diff for selected file or revision |
 | `b` (Status tab) | Open Blame for selected file |
+| `d` (Oplog / Agents / Evolog tabs) | Open read-only diff for selected entry (`OpenDiff`) |
 | `e` (Log tab) | Open Evolution Log for selected revision |
 | `s` (Status / Log tabs) | Prompt for message and run `ord save -m <msg> --non-interactive --json` |
 | `d` (Status / Log tabs) | Prompt for message and run `ord describe` on `@` or selected revision |
@@ -152,18 +160,29 @@ Mouse capture is enabled by default in interactive terminals (and disabled clean
 | `D` (Status / Log tabs) | Open branch picker and confirm `ord branch delete` |
 | `x` (Status / Diff tabs) | Dry-run preview and confirm `ord restore -- <path>` (Status) or hunk-scoped `ord restore --hunk ...` for selected hunks (Diff) |
 | `L` (Status / Log / Diff tabs) | Dry-run preview and confirm `ord split` by path or hunk-scoped `ord split --hunk ...` for selected hunks (Diff) |
+| `M` / `v` / `z` (Status / Log tabs) | Merge revisions (`ord merge`), Revert revision (`ord revert`), or open Stash menu (`ord stash`) (`Merge` / `Revert` / `Stash`) |
+| `X` (Status tab) | Clean untracked files (`ord clean`) (`Clean`) |
 | `/` (Log tab) | Filter log by revset (`ord log -r <revset> --json`; empty resets to `--all`) |
+| `m` (Log tab) | Compare two revisions (`ord diff --from --to`) (`LogCompare`) |
 | `Ctrl+p` | Open fuzzy-searchable Command Palette across all built-in actions, tabs, and `[commands.<id>]` entries |
 | `:` | Open ad-hoc command prompt (suspends TUI cleanly and refreshes repo state on exit) |
+| `T` | Cycle built-in theme preset (`dark` / `light` / `high-contrast`) (`SwitchTheme`) |
+| `E` | Open Error Inspector (`ErrorInspector`) |
+| `C` / `Ctrl+y` | Copy selected identifier to clipboard via OSC 52 (`CopyIdentifier`) |
 | `e` (Status / Diff / Conflicts) | Open selected file in `$VISUAL` / `$EDITOR` (suspends/resumes TUI cleanly and refreshes) |
 | `S` (Log / Diff tabs) | Enter visual DAG target selection (`j`/`k`, `Enter` to preview, `m` for manual revset) for `ord squash` (Log) or hunk-scoped `ord squash --hunk ...` (Diff) |
 | `R` (Log tab) | Enter visual DAG target selection (`j`/`k`, `Enter` to preview, `m` for manual revset) for `ord rebase` |
 | `A` (Log tab) | Dry-run preview and confirm `ord abandon` for selected revision |
+| `D` / `m` / `R` (Oplog tab) | Diff selected op against current `@` (`ord op diff`, `OpDiff`) / Compare two operations (`ord op diff`, `OpCompare`) / Dry-run preview and restore selected operation (`ord op restore`, `OpRestore`) |
+| `h` / `n` / `N` (Conflicts tab) | Resolve selected conflict hunk (`ConflictResolveHunk`) / jump to next / previous conflict hunk (`ConflictNextHunk` / `ConflictPrevHunk`) |
 | `t` (Conflicts tab) | Pick conflict side (`current`/`after`/`before`) and run `ord resolve --take <side>` |
 | `m` (Conflicts tab) | Dry-run preview and confirm `ord resolve --mark-resolved` for selected path |
 | `d` / `c` / `R` / `m` / `P` / `x` / `u` (Agents tab) | Agent Diff / Checkpoint / Rollback (dry-run) / Compare / Promote (dry-run) / Close / Selective Undo |
 | `n` / `R` / `x` / `D` / `P` / `U` (Workspaces tab) | Workspace Add / Rename / Remove / Forget / Prune (dry-run) / Update Stale |
-| `u` (other tabs) / `U` | Dry-run preview of `ord undo` / `ord redo` |
+| `w` / `a` / `c` (Workspaces tab) | Toggle live watch stream (`WatchToggle`) / toggle watch filter All or Selected (`WatchFilterToggle`) / clear watch events (`WatchClear`) |
+| `F` / `p` / `P` / `Y` / `y` (non-PRs) / `Ctrl+x` | Remote Fetch / Pull / Push (non-Agents/Workspaces) / Git Sync (fetch + rebase) / Git Menu / Cancel in-flight remote operation (`RemoteFetch` / `RemotePull` / `RemotePush` / `GitSync` / `GitMenu` / `CancelRemote`) |
+| `y` / `K` / `o` / `N` / `M` / `s` / `d` / `t` / `R` / `a` / `x` / `m` (PRs tab) | PR Sync / Readiness Check / Checkout / Create / Mark Ready or Draft / Cycle Detail View (Overview, Diff, Threads) / View Diff / View Threads / Submit Review / Reply to Thread / Resolve or Unresolve Thread / Merge PR |
+| `u` (other tabs) / `U` (other tabs) | Dry-run preview of `ord undo` / `ord redo` |
 | `r` | Refresh active tab in the background and mark other tabs dirty |
 | `?` / `Esc` | Toggle help overlay / cancel modal without mutating repo / clear active filter |
 | `q` / `Ctrl+c` | Quit (`Ctrl+c` exits cleanly from all modes and modals) |
