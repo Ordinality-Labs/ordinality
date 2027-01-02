@@ -1,7 +1,7 @@
 use super::tests::{put_tree, CountingStore};
 use super::{
-    flatten, BTreeMap, BTreeSet, Blob, CliError, DecodeError, EmptyDirs, EntryKind, KernelError,
-    ObjectId, Tree, TreeBudget, TreeCache, TreeStats, MAX_DEPTH,
+    flatten, validate, BTreeMap, BTreeSet, Blob, CliError, DecodeError, EmptyDirs, EntryKind,
+    KernelError, ObjectId, Tree, TreeBudget, TreeCache, TreeStats, MAX_DEPTH,
 };
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
@@ -101,19 +101,46 @@ fn build_shared_dag(
 }
 
 #[test]
+fn tree_budget_default_matches_production_limits() {
+    assert_eq!(TreeBudget::limits(), (1_000_000, 128 << 20, 256));
+    let budget = TreeBudget::default();
+    assert_eq!(budget.entries, 1_000_000);
+    assert_eq!(budget.path_bytes, 128 << 20);
+
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let empty_tree = Tree::new(Vec::new()).unwrap();
+    validate(&store, &empty_tree).unwrap();
+}
+
+#[test]
 fn shallow_dag_bomb_entry_and_path_byte_limits_enforced_in_diffs_and_queries() {
+    const TEST_MAX_ENTRIES: usize = 1_000;
+    const TEST_MAX_PATH_BYTES: usize = 64 << 10;
+    let test_budget = || TreeBudget::with_limits(TEST_MAX_ENTRIES, TEST_MAX_PATH_BYTES);
+
     let store = MemoryStore::new(HashAlgorithm::Sha384);
     let empty_tree = put_tree(&store, Vec::new());
 
-    // 1. Entry-limit shallow DAG-bomb: depth 21 (< 256), binary branching -> 2^22 - 2 > 1,000,000 entries.
+    // 1. Entry-limit shallow DAG-bomb:
+    //    - Scaled 10-level binary DAG (2^11 - 2 + 1 = 2,047 > 1,000 entries) for unmemoized checks.
+    //    - Full 20-level binary DAG (2^21 - 2 + 1 > 1,000,000 entries) for memoized checks.
     // Using empty directories as leaves ensures EmptyDirs::Omit also traverses the entire DAG.
-    let (entry_bomb_inner, _) = build_shared_dag(&store, empty_tree.clone(), 20, b"");
-    let entry_bomb_root = put_tree(
+    let (small_entry_bomb_inner, _) = build_shared_dag(&store, empty_tree.clone(), 10, b"");
+    let small_entry_bomb_root = put_tree(
         &store,
         vec![TreeEntry {
             name: b"root".to_vec(),
             kind: EntryKind::Directory,
-            target: entry_bomb_inner,
+            target: small_entry_bomb_inner,
+        }],
+    );
+    let (full_entry_bomb_inner, _) = build_shared_dag(&store, empty_tree.clone(), 20, b"");
+    let full_entry_bomb_root = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"root".to_vec(),
+            kind: EntryKind::Directory,
+            target: full_entry_bomb_inner,
         }],
     );
 
@@ -133,46 +160,82 @@ fn shallow_dag_bomb_entry_and_path_byte_limits_enforced_in_diffs_and_queries() {
 
     let mut cache = TreeCache::new(&store);
     assert_entry_limit(
-        cache.diff_trees(&empty_tree, &entry_bomb_root).map(|_| ()),
+        cache
+            .diff_trees_with_budget(
+                &empty_tree,
+                &small_entry_bomb_root,
+                EmptyDirs::Keep,
+                test_budget(),
+                test_budget(),
+            )
+            .map(|_| ()),
         "diff_trees",
     );
     assert_entry_limit(
-        cache.diff_from_empty(&entry_bomb_root).map(|_| ()),
+        cache
+            .diff_from_empty_with_budget(&small_entry_bomb_root, test_budget())
+            .map(|_| ()),
         "diff_from_empty",
     );
     let mut paths = BTreeSet::new();
     assert_entry_limit(
-        cache.collect_paths_into(&entry_bomb_root, &mut paths),
+        cache.collect_paths_into_with_budget(&small_entry_bomb_root, &mut paths, test_budget()),
         "collect_paths_into",
     );
     assert_entry_limit(
         cache
-            .has_descendant_not_under(&entry_bomb_root, b"root", EmptyDirs::Omit, &BTreeSet::new())
+            .has_descendant_not_under_with_budget(
+                &small_entry_bomb_root,
+                b"root",
+                EmptyDirs::Omit,
+                &BTreeSet::new(),
+                test_budget(),
+            )
             .map(|_| ()),
         "has_descendant_not_under",
     );
     assert_entry_limit(
         cache
-            .collect_dirs_not_under(&entry_bomb_root, EmptyDirs::Omit, &BTreeSet::new())
+            .collect_dirs_not_under_with_budget(
+                &small_entry_bomb_root,
+                EmptyDirs::Omit,
+                &BTreeSet::new(),
+                test_budget(),
+            )
             .map(|_| ()),
         "collect_dirs_not_under",
     );
     assert_entry_limit(
-        cache.has_conflict(&entry_bomb_root).map(|_| ()),
+        cache.has_conflict(&full_entry_bomb_root).map(|_| ()),
         "has_conflict",
     );
-    assert_entry_limit(cache.leaf_count(&entry_bomb_root).map(|_| ()), "leaf_count");
+    assert_entry_limit(
+        cache.leaf_count(&full_entry_bomb_root).map(|_| ()),
+        "leaf_count",
+    );
 
-    // 2. Path-byte-limit shallow DAG-bomb: depth 17 (< 256), ~262k entries (< 1,000,000),
-    //    but 200-byte component names exceed 128 MiB of expanded path bytes.
+    // 2. Path-byte-limit shallow DAG-bomb:
+    //    - Scaled 6-level binary DAG with 201-byte names (127 < 1,000 entries, ~130 KiB > 64 KiB)
+    //      for unmemoized checks.
+    //    - Full 16-level binary DAG with 201-byte names (~131k < 1,000,000 entries, > 128 MiB)
+    //      for memoized checks.
     let long_prefix = vec![b'x'; 200];
-    let (bytes_bomb_inner, _) = build_shared_dag(&store, empty_tree.clone(), 16, &long_prefix);
-    let bytes_bomb_root = put_tree(
+    let (small_bytes_bomb_inner, _) = build_shared_dag(&store, empty_tree.clone(), 6, &long_prefix);
+    let small_bytes_bomb_root = put_tree(
         &store,
         vec![TreeEntry {
             name: b"root".to_vec(),
             kind: EntryKind::Directory,
-            target: bytes_bomb_inner,
+            target: small_bytes_bomb_inner,
+        }],
+    );
+    let (full_bytes_bomb_inner, _) = build_shared_dag(&store, empty_tree.clone(), 16, &long_prefix);
+    let full_bytes_bomb_root = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"root".to_vec(),
+            kind: EntryKind::Directory,
+            target: full_bytes_bomb_inner,
         }],
     );
 
@@ -191,35 +254,59 @@ fn shallow_dag_bomb_entry_and_path_byte_limits_enforced_in_diffs_and_queries() {
     };
 
     assert_path_byte_limit(
-        cache.diff_trees(&empty_tree, &bytes_bomb_root).map(|_| ()),
+        cache
+            .diff_trees_with_budget(
+                &empty_tree,
+                &small_bytes_bomb_root,
+                EmptyDirs::Keep,
+                test_budget(),
+                test_budget(),
+            )
+            .map(|_| ()),
         "diff_trees",
     );
     assert_path_byte_limit(
-        cache.diff_from_empty(&bytes_bomb_root).map(|_| ()),
+        cache
+            .diff_from_empty_with_budget(&small_bytes_bomb_root, test_budget())
+            .map(|_| ()),
         "diff_from_empty",
     );
     let mut paths = BTreeSet::new();
     assert_path_byte_limit(
-        cache.collect_paths_into(&bytes_bomb_root, &mut paths),
+        cache.collect_paths_into_with_budget(&small_bytes_bomb_root, &mut paths, test_budget()),
         "collect_paths_into",
     );
     assert_path_byte_limit(
         cache
-            .has_descendant_not_under(&bytes_bomb_root, b"root", EmptyDirs::Omit, &BTreeSet::new())
+            .has_descendant_not_under_with_budget(
+                &small_bytes_bomb_root,
+                b"root",
+                EmptyDirs::Omit,
+                &BTreeSet::new(),
+                test_budget(),
+            )
             .map(|_| ()),
         "has_descendant_not_under",
     );
     assert_path_byte_limit(
         cache
-            .collect_dirs_not_under(&bytes_bomb_root, EmptyDirs::Omit, &BTreeSet::new())
+            .collect_dirs_not_under_with_budget(
+                &small_bytes_bomb_root,
+                EmptyDirs::Omit,
+                &BTreeSet::new(),
+                test_budget(),
+            )
             .map(|_| ()),
         "collect_dirs_not_under",
     );
     assert_path_byte_limit(
-        cache.has_conflict(&bytes_bomb_root).map(|_| ()),
+        cache.has_conflict(&full_bytes_bomb_root).map(|_| ()),
         "has_conflict",
     );
-    assert_path_byte_limit(cache.leaf_count(&bytes_bomb_root).map(|_| ()), "leaf_count");
+    assert_path_byte_limit(
+        cache.leaf_count(&full_bytes_bomb_root).map(|_| ()),
+        "leaf_count",
+    );
 }
 
 #[test]
