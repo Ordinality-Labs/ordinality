@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
-from playwright.sync_api import Page, sync_playwright
+import time
+
+from playwright.sync_api import Browser, Page, sync_playwright
 
 try:
     from docs.prototypes.browser_test_harness import serve_prototypes
@@ -223,6 +225,144 @@ def _assert_view_targets(page: Page, view: str, width: int, height: int) -> None
     assert not undersized, f"{label}: undersized interactive controls without SC 2.5.8 spacing exception: {undersized}"
 
 
+def _collect_forced_reflows(
+    browser: Browser,
+    url: str,
+    width: int,
+    height: int,
+    resize_steps: tuple[tuple[int, int], ...] = (),
+) -> tuple[list[dict[str, object]], dict[str, object]]:
+    """Trace UpdateLayoutTree/Layout events with JS stack traces during boot and resize."""
+    context = browser.new_context(viewport={"width": width, "height": height})
+    page = context.new_page()
+    cdp = context.new_cdp_session(page)
+    events: list[dict[str, object]] = []
+    done = False
+
+    def _on_data(params: dict[str, object]) -> None:
+        chunk = params.get("value")
+        if isinstance(chunk, list):
+            events.extend(chunk)
+
+    def _on_complete(_params: dict[str, object]) -> None:
+        nonlocal done
+        done = True
+
+    cdp.on("Tracing.dataCollected", _on_data)
+    cdp.on("Tracing.tracingComplete", _on_complete)
+    cdp.send("Tracing.start", {"traceConfig": {"includedCategories": ["devtools.timeline"]}})
+    try:
+        page.goto(url, wait_until="networkidle")
+        page.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        for rw, rh in resize_steps:
+            page.set_viewport_size({"width": rw, "height": rh})
+            page.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        metrics = page.evaluate(
+            """() => {
+                const s = document.documentElement.style;
+                const dag = document.querySelector('.svg-dag-container');
+                return {
+                    mastheadHeight: s.getPropertyValue('--masthead-height').trim(),
+                    stickyOffset: s.getPropertyValue('--sticky-header-offset').trim(),
+                    subbarHeight: s.getPropertyValue('--workbench-subbar-height').trim(),
+                    footerHeight: s.getPropertyValue('--shell-footer-h').trim(),
+                    dagScrollLeft: dag ? dag.scrollLeft : 0,
+                    dagScrollable: dag ? dag.scrollWidth > dag.clientWidth : false,
+                };
+            }"""
+        )
+        cdp.send("Tracing.end")
+        deadline = time.monotonic() + 10.0
+        while not done and time.monotonic() < deadline:
+            page.wait_for_timeout(50)
+        assert done, f"CDP tracing did not complete within timeout for {url}"
+    finally:
+        context.close()
+
+    forced: list[dict[str, object]] = []
+    for ev in events:
+        name = ev.get("name")
+        if name not in ("UpdateLayoutTree", "Layout"):
+            continue
+        args = ev.get("args")
+        if not isinstance(args, dict):
+            continue
+        data = args.get("beginData") or args.get("data")
+        if not isinstance(data, dict):
+            continue
+        stack = data.get("stackTrace")
+        if not isinstance(stack, list) or not stack:
+            continue
+        frames = [
+            f"{frame.get('functionName') or '<anonymous>'}@{frame.get('url') or ''}:{frame.get('lineNumber', '')}"
+            for frame in stack[:4]
+            if isinstance(frame, dict)
+        ]
+        forced.append({"name": name, "frames": frames})
+    return forced, metrics
+
+
+def _assert_no_boot_or_resize_forced_reflows(
+    browser: Browser,
+    bundled_url: str,
+    unbundled_url: str,
+) -> None:
+    """Assert zero synchronous forced reflows on cold boot and viewport resize."""
+    bundled_boot_reflows, bundled_boot_metrics = _collect_forced_reflows(browser, bundled_url, 412, 823)
+    assert not bundled_boot_reflows, (
+        f"Unexpected forced style/layout during bundled /workbench/ mobile cold boot: {bundled_boot_reflows}"
+    )
+    assert bundled_boot_metrics["mastheadHeight"].endswith("px"), (
+        f"Expected --masthead-height after mobile boot, got {bundled_boot_metrics}"
+    )
+    assert bundled_boot_metrics["stickyOffset"].endswith("px"), (
+        f"Expected --sticky-header-offset after mobile boot, got {bundled_boot_metrics}"
+    )
+    assert bundled_boot_metrics["subbarHeight"].endswith("px"), (
+        f"Expected --workbench-subbar-height after mobile boot, got {bundled_boot_metrics}"
+    )
+    assert bundled_boot_metrics["footerHeight"].endswith("px"), (
+        f"Expected --shell-footer-h after mobile boot, got {bundled_boot_metrics}"
+    )
+    if bundled_boot_metrics["dagScrollable"]:
+        assert bundled_boot_metrics["dagScrollLeft"] > 0, (
+            f"Expected deferred DAG scroll alignment after boot rAF, got {bundled_boot_metrics}"
+        )
+
+    resize_reflows, short_metrics = _collect_forced_reflows(
+        browser, bundled_url, 412, 823, resize_steps=((375, 812), (412, 380))
+    )
+    assert not resize_reflows, (
+        f"Unexpected forced style/layout during bundled /workbench/ mobile resize: {resize_reflows}"
+    )
+    assert short_metrics["mastheadHeight"] == "" and short_metrics["stickyOffset"] == "" and short_metrics["subbarHeight"] == "", (
+        f"Expected sticky masthead vars cleared on short static viewport (412x380), got {short_metrics}"
+    )
+    assert short_metrics["footerHeight"].endswith("px"), (
+        f"Expected --shell-footer-h preserved on short viewport (412x380), got {short_metrics}"
+    )
+
+    unbundled_reflows, unbundled_metrics = _collect_forced_reflows(browser, unbundled_url, 412, 823)
+    workbench_unbundled_reflows = [
+        item
+        for item in unbundled_reflows
+        if any(
+            "workbench-mobile-chrome.js" in frame or "home-workbench.js" in frame
+            for frame in item["frames"]
+        )
+    ]
+    assert not workbench_unbundled_reflows, (
+        f"Unexpected forced style/layout from workbench-mobile-chrome.js or home-workbench.js: "
+        f"{workbench_unbundled_reflows}"
+    )
+    assert unbundled_metrics["footerHeight"].endswith("px"), (
+        f"Expected --shell-footer-h set on standalone index.html, got {unbundled_metrics}"
+    )
+    assert unbundled_metrics["stickyOffset"] == "", (
+        f"Expected --sticky-header-offset unset on standalone index.html, got {unbundled_metrics}"
+    )
+
+
 def run_verification() -> None:
     with serve_built_worker() as worker_port, serve_prototypes() as proto_port:
         bundled_url = f"http://127.0.0.1:{worker_port}/workbench/"
@@ -231,6 +371,7 @@ def run_verification() -> None:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             try:
+                _assert_no_boot_or_resize_forced_reflows(browser, bundled_url, unbundled_url)
                 for width, height in VIEWPORTS:
                     context = browser.new_context(viewport={"width": width, "height": height})
                     page = context.new_page()
