@@ -37,6 +37,11 @@ on:
         options:
           - index
           - sync
+      bypass_scip_cache:
+        description: Bypass cached .scip artifacts and force a clean rebuild
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -124,19 +129,40 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Compute SCIP input hash (${{ matrix.target }})
+        id: scip_input_hash
+        shell: bash
+        env:
+          SCIP_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          input_hash=$(PYTHONPATH=. python3 scripts/automation/scip_index_helper.py compute-input-hash --target "$SCIP_TARGET" --repo .)
+          echo "hash=${input_hash}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SCIP artifact (${{ matrix.target }})
+        id: scip_artifact_cache
+        if: !(github.event_name == 'workflow_dispatch' && inputs.bypass_scip_cache)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/scip-indexes/${{ matrix.target }}.scip
+          key: scip-artifact-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.scip_input_hash.outputs.hash }}
+
       - name: Set up pinned Rust toolchain
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
         uses: ./actions/setup-rust-toolchain
         with:
           save: ${{ github.ref == 'refs/heads/main' }}
           extra_components: rust-analyzer
 
       - name: Cache Cargo registry
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
         uses: ./actions/cargo-registry-cache
         with:
           lockfile: ${{ matrix.lockfile }}
 
       - name: Restore Cargo target cache for rust-analyzer SCIP
         id: scip_rust_target_cache
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ matrix.target_dir }}
@@ -146,17 +172,20 @@ jobs:
             scip-cargo-target-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore source mtimes from target cache
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target "${{ matrix.target_dir }}" --repo .
 
       - name: Prepare target cache pruning
         if: >-
+          steps.scip_artifact_cache.outputs.cache-hit != 'true' &&
           github.ref == 'refs/heads/main' &&
           steps.scip_rust_target_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 scripts/prune-target-cache.py --prepare --target "${{ matrix.target_dir }}" --marker "${RUNNER_TEMP}/scip-target-cache-marker-${{ matrix.target }}.json"
 
       - name: Generate Rust SCIP index (${{ matrix.target }})
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
         shell: bash
         env:
           SCIP_TARGET: ${{ matrix.target }}
@@ -207,6 +236,7 @@ jobs:
 
       - name: Prune stale target artifacts
         if: >-
+          steps.scip_artifact_cache.outputs.cache-hit != 'true' &&
           github.ref == 'refs/heads/main' &&
           steps.scip_rust_target_cache.outputs.cache-hit != 'true'
         shell: bash
@@ -215,6 +245,7 @@ jobs:
       - name: Save Cargo target cache for rust-analyzer SCIP
         id: save_target_cache
         if: >-
+          steps.scip_artifact_cache.outputs.cache-hit != 'true' &&
           github.ref == 'refs/heads/main' &&
           steps.scip_rust_target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -247,26 +278,48 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Compute SCIP input hash (python)
+        id: scip_input_hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          input_hash=$(PYTHONPATH=. python3 scripts/automation/scip_index_helper.py compute-input-hash --target python --repo .)
+          echo "hash=${input_hash}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SCIP artifacts (python)
+        id: scip_artifact_cache
+        if: !(github.event_name == 'workflow_dispatch' && inputs.bypass_scip_cache)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/scip-indexes/python-scripts.scip
+            ${{ runner.temp }}/scip-indexes/python-docs.scip
+            ${{ runner.temp }}/scip-indexes/python-site.scip
+          key: scip-artifact-python-${{ runner.os }}-${{ runner.arch }}-${{ steps.scip_input_hash.outputs.hash }}
+
       - name: Set up Node.js for Python SCIP indexer
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
 
       - name: Cache pinned workflow npm CLIs
         id: npm_tools_cache
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .github/npm-tools/node_modules
           key: spannercg-cli-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('.github/npm-tools/package-lock.json') }}
 
       - name: Install pinned workflow npm CLIs
-        if: steps.npm_tools_cache.outputs.cache-hit != 'true'
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true' && steps.npm_tools_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
           npm --prefix .github/npm-tools ci --ignore-scripts
 
       - name: Generate Python SCIP indexes (scripts/, docs/, site/)
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -328,7 +381,26 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Compute SCIP input hash (${{ matrix.target }})
+        id: scip_input_hash
+        shell: bash
+        env:
+          SCIP_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          input_hash=$(PYTHONPATH=. python3 scripts/automation/scip_index_helper.py compute-input-hash --target "$SCIP_TARGET" --repo .)
+          echo "hash=${input_hash}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SCIP artifact (${{ matrix.target }})
+        id: scip_artifact_cache
+        if: !(github.event_name == 'workflow_dispatch' && inputs.bypass_scip_cache)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/scip-indexes/${{ matrix.target }}.scip
+          key: scip-artifact-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.scip_input_hash.outputs.hash }}
+
       - name: Set up Node.js for TypeScript SCIP indexer
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
@@ -337,19 +409,38 @@ jobs:
 
       - name: Cache pinned workflow npm CLIs
         id: npm_tools_cache
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .github/npm-tools/node_modules
           key: spannercg-cli-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('.github/npm-tools/package-lock.json') }}
 
       - name: Install pinned workflow npm CLIs
-        if: steps.npm_tools_cache.outputs.cache-hit != 'true'
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true' && steps.npm_tools_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
           npm --prefix .github/npm-tools ci --ignore-scripts
 
+      - name: Cache TypeScript project node_modules (${{ matrix.target }})
+        id: ts_node_modules_cache
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ matrix.cwd }}/node_modules
+          key: scip-ts-node-modules-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles(matrix.lockfile) }}
+
+      - name: Install TypeScript project dependencies (${{ matrix.target }})
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true' && steps.ts_node_modules_cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          TS_CWD: ${{ matrix.cwd }}
+        run: |
+          set -euo pipefail
+          npm --prefix "$TS_CWD" ci --ignore-scripts
+
       - name: Generate TypeScript SCIP index (${{ matrix.target }})
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
         shell: bash
         env:
           TS_TARGET: ${{ matrix.target }}
@@ -359,7 +450,6 @@ jobs:
           scip_dir="${RUNNER_TEMP}/scip-indexes"
           mkdir -p "$scip_dir"
 
-          npm --prefix "$TS_CWD" ci --ignore-scripts
           .github/npm-tools/node_modules/.bin/scip-typescript index \
             --cwd "$TS_CWD" \
             --no-progress-bar \
@@ -389,26 +479,45 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Compute SCIP input hash (js-repo)
+        id: scip_input_hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          input_hash=$(PYTHONPATH=. python3 scripts/automation/scip_index_helper.py compute-input-hash --target js-repo --repo .)
+          echo "hash=${input_hash}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SCIP artifact (js-repo)
+        id: scip_artifact_cache
+        if: !(github.event_name == 'workflow_dispatch' && inputs.bypass_scip_cache)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/scip-indexes/js-repo.scip
+          key: scip-artifact-js-repo-${{ runner.os }}-${{ runner.arch }}-${{ steps.scip_input_hash.outputs.hash }}
+
       - name: Set up Node.js for JavaScript SCIP indexer
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
 
       - name: Cache pinned workflow npm CLIs
         id: npm_tools_cache
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .github/npm-tools/node_modules
           key: spannercg-cli-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('.github/npm-tools/package-lock.json') }}
 
       - name: Install pinned workflow npm CLIs
-        if: steps.npm_tools_cache.outputs.cache-hit != 'true'
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true' && steps.npm_tools_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
           npm --prefix .github/npm-tools ci --ignore-scripts
 
       - name: Generate JavaScript SCIP index
+        if: steps.scip_artifact_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
