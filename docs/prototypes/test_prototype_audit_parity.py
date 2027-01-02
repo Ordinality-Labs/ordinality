@@ -406,6 +406,52 @@ class PrototypeAuditParityTest(unittest.TestCase):
             self.assertGreaterEqual(bad_report["aria_error_count"], 1)
             self.assertGreaterEqual(bad_report["a11y_error_count"], 4)
 
+    def test_html_rehearse_viewer_audit_rejects_target_size_topbar_and_token_drift(self) -> None:
+        rehearse_dir = (
+            PROTOTYPES_DIR.parents[1]
+            / "crates"
+            / "pqvcs-cli-rehearse"
+            / "src"
+            / "rehearse"
+        )
+        base_styles = (rehearse_dir / "html_export" / "styles.rs").read_text(encoding="utf-8")
+        regressed_styles = (
+            base_styles.replace("--bg: #f8fafc;", "--bg: #f8f9ff;", 1)
+            .replace("--surface-subtle: #f2f4f6;", "--surface-subtle: #eff4ff;", 1)
+            .replace("--text: #0f172a;", "--text: #0b1c30;", 1)
+            .replace("--radius-sm: 2px;", "--radius-sm: 4px;", 1)
+            .replace("--radius-md: 4px;", "--radius-md: 8px;", 1)
+            .replace(
+                "min-height: var(--target-size-min); min-width: var(--target-size-min);\n  padding: 0 6px;",
+                "min-height: 20px; padding: 0 6px;",
+                1,
+            )
+            .replace(
+                "min-height: var(--target-size-min); min-width: var(--target-size-min);\n  padding: 3px 8px;",
+                "padding: 3px 8px;",
+                1,
+            )
+            .replace("@media (min-width: 1240px)", "@media (min-width: 1400px)", 1)
+            .replace("width: 2px; height: 32px; border-radius: var(--radius-sm);", "width: 2px; height: 32px; border-radius: 999px;", 1)
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_styles = Path(tmpdir) / "styles.rs"
+            bad_styles.write_text(regressed_styles, encoding="utf-8")
+            report = audit_html_rehearse_viewer(
+                SUITE_CLUTTER_PATTERNS,
+                styles_rs=bad_styles,
+                views_rs=rehearse_dir / "html_export" / "script_views.rs",
+                core_rs=rehearse_dir / "html_export" / "script_core.rs",
+                html_rs=rehearse_dir / "html_export.rs",
+            )
+            self.assertFalse(report["passed"])
+            joined_tokens = "\n".join(report["token_errors"])  # type: ignore[arg-type]
+            for expected in ("--bg", "--surface-subtle", "--text", "--radius-sm", "--radius-md", ".splitter::after"):
+                self.assertIn(expected, joined_tokens)
+            joined_a11y = "\n".join(report["a11y_errors"])  # type: ignore[arg-type]
+            for expected in (".deferred-clear-btn", ".copy-btn", "min-width: 1240px"):
+                self.assertIn(expected, joined_a11y)
+
     def test_html_op_timeline_viewer_audit_passes_shipped_sources_and_rejects_regressions(self) -> None:
         shipped = audit_html_op_timeline_viewer(SUITE_CLUTTER_PATTERNS)
         self.assertTrue(shipped["passed"], shipped)

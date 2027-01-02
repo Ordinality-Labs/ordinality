@@ -34,6 +34,29 @@
   display: none;
 }
 
+.cli-autocomplete-popover.is-placement-bottom {
+  top: calc(100% + var(--space-1));
+  bottom: auto;
+  left: 0;
+  z-index: 55;
+  width: min(420px, calc(100vw - var(--space-6)));
+  max-height: 240px;
+}
+
+@media (max-width: 1180px) and (min-width: 961px) {
+  .cli-autocomplete-popover.is-placement-bottom {
+    left: auto;
+    right: 0;
+  }
+}
+
+@media (max-width: 960px) {
+  .cli-autocomplete-popover.is-placement-bottom {
+    width: 100%;
+    max-width: 100%;
+  }
+}
+
 .cli-autocomplete-item {
   width: 100%;
   min-height: 30px;
