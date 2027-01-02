@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_service::billing::{
-    BillingConfig, BillingError, BillingHttpServer, BillingService, PilotTrialRequest,
-    PortalAuthRequest, PortalEmailSender, StripeCheckoutParams, StripeClient,
+    BillingConfig, BillingError, BillingHttpServer, BillingService, PilotChallengeRequest,
+    PilotTrialRequest, PortalAuthRequest, PortalEmailSender, StripeCheckoutParams, StripeClient,
 };
 use pqvcs_hosted_service::license::{current_time_ms, SignedApplianceLicense};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -136,10 +136,25 @@ fn plain_http_request(
 
 fn seed_pilot_tenant(
     svc: &BillingService<MockStripeClient>,
+    emails: &RecordingEmailSender,
     email: &str,
     tenant: &str,
     now_ms: u64,
 ) {
+    svc.request_pilot_challenge(
+        PilotChallengeRequest {
+            work_email: email.to_owned(),
+            tenant_id_hex: tenant.to_owned(),
+            organization: "Acme".to_owned(),
+        },
+        now_ms / 1000,
+    )
+    .expect("seed pilot challenge");
+    let code = emails
+        .take_messages()
+        .pop()
+        .expect("pilot challenge email")
+        .1;
     svc.issue_pilot_license(
         PilotTrialRequest {
             work_email: email.to_owned(),
@@ -147,6 +162,7 @@ fn seed_pilot_tenant(
             max_seats: 10,
             max_repos: 10,
             organization: "Acme".to_owned(),
+            challenge_code: code,
         },
         now_ms,
     )
@@ -173,7 +189,13 @@ fn portal_challenge_rejects_missing_wrong_expired_replayed_and_max_attempt_codes
     .expect("init service");
 
     let now_secs = 1_700_000_000u64;
-    seed_pilot_tenant(&svc, "owner@acme.example", TENANT_KNOWN, now_secs * 1000);
+    seed_pilot_tenant(
+        &svc,
+        &emails,
+        "owner@acme.example",
+        TENANT_KNOWN,
+        now_secs * 1000,
+    );
 
     // 1. Missing/empty challenge code is rejected with InvalidRequest (HTTP 400).
     let missing = svc.authenticate_portal_owner(
@@ -321,7 +343,13 @@ fn portal_challenge_rate_limits_per_email_and_per_tenant_and_hides_delivery_erro
     .expect("init service");
 
     let now_secs = 1_700_100_000u64;
-    seed_pilot_tenant(&svc, "owner@acme.example", TENANT_KNOWN, now_secs * 1000);
+    seed_pilot_tenant(
+        &svc,
+        &emails,
+        "owner@acme.example",
+        TENANT_KNOWN,
+        (now_secs - 3600) * 1000,
+    );
 
     // Delivery failure must return the exact same generic accepted response as a normal request.
     emails.set_fail(true);
@@ -385,7 +413,13 @@ fn portal_http_endpoints_prevent_enumeration_and_unauthenticated_token_minting()
         Arc::clone(&emails) as Arc<dyn PortalEmailSender>,
     )
     .expect("init service");
-    seed_pilot_tenant(&svc, "owner@acme.example", TENANT_KNOWN, current_time_ms());
+    seed_pilot_tenant(
+        &svc,
+        &emails,
+        "owner@acme.example",
+        TENANT_KNOWN,
+        current_time_ms(),
+    );
 
     let handle = BillingHttpServer::bind(
         SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -582,12 +616,29 @@ fn billing_http_server_end_to_end_pilot_and_portal_download() {
     assert_eq!(status, 200);
     assert!(health.contains("\"ok\""));
 
+    let pilot_challenge_body = serde_json::to_vec(&json!({
+        "work_email": "platform@contoso.example",
+        "tenant_id_hex": TENANT_KNOWN,
+        "organization": "Contoso"
+    }))
+    .unwrap();
+    let (status, _) = plain_http_request(
+        handle.addr(),
+        "POST",
+        "/v1/billing/pilot/challenge",
+        &[("Content-Type", "application/json")],
+        &pilot_challenge_body,
+    );
+    assert_eq!(status, 202);
+    let pilot_code = emails.take_messages()[0].1.clone();
+
     let pilot_body = serde_json::to_vec(&json!({
         "work_email": "platform@contoso.example",
         "tenant_id_hex": TENANT_KNOWN,
         "max_seats": 12,
         "max_repos": 12,
-        "organization": "Contoso"
+        "organization": "Contoso",
+        "challenge_code": pilot_code
     }))
     .unwrap();
     let (status, pilot_resp) = plain_http_request(
@@ -663,3 +714,5 @@ fn billing_http_server_end_to_end_pilot_and_portal_download() {
 
     handle.shutdown();
 }
+
+mod security_guards;

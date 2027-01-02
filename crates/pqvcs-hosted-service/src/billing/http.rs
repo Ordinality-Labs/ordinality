@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 use crate::license::current_time_ms;
 
 use super::{
-    BillingError, BillingService, CheckoutRequest, IssuedLicenseRecord, PilotTrialRequest,
-    PortalAuthRequest, StripeClient, WebhookOutcome,
+    BillingError, BillingService, CheckoutRequest, IssuedLicenseRecord, PilotChallengeRequest,
+    PilotTrialRequest, PortalAuthRequest, StripeClient, WebhookOutcome,
 };
 
 const MAX_BILLING_REQUEST_BYTES: usize = 256 * 1024;
@@ -306,6 +306,7 @@ fn handle_connection<S: StripeClient>(
 
     let now_ms = current_time_ms();
     let now_secs = now_ms / 1000;
+    let client_ip = stream.peer_addr().ok().map(|addr| addr.ip().to_string());
 
     match (method, path) {
         ("GET", "/healthz") => {
@@ -327,8 +328,28 @@ fn handle_connection<S: StripeClient>(
                 Err(err) => write_billing_error(stream, &err, allowed_origin),
             }
         }
+        ("POST", "/v1/billing/pilot/challenge") => {
+            match parse_pilot_challenge_req(body).and_then(|req| {
+                service.request_pilot_challenge_from_ip(req, client_ip.as_deref(), now_secs)
+            }) {
+                Ok((message, expires_in_secs)) => write_json(
+                    stream,
+                    202,
+                    "Accepted",
+                    &json!({
+                        "status": "accepted",
+                        "message": message,
+                        "expires_in_secs": expires_in_secs,
+                    }),
+                    allowed_origin,
+                ),
+                Err(err) => write_billing_error(stream, &err, allowed_origin),
+            }
+        }
         ("POST", "/v1/billing/pilot") => {
-            match parse_pilot_req(body).and_then(|req| service.issue_pilot_license(req, now_ms)) {
+            match parse_pilot_req(body).and_then(|req| {
+                service.issue_pilot_license_from_ip(req, client_ip.as_deref(), now_ms)
+            }) {
                 Ok(rec) => write_json(
                     stream,
                     200,
@@ -396,7 +417,12 @@ fn handle_connection<S: StripeClient>(
         }
         ("POST", "/v1/billing/portal/auth/challenge" | "/v1/portal/auth/challenge") => {
             match parse_portal_challenge_req(body).and_then(|(email, tenant)| {
-                service.request_portal_challenge(&email, &tenant, now_secs)
+                service.request_portal_challenge_from_ip(
+                    &email,
+                    &tenant,
+                    client_ip.as_deref(),
+                    now_secs,
+                )
             }) {
                 Ok((message, expires_in_secs)) => write_json(
                     stream,
@@ -413,9 +439,9 @@ fn handle_connection<S: StripeClient>(
             }
         }
         ("POST", "/v1/billing/portal/auth" | "/v1/portal/auth") => {
-            match parse_portal_auth_req(body)
-                .and_then(|req| service.authenticate_portal_owner(req, now_secs))
-            {
+            match parse_portal_auth_req(body).and_then(|req| {
+                service.authenticate_portal_owner_from_ip(req, client_ip.as_deref(), now_secs)
+            }) {
                 Ok(res) => write_json(
                     stream,
                     200,
@@ -426,6 +452,19 @@ fn handle_connection<S: StripeClient>(
                         "tenant_id_hex": res.tenant_id_hex,
                         "email": res.email,
                     }),
+                    allowed_origin,
+                ),
+                Err(err) => write_billing_error(stream, &err, allowed_origin),
+            }
+        }
+        ("POST", "/v1/billing/portal/logout" | "/v1/portal/logout") => {
+            let tok = auth_header.as_deref().unwrap_or("");
+            match service.revoke_portal_session(tok, now_secs) {
+                Ok(()) => write_json(
+                    stream,
+                    200,
+                    "OK",
+                    &json!({"status": "signed_out"}),
                     allowed_origin,
                 ),
                 Err(err) => write_billing_error(stream, &err, allowed_origin),
@@ -559,6 +598,29 @@ fn parse_checkout_req(body: &[u8]) -> Result<CheckoutRequest, BillingError> {
     })
 }
 
+fn parse_pilot_challenge_req(body: &[u8]) -> Result<PilotChallengeRequest, BillingError> {
+    let val: Value = serde_json::from_slice(body)
+        .map_err(|err| BillingError::InvalidRequest(format!("invalid JSON: {err}")))?;
+    Ok(PilotChallengeRequest {
+        work_email: val
+            .get("work_email")
+            .or_else(|| val.get("email"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        tenant_id_hex: val
+            .get("tenant_id_hex")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        organization: val
+            .get("organization")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    })
+}
+
 fn parse_pilot_req(body: &[u8]) -> Result<PilotTrialRequest, BillingError> {
     let val: Value = serde_json::from_slice(body)
         .map_err(|err| BillingError::InvalidRequest(format!("invalid JSON: {err}")))?;
@@ -578,6 +640,11 @@ fn parse_pilot_req(body: &[u8]) -> Result<PilotTrialRequest, BillingError> {
         max_repos: val.get("max_repos").and_then(Value::as_u64).unwrap_or(25),
         organization: val
             .get("organization")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        challenge_code: val
+            .get("challenge_code")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),

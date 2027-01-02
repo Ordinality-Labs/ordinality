@@ -213,12 +213,86 @@
 
     const pilotForm = byId('pilot-trial-form');
     const pilotStatus = byId('pilot-trial-status');
+    const pilotSubmitBtn = byId('pilot-trial-submit');
+    const pilotCodeField = byId('pilot-code-field');
+    const pilotCodeInput = byId('pilot-code');
+    const pilotResendBtn = byId('pilot-resend-btn');
     const pilotResult = byId('pilot-result');
     const pilotDownloadBtn = byId('pilot-download-btn');
     let issuedPilotText = '';
+    let pilotChallengePending = false;
+
+    function setPilotChallengePending(pending) {
+      pilotChallengePending = pending;
+      if (pilotCodeField) pilotCodeField.hidden = !pending;
+      if (pilotResendBtn) pilotResendBtn.hidden = !pending;
+      if (pilotSubmitBtn) {
+        pilotSubmitBtn.textContent = pending
+          ? 'Verify & issue 30-day Pilot license'
+          : 'Send verification code';
+      }
+      if (!pending && pilotCodeInput) pilotCodeInput.value = '';
+    }
+
+    async function requestPilotChallenge(workEmail, organization, tenant) {
+      if (!liveBilling) {
+        pilotStatus.textContent = billingPreviewModeMessage('pilot issuance');
+        return;
+      }
+      pilotStatus.textContent = 'Sending verification code to your work email...';
+      if (pilotResult) pilotResult.hidden = true;
+      try {
+        const res = await fetch(`${apiBase}/v1/billing/pilot/challenge`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            work_email: workEmail,
+            organization,
+            tenant_id_hex: tenant
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          pilotStatus.textContent = data.error || `Unable to send verification code (HTTP ${res.status}).`;
+          return;
+        }
+        setPilotChallengePending(true);
+        pilotStatus.textContent =
+          data.message ||
+          'Verification code sent to your work email. Enter the code below to issue your 30-day Pilot license.';
+      } catch {
+        pilotStatus.textContent = billingUnreachableMessage('pilot verification');
+      }
+    }
 
     pilotDownloadBtn?.addEventListener('click', () => {
       if (issuedPilotText) triggerLicenseDownload('license.txt', issuedPilotText);
+    });
+
+    pilotResendBtn?.addEventListener('click', async () => {
+      const workEmail = String(byId('pilot-email')?.value || '').trim();
+      const organization = String(byId('pilot-org')?.value || '').trim();
+      const tenant = normalizeTenantHex(byId('pilot-tenant')?.value);
+      if (!workEmail || !workEmail.includes('@')) {
+        pilotStatus.textContent = 'Enter a valid work email address.';
+        return;
+      }
+      if (!organization) {
+        pilotStatus.textContent = 'Enter your organization name.';
+        return;
+      }
+      if (!tenant) {
+        pilotStatus.textContent = 'Enter a valid 32-character non-zero hex Tenant ID.';
+        return;
+      }
+      await requestPilotChallenge(workEmail, organization, tenant);
+    });
+
+    byId('pilot-email')?.addEventListener('input', () => {
+      if (pilotChallengePending) setPilotChallengePending(false);
+    });
+    byId('pilot-tenant')?.addEventListener('input', () => {
+      if (pilotChallengePending) setPilotChallengePending(false);
     });
 
     pilotForm?.addEventListener('submit', async event => {
@@ -252,7 +326,16 @@
         pilotStatus.textContent = 'Enter a whole number of repositories between 1 and 25.';
         return;
       }
-      pilotStatus.textContent = 'Issuing 30-day ML-DSA-87 Pilot license...';
+      if (!pilotChallengePending) {
+        await requestPilotChallenge(workEmail, organization, tenant);
+        return;
+      }
+      const challengeCode = String(pilotCodeInput?.value || '').trim();
+      if (!challengeCode) {
+        pilotStatus.textContent = 'Enter the verification code sent to your work email.';
+        return;
+      }
+      pilotStatus.textContent = 'Verifying code and issuing 30-day ML-DSA-87 Pilot license...';
       if (pilotResult) pilotResult.hidden = true;
       try {
         const res = await fetch(`${apiBase}/v1/billing/pilot`, {
@@ -263,7 +346,8 @@
             organization,
             tenant_id_hex: tenant,
             max_seats: maxSeats,
-            max_repos: maxRepos
+            max_repos: maxRepos,
+            challenge_code: challengeCode
           })
         });
         const data = await res.json().catch(() => ({}));
@@ -272,6 +356,7 @@
           return;
         }
         issuedPilotText = data.license_text;
+        setPilotChallengePending(false);
         pilotStatus.textContent = `Issued 30-day Pilot license ${data.license_id || ''} (${data.max_seats} seats, ${data.max_repos} repos).`;
         if (pilotResult) pilotResult.hidden = false;
       } catch {
@@ -496,7 +581,8 @@
       if (challengePending) setChallengePending(false);
     });
 
-    logoutBtn?.addEventListener('click', () => {
+    logoutBtn?.addEventListener('click', async () => {
+      const activeToken = portalToken;
       portalToken = '';
       setChallengePending(false);
       setSignedIn(false);
@@ -507,6 +593,16 @@
         countPill.classList.remove('is-ok');
       }
       renderEmptyRow('Authenticate above to list and download ML-DSA-87 signed licenses for your tenant.');
+      if (activeToken && liveBilling) {
+        try {
+          await fetch(`${apiBase}/v1/billing/portal/logout`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${activeToken}` }
+          });
+        } catch {
+          // Local session is already cleared; ignore network errors during best-effort revocation.
+        }
+      }
     });
 
     refreshBtn?.addEventListener('click', loadPortalLicenses);

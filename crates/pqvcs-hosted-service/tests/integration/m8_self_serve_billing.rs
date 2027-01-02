@@ -16,9 +16,9 @@ use pqvcs_hosted_service::appliance::{
 };
 use pqvcs_hosted_service::billing::{
     compute_stripe_signature, BillingConfig, BillingError, BillingService, CheckoutRequest,
-    CheckoutSessionResult, IssuedLicenseRecord, PilotTrialRequest, PortalAuthRequest,
-    PortalAuthResult, PortalEmailSender, PortalSessionResult, StripeCheckoutParams, StripeClient,
-    WebhookOutcome, TEAM_PRICE_PER_SEAT_MONTHLY_USD,
+    CheckoutSessionResult, IssuedLicenseRecord, PilotChallengeRequest, PilotTrialRequest,
+    PortalAuthRequest, PortalAuthResult, PortalEmailSender, PortalSessionResult,
+    StripeCheckoutParams, StripeClient, WebhookOutcome, TEAM_PRICE_PER_SEAT_MONTHLY_USD,
 };
 use pqvcs_hosted_service::license::{
     current_time_ms, ApplianceLicensePayload, EnterpriseEntitlement, LicenseError, LicenseTier,
@@ -90,6 +90,11 @@ impl StripeClient for MockStripeClient {
         &self,
         params: &StripeCheckoutParams,
     ) -> Result<(String, String), BillingError> {
+        assert!(
+            !params.success_url.contains("tenant="),
+            "checkout success_url must not leak tenant_id_hex: {}",
+            params.success_url
+        );
         let sid = format!("cs_test_{}_{}", params.tenant_id_hex, params.quantity);
         let url = format!("https://checkout.stripe.com/c/pay/{sid}");
         Ok((sid, url))
@@ -364,10 +369,30 @@ fn automated_pilot_work_email_validation_and_rate_limiting() {
     let issuer = ml_dsa_keypair();
     let issuer_pub = issuer.public().clone();
     let cfg = BillingConfig::new("whsec_x", "price_x", "portal_x");
-    let svc = BillingService::new(cfg, issuer, MockStripeClient).expect("init service");
+    let emails = Arc::new(CaptureEmailSender::default());
+    let svc = BillingService::with_email_sender(
+        cfg,
+        issuer,
+        MockStripeClient,
+        Arc::clone(&emails) as Arc<dyn PortalEmailSender>,
+    )
+    .expect("init service");
     let now_ms = current_time_ms();
+    let now_secs = now_ms / 1000;
 
-    // Consumer email domains rejected for automated Pilot issuance.
+    // Consumer email domains rejected for automated Pilot challenge and issuance.
+    let rejected_challenge = svc.request_pilot_challenge(
+        PilotChallengeRequest {
+            work_email: "dev@mailinator.com".to_owned(),
+            tenant_id_hex: TENANT_A_HEX.to_owned(),
+            organization: "Acme".to_owned(),
+        },
+        now_secs,
+    );
+    assert!(matches!(
+        rejected_challenge,
+        Err(BillingError::InvalidRequest(_))
+    ));
     let rejected = svc.issue_pilot_license(
         PilotTrialRequest {
             work_email: "dev@mailinator.com".to_owned(),
@@ -375,12 +400,23 @@ fn automated_pilot_work_email_validation_and_rate_limiting() {
             max_seats: 10,
             max_repos: 10,
             organization: "Acme".to_owned(),
+            challenge_code: "00000000000000000000000000000000".to_owned(),
         },
         now_ms,
     );
     assert!(matches!(rejected, Err(BillingError::InvalidRequest(_))));
 
-    // Valid work email receives a 30-day ML-DSA-87 Pilot license.
+    // Valid work email completes verification challenge and receives a 30-day ML-DSA-87 Pilot license.
+    svc.request_pilot_challenge(
+        PilotChallengeRequest {
+            work_email: "ops@acme.example".to_owned(),
+            tenant_id_hex: TENANT_A_HEX.to_owned(),
+            organization: "Acme Corp".to_owned(),
+        },
+        now_secs,
+    )
+    .expect("request pilot challenge");
+    let code = emails.last_code();
     let pilot = svc
         .issue_pilot_license(
             PilotTrialRequest {
@@ -389,6 +425,7 @@ fn automated_pilot_work_email_validation_and_rate_limiting() {
                 max_seats: 15,
                 max_repos: 20,
                 organization: "Acme Corp".to_owned(),
+                challenge_code: code,
             },
             now_ms,
         )
@@ -410,6 +447,7 @@ fn automated_pilot_work_email_validation_and_rate_limiting() {
             max_seats: 10,
             max_repos: 10,
             organization: "Acme Corp".to_owned(),
+            challenge_code: "00000000000000000000000000000000".to_owned(),
         },
         now_ms + 5000,
     );

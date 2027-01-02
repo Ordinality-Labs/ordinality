@@ -26,6 +26,7 @@ pub(super) fn serialize_snapshot(snapshot: &BillingSnapshot) -> Value {
                 "max_seats": c.max_seats,
                 "max_repos": c.max_repos,
                 "latest_license_id": c.latest_license_id,
+                "session_version": c.session_version,
             })
         })
         .collect();
@@ -33,16 +34,12 @@ pub(super) fn serialize_snapshot(snapshot: &BillingSnapshot) -> Value {
     let portal_challenges: Vec<Value> = snapshot
         .portal_challenges
         .values()
-        .map(|c| {
-            json!({
-                "tenant_id_hex": c.tenant_id_hex,
-                "billing_email": c.billing_email,
-                "code_mac_hex": c.code_mac_hex,
-                "issued_at_secs": c.issued_at_secs,
-                "expires_at_secs": c.expires_at_secs,
-                "failed_attempts": c.failed_attempts,
-            })
-        })
+        .map(challenge_to_json)
+        .collect();
+    let pilot_challenges: Vec<Value> = snapshot
+        .pilot_challenges
+        .values()
+        .map(challenge_to_json)
         .collect();
     json!({
         "schema": "pqvcs/billing-state/v1",
@@ -53,6 +50,18 @@ pub(super) fn serialize_snapshot(snapshot: &BillingSnapshot) -> Value {
         "customers": customers,
         "licenses": licenses,
         "portal_challenges": portal_challenges,
+        "pilot_challenges": pilot_challenges,
+    })
+}
+
+fn challenge_to_json(c: &PortalChallengeRecord) -> Value {
+    json!({
+        "tenant_id_hex": c.tenant_id_hex,
+        "billing_email": c.billing_email,
+        "code_mac_hex": c.code_mac_hex,
+        "issued_at_secs": c.issued_at_secs,
+        "expires_at_secs": c.expires_at_secs,
+        "failed_attempts": c.failed_attempts,
     })
 }
 
@@ -127,6 +136,10 @@ fn deserialize_state(bytes: &[u8]) -> Result<BillingState, BillingError> {
                     max_seats: item.get("max_seats").and_then(Value::as_u64).unwrap_or(1),
                     max_repos: item.get("max_repos").and_then(Value::as_u64).unwrap_or(1),
                     latest_license_id: latest.to_owned(),
+                    session_version: item
+                        .get("session_version")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
                 });
             }
         }
@@ -140,34 +153,45 @@ fn deserialize_state(bytes: &[u8]) -> Result<BillingState, BillingError> {
     }
     if let Some(arr) = val.get("portal_challenges").and_then(Value::as_array) {
         for item in arr {
-            if let (Some(tenant), Some(email), Some(mac)) = (
-                item.get("tenant_id_hex").and_then(Value::as_str),
-                item.get("billing_email").and_then(Value::as_str),
-                item.get("code_mac_hex").and_then(Value::as_str),
-            ) {
-                state.portal_challenges.insert(
-                    tenant.to_owned(),
-                    PortalChallengeRecord {
-                        tenant_id_hex: tenant.to_owned(),
-                        billing_email: email.to_owned(),
-                        code_mac_hex: mac.to_owned(),
-                        issued_at_secs: item
-                            .get("issued_at_secs")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0),
-                        expires_at_secs: item
-                            .get("expires_at_secs")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0),
-                        failed_attempts: item
-                            .get("failed_attempts")
-                            .and_then(Value::as_u64)
-                            .and_then(|v| u32::try_from(v).ok())
-                            .unwrap_or(0),
-                    },
-                );
+            if let Some(rec) = challenge_from_json(item) {
+                state
+                    .portal_challenges
+                    .insert(rec.tenant_id_hex.clone(), rec);
+            }
+        }
+    }
+    if let Some(arr) = val.get("pilot_challenges").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(rec) = challenge_from_json(item) {
+                state
+                    .pilot_challenges
+                    .insert(rec.tenant_id_hex.clone(), rec);
             }
         }
     }
     Ok(state)
+}
+
+fn challenge_from_json(item: &Value) -> Option<PortalChallengeRecord> {
+    let tenant = item.get("tenant_id_hex").and_then(Value::as_str)?;
+    let email = item.get("billing_email").and_then(Value::as_str)?;
+    let mac = item.get("code_mac_hex").and_then(Value::as_str)?;
+    Some(PortalChallengeRecord {
+        tenant_id_hex: tenant.to_owned(),
+        billing_email: email.to_owned(),
+        code_mac_hex: mac.to_owned(),
+        issued_at_secs: item
+            .get("issued_at_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        expires_at_secs: item
+            .get("expires_at_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        failed_attempts: item
+            .get("failed_attempts")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0),
+    })
 }
