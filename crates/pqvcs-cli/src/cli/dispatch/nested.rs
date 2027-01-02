@@ -693,7 +693,7 @@ impl NestedChild {
             Self::AgentReview => {
                 "Interactively review hunks from a finished agent run and optionally save"
             }
-            Self::AgentCheckpoint => "Create or list named checkpoints for an agent run",
+            Self::AgentCheckpoint => "Create, list, show, or diff named checkpoints for an agent run",
             Self::AgentRollback => "Roll back an agent run to a named checkpoint or run start",
             Self::AgentCompare => "Compare two or more recorded agent runs side by side",
             Self::AgentPromote => "Promote a finished winning agent run into the current workspace",
