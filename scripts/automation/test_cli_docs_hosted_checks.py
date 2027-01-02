@@ -176,6 +176,63 @@ class CliDocsHostedChecksTests(unittest.TestCase):
             self.assertTrue(any("## Hosted State (Redacted, Local-Only)" in e for e in errs), errs)
             self.assertTrue(any("`credentials_valid`" in e for e in errs), errs)
 
+    def test_agent_checkpoint_and_mcp_parity_catches_omissions(self) -> None:
+        cp_subs = {name: _make_cmd_spec(name) for name in ("list", "show", "diff")}
+        commands = {
+            "agent": parity.CommandFlagsSpec(
+                "agent",
+                False,
+                {},
+                {"checkpoint": parity.CommandFlagsSpec("checkpoint", False, {}, cp_subs)},
+            )
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            m2 = tmp_root / "docs" / "m2" / "README.md"
+            aw = tmp_root / "docs" / "guides" / "agent-workflows.md"
+            ts = tmp_root / "sidecars" / "ord-mcp" / "src" / "toolsets.rs"
+            for p in (m2, aw, ts):
+                p.parent.mkdir(parents=True, exist_ok=True)
+
+            good_m2 = (
+                "`ord agent checkpoint list`, `ord agent checkpoint show`, "
+                "`ord agent checkpoint diff`\n"
+            )
+            good_aw = (
+                "`ord agent checkpoint list`, `ord agent checkpoint show`, "
+                "`ord agent checkpoint diff`\n"
+                "`ord_agent_checkpoint_list`, `ord_agent_checkpoint_show`, "
+                "`ord_agent_checkpoint_diff`\n"
+            )
+            ts.write_text(
+                'pub const AGENT_TOOLS: &[&str] = &[\n'
+                '    "ord_agent_checkpoint_list",\n'
+                '    "ord_agent_checkpoint_show",\n'
+                '    "ord_agent_checkpoint_diff",\n'
+                '];\n',
+                encoding="utf-8",
+            )
+            m2.write_text(good_m2, encoding="utf-8")
+            aw.write_text(good_aw, encoding="utf-8")
+
+            self.assertEqual(
+                drift.check_agent_checkpoint_and_mcp_parity(tmp_root, commands=commands),
+                [],
+            )
+
+            m2.write_text(good_m2.replace("`ord agent checkpoint show`", ""), encoding="utf-8")
+            aw.write_text(
+                good_aw.replace("`ord agent checkpoint diff`", "")
+                .replace("`ord_agent_checkpoint_show`", "")
+                .replace("`ord_agent_checkpoint_diff`", ""),
+                encoding="utf-8",
+            )
+            errors = drift.check_agent_checkpoint_and_mcp_parity(tmp_root, commands=commands)
+            self.assertTrue(any("ord agent checkpoint show" in e and "docs/m2/README.md" in e for e in errors), errors)
+            self.assertTrue(any("ord agent checkpoint diff" in e and "docs/guides/agent-workflows.md" in e for e in errors), errors)
+            self.assertTrue(any("ord_agent_checkpoint_show" in e for e in errors), errors)
+            self.assertTrue(any("ord_agent_checkpoint_diff" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()
