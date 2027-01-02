@@ -374,6 +374,151 @@ class PublishShardWeightsReportingTest(unittest.TestCase):
         self.assertIn("`true`", summary)
         self.assertNotIn("Close and reopen", summary)
 
+    def test_pr_create_403_preserves_branch_and_creates_deduplicated_tracking_issue(self) -> None:
+        calls: list[list[str]] = []
+
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            _ = env
+            cmd_list = list(cmd)
+            calls.append(cmd_list)
+            if cmd_list[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            if cmd_list[:2] == ["git", "ls-remote"] or cmd_list[:3] == ["gh", "pr", "list"]:
+                return _completed(cmd, stdout="")
+            if cmd_list[:3] == ["gh", "pr", "create"]:
+                return _completed(
+                    cmd,
+                    returncode=1,
+                    stderr="HTTP 403: GitHub Actions is not permitted to create or approve pull requests.",
+                )
+            if cmd_list[:3] == ["gh", "issue", "list"]:
+                return _completed(cmd, stdout="[]")
+            if cmd_list[:3] == ["gh", "issue", "create"]:
+                return _completed(
+                    cmd,
+                    stdout="https://github.com/Ordinality-Labs/ordinality/issues/8101\n",
+                )
+            return _completed(cmd)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            action = publish_mod.publish_shard_weights_pr(
+                manifest=".config/windows-shard-weights.json",
+                branch="chore/refresh-windows-shard-weights",
+                commit_message="chore(ci): refresh windows shard weights",
+                pr_title="chore(ci): refresh Windows shard weights (max drift 38.874s)",
+                pr_body="Automated refresh summary",
+                repo="Ordinality-Labs/ordinality",
+                github_token="ghs_job_token",
+                drift_report="/tmp/windows-shard-weights-drift.json",
+                artifact_name="windows-shard-weights-refresh",
+                github_output=self.gh_output,
+                github_step_summary=self.gh_summary,
+                preserve_branch_on_pr_403=True,
+                create_fallback_issue=True,
+                run_url="https://github.com/Ordinality-Labs/ordinality/actions/runs/53307257970",
+                runner=runner,
+                base_env={},
+            )
+
+        self.assertEqual(action, "artifact_fallback")
+        self.assertFalse(any("--delete" in cmd for cmd in calls))
+        outputs = self._parse_outputs()
+        self.assertEqual(outputs["fallback_artifacts"], "true")
+        self.assertEqual(outputs["branch_preserved"], "true")
+        self.assertEqual(
+            outputs["compare_url"],
+            "https://github.com/Ordinality-Labs/ordinality/compare/main...chore/refresh-windows-shard-weights?expand=1",
+        )
+        self.assertEqual(outputs["issue_action"], "created")
+        self.assertEqual(
+            outputs["issue_url"],
+            "https://github.com/Ordinality-Labs/ordinality/issues/8101",
+        )
+        self.assertEqual(outputs["issue_number"], "8101")
+
+        issue_create_cmd = [cmd for cmd in calls if cmd[:3] == ["gh", "issue", "create"]][0]
+        issue_body = issue_create_cmd[issue_create_cmd.index("--body") + 1]
+        for needle in (
+            "<!-- ordinality-shard-weights-drift:chore/refresh-windows-shard-weights -->",
+            "compare/main...chore/refresh-windows-shard-weights?expand=1",
+            "windows-shard-weights-refresh",
+            "53307257970",
+            "SHARD_WEIGHTS_TOKEN",
+        ):
+            self.assertIn(needle, issue_body)
+
+        summary = self.gh_summary.read_text(encoding="utf-8")
+        self.assertIn("Preserved pushed remote branch", summary)
+        self.assertIn("[#8101](https://github.com/Ordinality-Labs/ordinality/issues/8101)", summary)
+
+    def test_pr_create_403_updates_existing_deduplicated_tracking_issue(self) -> None:
+        calls: list[list[str]] = []
+        marker = "<!-- ordinality-shard-weights-drift:chore/refresh-windows-shard-weights -->"
+
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            _ = env
+            cmd_list = list(cmd)
+            calls.append(cmd_list)
+            if cmd_list[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            if cmd_list[:2] == ["git", "ls-remote"] or cmd_list[:3] == ["gh", "pr", "list"]:
+                return _completed(cmd, stdout="")
+            if cmd_list[:3] == ["gh", "pr", "create"]:
+                return _completed(
+                    cmd,
+                    returncode=1,
+                    stderr="HTTP 403: GitHub Actions is not permitted to create or approve pull requests.",
+                )
+            if cmd_list[:3] == ["gh", "issue", "list"]:
+                return _completed(
+                    cmd,
+                    stdout=json.dumps(
+                        [
+                            {"number": 900, "body": "unrelated issue", "url": "https://github.com/Ordinality-Labs/ordinality/issues/900"},
+                            {"number": 8105, "body": f"{marker}\nnewer dup", "url": "https://github.com/Ordinality-Labs/ordinality/issues/8105"},
+                            {"number": 8101, "body": f"{marker}\nexisting tracker", "url": "https://github.com/Ordinality-Labs/ordinality/issues/8101"},
+                        ]
+                    ),
+                )
+            return _completed(cmd)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            action = publish_mod.publish_shard_weights_pr(
+                manifest=".config/windows-shard-weights.json",
+                branch="chore/refresh-windows-shard-weights",
+                commit_message="chore(ci): refresh windows shard weights",
+                pr_title="chore(ci): refresh Windows shard weights (max drift 38.874s)",
+                pr_body="Updated refresh summary",
+                repo="Ordinality-Labs/ordinality",
+                github_token="ghs_job_token",
+                artifact_name="windows-shard-weights-refresh",
+                github_output=self.gh_output,
+                github_step_summary=self.gh_summary,
+                preserve_branch_on_pr_403=True,
+                create_fallback_issue=True,
+                runner=runner,
+                base_env={},
+            )
+
+        self.assertEqual(action, "artifact_fallback")
+        self.assertFalse(any(cmd[:3] == ["gh", "issue", "create"] for cmd in calls))
+        edit_cmds = [cmd for cmd in calls if cmd[:3] == ["gh", "issue", "edit"]]
+        self.assertEqual(len(edit_cmds), 1)
+        self.assertEqual(edit_cmds[0][3], "8101")
+        outputs = self._parse_outputs()
+        self.assertEqual(outputs["issue_action"], "updated")
+        self.assertEqual(outputs["issue_number"], "8101")
+        self.assertEqual(
+            outputs["issue_url"],
+            "https://github.com/Ordinality-Labs/ordinality/issues/8101",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

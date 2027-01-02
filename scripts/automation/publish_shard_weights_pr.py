@@ -14,19 +14,24 @@ from __future__ import annotations
 import argparse
 import base64
 import os
-import re
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+try:
+    from scripts.automation import publish_shard_weights_fallback as fallback_mod
+except ModuleNotFoundError:
+    import publish_shard_weights_fallback as fallback_mod  # type: ignore[no-redef]
+
 BOT_GIT_NAME = "github-actions[bot]"
 BOT_GIT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 DEFAULT_GITHUB_SERVER_URL = "https://github.com"
 GITHUB_TOKEN_PR_NOTE = (
     "Note: This pull request was opened with the default `GITHUB_TOKEN` because "
-    "`SHARD_WEIGHTS_APP_ID` / `SHARD_WEIGHTS_APP_PRIVATE_KEY` are not configured. "
+    "`SHARD_WEIGHTS_APP_ID` / `SHARD_WEIGHTS_APP_PRIVATE_KEY` and `SHARD_WEIGHTS_TOKEN` "
+    "are not configured. "
     "GitHub Actions prevents pull requests created with `GITHUB_TOKEN` from "
     "triggering `pull_request` workflows. To run the required status checks from "
     "ruleset `29454572` (`check (linux)`, `check (windows)`, `Gitleaks secret scan`, "
@@ -99,6 +104,7 @@ def preflight_pr_permission(
     app_token: str,
     github_token: str,
     *,
+    pat_token: str = "",
     runner: CommandRunner = _default_runner,
     base_env: Mapping[str, str] | None = None,
 ) -> PreflightResult:
@@ -112,6 +118,21 @@ def preflight_pr_permission(
             reason="Scoped GitHub App installation token minted.",
         )
 
+    if pat_token.strip():
+        if not repo.strip():
+            return PreflightResult(
+                can_publish=False,
+                token="",
+                token_source="pat",
+                reason="GITHUB_REPOSITORY is unset; cannot publish pull requests.",
+            )
+        return PreflightResult(
+            can_publish=True,
+            token=pat_token.strip(),
+            token_source="pat",
+            reason="Repository PAT secret SHARD_WEIGHTS_TOKEN configured.",
+        )
+
     fallback_token = github_token.strip()
     if not fallback_token:
         return PreflightResult(
@@ -119,8 +140,9 @@ def preflight_pr_permission(
             token="",
             token_source="none",
             reason=(
-                "No GitHub App token was minted (SHARD_WEIGHTS_APP_ID / "
-                "SHARD_WEIGHTS_APP_PRIVATE_KEY unset) and GITHUB_TOKEN is empty."
+                "No GitHub App token (SHARD_WEIGHTS_APP_ID / "
+                "SHARD_WEIGHTS_APP_PRIVATE_KEY) or SHARD_WEIGHTS_TOKEN was provided "
+                "and GITHUB_TOKEN is empty."
             ),
         )
 
@@ -137,8 +159,8 @@ def preflight_pr_permission(
         token=fallback_token,
         token_source="github_token",
         reason=(
-            "No GitHub App token was minted; attempting PR publication with "
-            "job-scoped GITHUB_TOKEN."
+            "No GitHub App token or SHARD_WEIGHTS_TOKEN was configured; attempting "
+            "PR publication with job-scoped GITHUB_TOKEN."
         ),
     )
 
@@ -190,72 +212,30 @@ def _append_remediation_summary(
     drift_report: str | None,
     artifact_name: str | None,
     branch_status: str | None = None,
+    compare_url: str = "",
+    issue_result: fallback_mod.FallbackIssueResult | None = None,
+    run_url: str = "",
 ) -> None:
-    if summary_path is None:
-        return
-    manifests = [manifest] if isinstance(manifest, str) else list(manifest)
-    manifest_display = ", ".join(f"`{item}`" for item in manifests)
-    branch_note = (
-        branch_status
-        if branch_status is not None
-        else f"Skipped pushing `{branch}` so no orphaned remote branch was created."
+    fallback_mod.append_remediation_summary(
+        summary_path,
+        manifest=manifest,
+        branch=branch,
+        reason=reason,
+        drift_report=drift_report,
+        artifact_name=artifact_name,
+        branch_status=branch_status,
+        compare_url=compare_url,
+        issue_result=issue_result,
+        run_url=run_url,
     )
-    summary_path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [
-        "### Shard Weights PR Publication Skipped (Artifact Fallback)",
-        "",
-        f"- **Reason:** {reason}",
-        f"- **Branch protection:** {branch_note}",
-        f"- **Updated manifest:** {manifest_display}",
-    ]
-    if drift_report:
-        lines.append(f"- **Drift report:** `{drift_report}`")
-    if artifact_name:
-        lines.append(f"- **Uploaded artifact:** `{artifact_name}`")
-    lines.extend(
-        [
-            "",
-            "#### Enable automated shard weight pull requests",
-            "",
-            "1. Install a GitHub App on this repository with least-privilege permissions: "
-            "`contents: write` and `pull-requests: write`.",
-            "2. Configure repository secrets `SHARD_WEIGHTS_APP_ID` and "
-            "`SHARD_WEIGHTS_APP_PRIVATE_KEY` so automated PRs trigger required "
-            "`pull_request` workflows automatically.",
-            "3. Or enable **Allow GitHub Actions to create and approve pull requests** in "
-            "repository settings (**Settings -> Actions -> General -> Workflow permissions**) "
-            "so job-scoped `GITHUB_TOKEN` publication succeeds (close and reopen `GITHUB_TOKEN` "
-            "PRs to trigger ruleset `29454572` checks).",
-            "4. Re-run `.github/workflows/refresh-windows-shard-weights.yml`.",
-            "",
-        ]
-    )
-    with summary_path.open("a", encoding="utf-8") as fh:
-        fh.write("\n".join(lines))
 
 
-def _extract_pr_url(
-    stdout: str,
-    *,
-    server_url: str,
-    repo: str,
-    pr_number: str = "",
-) -> str:
-    for line in (stdout or "").splitlines():
-        match = re.search(r"https?://\S+/pull/\d+", line.strip())
-        if match:
-            return match.group(0)
-    if pr_number.strip() and repo.strip():
-        clean_server = (server_url or DEFAULT_GITHUB_SERVER_URL).rstrip("/")
-        return f"{clean_server}/{repo.strip()}/pull/{pr_number.strip()}"
-    return ""
+def _extract_pr_url(stdout: str, *, server_url: str, repo: str, pr_number: str = "") -> str:
+    return fallback_mod.extract_pr_url(stdout, server_url=server_url, repo=repo, pr_number=pr_number)
 
 
 def _extract_pr_number(pr_url: str, fallback_number: str = "") -> str:
-    if fallback_number.strip():
-        return fallback_number.strip()
-    match = re.search(r"/pull/(\d+)\b", pr_url or "")
-    return match.group(1) if match else ""
+    return fallback_mod.extract_pr_number(pr_url, fallback_number)
 
 
 def _append_publish_summary(
@@ -268,30 +248,15 @@ def _append_publish_summary(
     pr_url: str,
     pr_number: str,
 ) -> None:
-    if summary_path is None:
-        return
-    manifest_display = ", ".join(f"`{item}`" for item in manifests)
-    checks_auto = token_source == "github_app"
-    pr_ref = f"[#{pr_number}]({pr_url})" if pr_url and pr_number else (pr_url or (f"#{pr_number}" if pr_number else f"`{branch}`"))
-    summary_path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [
-        "### Shard Weights PR Published",
-        "",
-        f"- **Action:** `{pr_action}`",
-        f"- **Pull request:** {pr_ref}",
-        f"- **Branch:** `{branch}`",
-        f"- **Updated manifest:** {manifest_display}",
-        f"- **Credential source:** `{token_source}`",
-        f"- **Required checks auto-triggered:** `{'true' if checks_auto else 'false'}`",
-    ]
-    if not checks_auto:
-        lines.append(
-            "- **Next step:** Close and reopen this PR to trigger ruleset `29454572` checks "
-            "(or configure `SHARD_WEIGHTS_APP_ID` and `SHARD_WEIGHTS_APP_PRIVATE_KEY` for automatic triggering)."
-        )
-    lines.append("")
-    with summary_path.open("a", encoding="utf-8") as fh:
-        fh.write("\n".join(lines))
+    fallback_mod.append_publish_summary(
+        summary_path,
+        pr_action=pr_action,
+        manifests=manifests,
+        branch=branch,
+        token_source=token_source,
+        pr_url=pr_url,
+        pr_number=pr_number,
+    )
 
 
 def _record_artifact_fallback(
@@ -305,18 +270,30 @@ def _record_artifact_fallback(
     github_output: Path | None,
     github_step_summary: Path | None,
     branch_status: str | None = None,
+    branch_preserved: bool = False,
+    compare_url: str = "",
+    issue_result: fallback_mod.FallbackIssueResult | None = None,
+    run_url: str = "",
 ) -> str:
     msg = f"PR publication fell back to artifacts for {manifest_label}: {reason}"
     print(msg)
     print(f"::warning title=Shard weights PR publication fallback::{msg}")
-    _append_github_output(
-        github_output,
-        {
-            "published": "false",
-            "fallback_artifacts": "true",
-            "pr_action": "artifact_fallback",
-        },
-    )
+    outputs: dict[str, str] = {
+        "published": "false",
+        "fallback_artifacts": "true",
+        "pr_action": "artifact_fallback",
+    }
+    if branch_preserved:
+        outputs["branch_preserved"] = "true"
+    if compare_url:
+        outputs["compare_url"] = compare_url
+    if issue_result is not None and issue_result.action != "skipped":
+        outputs["issue_action"] = issue_result.action
+        if issue_result.issue_url:
+            outputs["issue_url"] = issue_result.issue_url
+        if issue_result.issue_number:
+            outputs["issue_number"] = issue_result.issue_number
+    _append_github_output(github_output, outputs)
     _append_remediation_summary(
         github_step_summary,
         manifest=manifests,
@@ -325,6 +302,9 @@ def _record_artifact_fallback(
         drift_report=drift_report,
         artifact_name=artifact_name,
         branch_status=branch_status,
+        compare_url=compare_url,
+        issue_result=issue_result,
+        run_url=run_url,
     )
     return "artifact_fallback"
 
@@ -336,22 +316,11 @@ def _cleanup_newly_pushed_branch(
     runner: CommandRunner,
     push_env: Mapping[str, str],
 ) -> str:
-    if not created_remote_branch:
-        return (
-            f"Left pre-existing remote branch `{branch}` in place after pull request "
-            "publication was denied."
-        )
-    delete_proc = runner(["git", "push", "origin", "--delete", branch], push_env)
-    if delete_proc.returncode == 0:
-        return (
-            f"Deleted newly pushed remote branch `{branch}` after pull request "
-            "publication was denied so no orphaned branch remains."
-        )
-    detail = (delete_proc.stderr or delete_proc.stdout or "").strip()
-    suffix = f" ({detail})" if detail else ""
-    return (
-        f"Attempted to delete newly pushed remote branch `{branch}` after pull request "
-        f"publication was denied, but deletion failed{suffix}; verify remote cleanup."
+    return fallback_mod.cleanup_newly_pushed_branch(
+        branch=branch,
+        created_remote_branch=created_remote_branch,
+        runner=runner,
+        push_env=push_env,
     )
 
 
@@ -378,12 +347,16 @@ def publish_shard_weights_pr(
     repo: str,
     base_branch: str = "main",
     app_token: str = "",
+    pat_token: str = "",
     github_token: str = "",
     drift_report: str | None = None,
     artifact_name: str | None = None,
     github_output: Path | None = None,
     github_step_summary: Path | None = None,
     server_url: str = DEFAULT_GITHUB_SERVER_URL,
+    preserve_branch_on_pr_403: bool = False,
+    create_fallback_issue: bool = False,
+    run_url: str = "",
     runner: CommandRunner = _default_runner,
     base_env: Mapping[str, str] | None = None,
 ) -> str:
@@ -409,6 +382,7 @@ def publish_shard_weights_pr(
     preflight = preflight_pr_permission(
         repo=repo,
         app_token=app_token,
+        pat_token=pat_token,
         github_token=github_token,
         runner=runner,
         base_env=base_env,
@@ -581,25 +555,62 @@ def publish_shard_weights_pr(
         if create_proc.returncode != 0:
             detail = (create_proc.stderr or create_proc.stdout or "").strip()
             if _is_http_403_error(create_proc):
-                branch_status = _cleanup_newly_pushed_branch(
-                    branch=branch,
-                    created_remote_branch=created_remote_branch,
-                    runner=runner,
-                    push_env=push_env,
+                reason = (
+                    f"Pull request creation was denied by repository policy "
+                    f"({detail or 'HTTP 403'})."
                 )
+                compare_url = ""
+                branch_preserved = False
+                if preserve_branch_on_pr_403:
+                    branch_preserved = True
+                    compare_url = fallback_mod.build_compare_url(
+                        server_url=server_url,
+                        repo=repo,
+                        base_branch=base_branch,
+                        branch=branch,
+                    )
+                    branch_status = (
+                        f"Preserved pushed remote branch `{branch}` for manual PR creation."
+                    )
+                else:
+                    branch_status = _cleanup_newly_pushed_branch(
+                        branch=branch,
+                        created_remote_branch=created_remote_branch,
+                        runner=runner,
+                        push_env=push_env,
+                    )
+                issue_result: fallback_mod.FallbackIssueResult | None = None
+                if create_fallback_issue:
+                    issue_token = github_token.strip() or preflight.token
+                    issue_env = build_gh_env(issue_token, base_env=base_env)
+                    issue_result = fallback_mod.reconcile_fallback_issue(
+                        repo=repo,
+                        branch=branch,
+                        manifests=manifests,
+                        issue_title=pr_title,
+                        pr_body=pr_body,
+                        reason=reason,
+                        compare_url=compare_url,
+                        artifact_name=artifact_name,
+                        run_url=run_url,
+                        server_url=server_url,
+                        runner=runner,
+                        gh_env=issue_env,
+                    )
                 return _record_artifact_fallback(
                     manifest_label=manifest_label,
                     manifests=manifests,
                     branch=branch,
-                    reason=(
-                        f"Pull request creation was denied by repository policy "
-                        f"({detail or 'HTTP 403'})."
-                    ),
+                    reason=reason,
                     drift_report=drift_report,
                     artifact_name=artifact_name,
                     github_output=github_output,
                     github_step_summary=github_step_summary,
                     branch_status=branch_status,
+                    branch_preserved=branch_preserved,
+                    compare_url=compare_url,
+                    issue_result=issue_result,
+                    run_url=run_url,
                 )
             raise RuntimeError(
                 f"Command failed ({create_proc.returncode}): {' '.join(create_cmd)}\n{detail}"
@@ -612,7 +623,7 @@ def publish_shard_weights_pr(
         )
         pr_number = _extract_pr_number(pr_url)
 
-    checks_auto = preflight.token_source == "github_app"
+    checks_auto = preflight.token_source in ("github_app", "pat")
     pr_display = pr_url or (f"#{pr_number}" if pr_number else branch)
     print(
         f"Published shard weights PR ({pr_action}): {pr_display} "
@@ -706,6 +717,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to GITHUB_STEP_SUMMARY file.",
     )
     parser.add_argument(
+        "--preserve-branch-on-pr-403",
+        action="store_true",
+        help="Keep the pushed remote branch when PR creation fails with HTTP 403.",
+    )
+    parser.add_argument(
+        "--fallback-issue",
+        action="store_true",
+        help="Create or update a single deduplicated tracking issue on PR creation HTTP 403.",
+    )
+    parser.add_argument(
+        "--run-url",
+        default="",
+        help="Optional workflow run URL to link artifacts in fallback summaries/issues.",
+    )
+    parser.add_argument(
         "--fail-on-fallback",
         action="store_true",
         help="Exit non-zero if PR publication falls back to artifact upload.",
@@ -736,12 +762,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             repo=args.repo,
             base_branch=args.base,
             app_token=os.environ.get("APP_TOKEN", ""),
+            pat_token=os.environ.get("PAT_TOKEN", "") or os.environ.get("SHARD_WEIGHTS_TOKEN", ""),
             github_token=os.environ.get("GITHUB_TOKEN", ""),
             drift_report=args.drift_report,
             artifact_name=args.artifact_name,
             github_output=github_output,
             github_step_summary=github_step_summary,
             server_url=os.environ.get("GITHUB_SERVER_URL", DEFAULT_GITHUB_SERVER_URL),
+            preserve_branch_on_pr_403=args.preserve_branch_on_pr_403,
+            create_fallback_issue=args.fallback_issue,
+            run_url=args.run_url,
         )
     except RuntimeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

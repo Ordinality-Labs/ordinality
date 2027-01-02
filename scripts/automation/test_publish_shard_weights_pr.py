@@ -442,55 +442,11 @@ class PublishShardWeightsPrTest(unittest.TestCase):
                 ["git", "config", "user.email", mod.BOT_GIT_EMAIL],
                 ["git", "checkout", "-B", "chore/refresh-windows-shard-weights"],
                 ["git", "add", ".config/windows-shard-weights.json"],
-                [
-                    "git",
-                    "commit",
-                    "-m",
-                    "chore(ci): refresh windows shard weights from recent main JUnit runs",
-                ],
-                [
-                    "git",
-                    "ls-remote",
-                    "--heads",
-                    "origin",
-                    "chore/refresh-windows-shard-weights",
-                ],
-                [
-                    "git",
-                    "push",
-                    "origin",
-                    "HEAD:refs/heads/chore/refresh-windows-shard-weights",
-                ],
-                [
-                    "gh",
-                    "pr",
-                    "list",
-                    "--repo",
-                    "Ordinality-Labs/ordinality",
-                    "--head",
-                    "chore/refresh-windows-shard-weights",
-                    "--state",
-                    "open",
-                    "--json",
-                    "number",
-                    "--jq",
-                    '.[0].number // ""',
-                ],
-                [
-                    "gh",
-                    "pr",
-                    "create",
-                    "--repo",
-                    "Ordinality-Labs/ordinality",
-                    "--base",
-                    "main",
-                    "--head",
-                    "chore/refresh-windows-shard-weights",
-                    "--title",
-                    "chore(ci): refresh Windows shard weights (max drift 12.5s)",
-                    "--body",
-                    "Automated refresh body",
-                ],
+                ["git", "commit", "-m", "chore(ci): refresh windows shard weights from recent main JUnit runs"],
+                ["git", "ls-remote", "--heads", "origin", "chore/refresh-windows-shard-weights"],
+                ["git", "push", "origin", "HEAD:refs/heads/chore/refresh-windows-shard-weights"],
+                ["gh", "pr", "list", "--repo", "Ordinality-Labs/ordinality", "--head", "chore/refresh-windows-shard-weights", "--state", "open", "--json", "number", "--jq", '.[0].number // ""'],
+                ["gh", "pr", "create", "--repo", "Ordinality-Labs/ordinality", "--base", "main", "--head", "chore/refresh-windows-shard-weights", "--title", "chore(ci): refresh Windows shard weights (max drift 12.5s)", "--body", "Automated refresh body"],
             ],
         )
 
@@ -672,12 +628,17 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             3,
         )
         self.assertEqual(
+            text.count("PAT_TOKEN: ${{ secrets.SHARD_WEIGHTS_TOKEN }}"),
+            3,
+        )
+        self.assertEqual(
             text.count("steps.publish.outputs.fallback_artifacts == 'true'"),
             6,
         )
-        self.assertIn("Alert and fail on Windows PR publication fallback", text)
-        self.assertIn("Alert and fail on Linux PR publication fallback", text)
-        self.assertIn("Alert and fail on macOS PR publication fallback", text)
+        self.assertIn("Warn and summarize Windows PR publication fallback", text)
+        self.assertIn("Warn and summarize Linux PR publication fallback", text)
+        self.assertIn("Warn and summarize macOS PR publication fallback", text)
+        self.assertNotIn("exit 1", text)
 
         # Execute the embedded bash gate snippet for all 4 credential combinations.
         parts = text.split("id: app_credentials")
@@ -777,6 +738,28 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             "steps.app_credentials.outputs.has_app_credentials == 'true'",
         ):
             self.assertIn(expected, text)
+
+
+    def test_pat_token_fallback_precedence_and_auto_triggered_checks(self) -> None:
+        preflight = mod.preflight_pr_permission(repo="Ordinality-Labs/ordinality", app_token="", pat_token="ghp_pat_123", github_token="ghs_default")
+        self.assertTrue(preflight.can_publish and preflight.token == "ghp_pat_123" and preflight.token_source == "pat")
+        app_wins = mod.preflight_pr_permission(repo="Ordinality-Labs/ordinality", app_token="ghs_app", pat_token="ghp_pat_123", github_token="ghs_default")
+        self.assertEqual((app_wins.token, app_wins.token_source), ("ghs_app", "github_app"))
+        self.assertFalse(mod.preflight_pr_permission(repo="", app_token="", pat_token="ghp_pat_123", github_token="ghs_default").can_publish)
+
+        calls: list[tuple[list[str], dict[str, str] | None]] = []
+
+        def runner(cmd: Sequence[str], env: Mapping[str, str] | None) -> subprocess.CompletedProcess[str]:
+            calls.append((list(cmd), dict(env) if env is not None else None))
+            if cmd[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            return _completed(cmd, stdout="https://github.com/Ordinality-Labs/ordinality/pull/901\n" if cmd[:3] == ["gh", "pr", "create"] else "")
+
+        action = mod.publish_shard_weights_pr(manifest=".config/windows-shard-weights.json", branch="chore/refresh-windows-shard-weights", commit_message="chore(ci): refresh", pr_title="chore(ci): refresh", pr_body="PAT body", repo="Ordinality-Labs/ordinality", pat_token="ghp_pat_123", github_token="ghs_default", github_output=self.gh_output, github_step_summary=self.gh_summary, runner=runner, base_env={})
+        self.assertEqual(action, "created")
+        self.assertEqual(self._parse_outputs()["token_source"], "pat")
+        self.assertEqual(self._parse_outputs()["checks_auto_triggered"], "true")
+        self.assertEqual(calls[-1][0][calls[-1][0].index("--body") + 1], "PAT body")
 
 
 if __name__ == "__main__":
