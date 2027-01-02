@@ -18,6 +18,7 @@ mod portal_token;
 mod service;
 mod service_portal;
 mod store;
+mod store_atomic;
 mod store_codec;
 mod stripe;
 

@@ -27,8 +27,6 @@ use std::collections::{BTreeMap, BTreeSet};
 const POSITIVE_PROOF: &[u8] =
     include_bytes!("../../../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
 
-mod intake_digest_tests;
-
 fn arr16(bytes: &[u8]) -> [u8; 16] {
     bytes.try_into().expect("16-byte proof field")
 }
@@ -879,4 +877,6 @@ fn download_export_after_snapshot_restore_and_rejects_tampered_blob_or_snapshot(
 
 mod closure_cache;
 mod delta_tests;
+mod export_splice_tests;
 mod index_tests;
+mod intake_digest_tests;

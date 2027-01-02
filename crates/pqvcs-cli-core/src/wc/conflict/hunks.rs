@@ -110,6 +110,44 @@ pub struct ParsedConflictHunk {
 }
 
 impl ParsedConflictHunk {
+    /// Returns the raw byte slice for `side` within the source `bytes` buffer,
+    /// or `None` if this hunk does not contain that side (or for [`HunkSideSelector::Both`]).
+    pub fn side_bytes<'a>(&self, bytes: &'a [u8], side: HunkSideSelector) -> Option<&'a [u8]> {
+        let section = self.resolve_section(side)?;
+        bytes.get(section.byte_range.clone())
+    }
+
+    fn side_not_available(&self, hunk_index: usize, side: HunkSideSelector) -> HunkError {
+        HunkError::SideNotAvailable {
+            hunk: hunk_index,
+            side: side.display_for_kind(self.kind),
+            available: self.available_sides.clone(),
+        }
+    }
+
+    fn replacement_ranges(
+        &self,
+        hunk_index: usize,
+        side: HunkSideSelector,
+    ) -> Result<Vec<Range<usize>>, HunkError> {
+        if side == HunkSideSelector::Both {
+            if matches!(self.kind, ConflictBlockKind::StackedMulti) {
+                return Err(self.side_not_available(hunk_index, side));
+            }
+            return match (
+                self.resolve_section(HunkSideSelector::Current),
+                self.resolve_section(HunkSideSelector::Other),
+            ) {
+                (Some(cur), Some(oth)) => Ok(vec![cur.byte_range.clone(), oth.byte_range.clone()]),
+                _ => Err(self.side_not_available(hunk_index, side)),
+            };
+        }
+        let section = self
+            .resolve_section(side)
+            .ok_or_else(|| self.side_not_available(hunk_index, side))?;
+        Ok(vec![section.byte_range.clone()])
+    }
+
     fn resolve_section(&self, side: HunkSideSelector) -> Option<&HunkSection> {
         match self.kind {
             ConflictBlockKind::UndoRun | ConflictBlockKind::Merge | ConflictBlockKind::Rebase => {
@@ -149,6 +187,19 @@ pub struct HunkReplacement {
     pub bytes: Vec<u8>,
     /// Metadata of the hunk that was replaced.
     pub hunk: ParsedConflictHunk,
+    /// Number of remaining parsed conflict hunks after replacement.
+    pub remaining_hunks: usize,
+    /// Whether any Ordinality conflict marker lines remain anywhere in `bytes`.
+    pub has_remaining_markers: bool,
+}
+
+/// Result of replacing one or more consecutive hunks starting at a 1-based index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BulkHunkReplacement {
+    /// Updated file bytes with all targeted hunks replaced.
+    pub bytes: Vec<u8>,
+    /// Number of hunks replaced in this operation.
+    pub replaced_hunks: usize,
     /// Number of remaining parsed conflict hunks after replacement.
     pub remaining_hunks: usize,
     /// Whether any Ordinality conflict marker lines remain anywhere in `bytes`.
@@ -570,61 +621,20 @@ pub fn replace_conflict_hunk(
     side: HunkSideSelector,
 ) -> Result<HunkReplacement, HunkError> {
     let hunks = parse_conflict_hunks(bytes)?;
-    if hunk_index == 0 || hunk_index > hunks.len() {
-        return Err(HunkError::HunkOutOfRange {
-            requested: hunk_index,
-            available: hunks.len(),
-        });
-    }
-    let Some(hunk) = hunks.get(hunk_index.saturating_sub(1)).cloned() else {
+    let Some(hunk) = hunk_index
+        .checked_sub(1)
+        .and_then(|idx| hunks.get(idx))
+        .cloned()
+    else {
         return Err(HunkError::HunkOutOfRange {
             requested: hunk_index,
             available: hunks.len(),
         });
     };
-    let replacement_ranges: Vec<Range<usize>> = if side == HunkSideSelector::Both {
-        if matches!(hunk.kind, ConflictBlockKind::StackedMulti) {
-            return Err(HunkError::SideNotAvailable {
-                hunk: hunk_index,
-                side: side.display_for_kind(hunk.kind),
-                available: hunk.available_sides.clone(),
-            });
-        }
-        match (
-            hunk.resolve_section(HunkSideSelector::Current),
-            hunk.resolve_section(HunkSideSelector::Other),
-        ) {
-            (Some(cur), Some(oth)) => vec![cur.byte_range.clone(), oth.byte_range.clone()],
-            _ => {
-                return Err(HunkError::SideNotAvailable {
-                    hunk: hunk_index,
-                    side: side.display_for_kind(hunk.kind),
-                    available: hunk.available_sides.clone(),
-                });
-            }
-        }
-    } else {
-        let Some(section) = hunk.resolve_section(side) else {
-            return Err(HunkError::SideNotAvailable {
-                hunk: hunk_index,
-                side: side.display_for_kind(hunk.kind),
-                available: hunk.available_sides.clone(),
-            });
-        };
-        vec![section.byte_range.clone()]
-    };
+    let replacement_ranges = hunk.replacement_ranges(hunk_index, side)?;
     let prefix = bytes.get(..hunk.byte_start).unwrap_or(&[]);
     let suffix = bytes.get(hunk.byte_end..).unwrap_or(&[]);
-    let body_len = replacement_ranges.iter().fold(0usize, |acc, r| {
-        acc.saturating_add(bytes.get(r.clone()).map_or(0, <[u8]>::len))
-    });
-
-    let mut out = Vec::with_capacity(
-        prefix
-            .len()
-            .saturating_add(body_len)
-            .saturating_add(suffix.len()),
-    );
+    let mut out = Vec::with_capacity(bytes.len());
     out.extend_from_slice(prefix);
     for range in replacement_ranges {
         if let Some(slice) = bytes.get(range) {
@@ -632,14 +642,64 @@ pub fn replace_conflict_hunk(
         }
     }
     out.extend_from_slice(suffix);
-
-    let remaining_hunks = hunks.len().saturating_sub(1);
-    let has_remaining_markers = contains_markers(&out);
     Ok(HunkReplacement {
+        has_remaining_markers: contains_markers(&out),
         bytes: out,
         hunk,
-        remaining_hunks,
-        has_remaining_markers,
+        remaining_hunks: hunks.len().saturating_sub(1),
+    })
+}
+
+/// Replaces every conflict hunk from the 1-based `start_hunk_index` through the
+/// end of `bytes` with `side`.
+///
+/// Fails closed with [`HunkError::SideNotAvailable`] if any targeted hunk lacks
+/// `side`, without producing partial output. Preserves all bytes before
+/// `start_hunk_index`, between hunks, and after the final hunk verbatim.
+pub fn replace_remaining_conflict_hunks(
+    bytes: &[u8],
+    start_hunk_index: usize,
+    side: HunkSideSelector,
+) -> Result<BulkHunkReplacement, HunkError> {
+    let hunks = parse_conflict_hunks(bytes)?;
+    let Some((start_offset, targeted)) = start_hunk_index
+        .checked_sub(1)
+        .and_then(|off| hunks.get(off..).filter(|s| !s.is_empty()).map(|s| (off, s)))
+    else {
+        return Err(HunkError::HunkOutOfRange {
+            requested: start_hunk_index,
+            available: hunks.len(),
+        });
+    };
+
+    let mut planned = Vec::with_capacity(targeted.len());
+    for hunk in targeted {
+        let ranges = hunk.replacement_ranges(hunk.index, side)?;
+        planned.push((hunk, ranges));
+    }
+
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut cursor = 0usize;
+    for (hunk, ranges) in &planned {
+        if let Some(gap) = bytes.get(cursor..hunk.byte_start) {
+            out.extend_from_slice(gap);
+        }
+        for range in ranges {
+            if let Some(slice) = bytes.get(range.clone()) {
+                out.extend_from_slice(slice);
+            }
+        }
+        cursor = hunk.byte_end;
+    }
+    if let Some(tail) = bytes.get(cursor..) {
+        out.extend_from_slice(tail);
+    }
+
+    Ok(BulkHunkReplacement {
+        has_remaining_markers: contains_markers(&out),
+        bytes: out,
+        replaced_hunks: planned.len(),
+        remaining_hunks: start_offset,
     })
 }
 

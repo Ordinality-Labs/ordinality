@@ -51,7 +51,50 @@ export function extractJsonLdBlocks(html) {
   );
 }
 
-export function assertRouteJsonLd(path, html, origin) {
+const PREVIEW_AVAILABILITIES = new Set([
+  'https://schema.org/PreOrder',
+  'https://schema.org/LimitedAvailability',
+]);
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+
+function decodeJsonLdHtmlEntities(text) {
+  return text
+    .replaceAll('&mdash;', '\u2014')
+    .replaceAll('&ndash;', '\u2013')
+    .replaceAll('&rsquo;', '\u2019')
+    .replaceAll('&lsquo;', '\u2018')
+    .replaceAll('&middot;', '\u00b7')
+    .replaceAll('&nbsp;', ' ')
+    .replaceAll('&amp;', '&')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'");
+}
+
+function extractDocsHeadingsFromHtml(html) {
+  const headings = [];
+  for (const match of html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi)) {
+    const cleaned = decodeJsonLdHtmlEntities(match[1].replace(/<[^>]+>/g, ''))
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/\.+$/, '')
+      .trim();
+    if (cleaned) headings.push(cleaned);
+  }
+  return headings;
+}
+
+function classifyPricingTier(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.startsWith('community')) return 'community';
+  if (lower.startsWith('pilot')) return 'pilot';
+  if (lower.startsWith('team')) return 'team';
+  if (lower.startsWith('enterprise')) return 'enterprise';
+  return 'unknown';
+}
+
+export function assertRouteJsonLd(path, html, origin, { billingMode = 'preview' } = {}) {
   const blocks = extractJsonLdBlocks(html);
   assert.equal(blocks.length, 1, `GET ${path}: expected exactly 1 JSON-LD script block, got ${blocks.length}`);
   assert.ok(!blocks[0].includes('<'), `GET ${path}: JSON-LD payload must escape '<' characters`);
@@ -113,6 +156,7 @@ export function assertRouteJsonLd(path, html, origin) {
         Array.isArray(node.itemListElement) && node.itemListElement.length > 0,
         `GET ${path}: OfferCatalog missing non-empty itemListElement array`
       );
+      const seenTiers = new Set();
       for (const offer of node.itemListElement) {
         assert.ok(
           offer && typeof offer === 'object' && hasJsonLdType(offer, 'Offer'),
@@ -122,17 +166,127 @@ export function assertRouteJsonLd(path, html, origin) {
           typeof offer.url === 'string' && offer.url.startsWith('https://'),
           `GET ${path}: OfferCatalog Offer "${offer.name || ''}" url must start with https://, got ${JSON.stringify(offer.url)}`
         );
+        const tier = classifyPricingTier(offer.name);
+        seenTiers.add(tier);
+        const expectedItemId = tier === 'community' ? `${origin}/#software` : `${origin}/#appliance`;
         assert.equal(
           offer.itemOffered?.['@id'],
-          `${origin}/#software`,
-          `GET ${path}: OfferCatalog Offer "${offer.name || ''}" missing itemOffered @id ${origin}/#software`
+          expectedItemId,
+          `GET ${path}: OfferCatalog Offer "${offer.name || ''}" missing itemOffered @id ${expectedItemId}`
         );
         assert.equal(
           offer.seller?.['@id'],
           `${origin}/#organization`,
           `GET ${path}: OfferCatalog Offer "${offer.name || ''}" missing seller @id ${origin}/#organization`
         );
+        if (tier === 'community') {
+          assert.equal(
+            offer.availability,
+            'https://schema.org/InStock',
+            `GET ${path}: Community Offer availability must be InStock`
+          );
+        } else {
+          if (billingMode === 'live') {
+            assert.equal(
+              offer.availability,
+              'https://schema.org/InStock',
+              `GET ${path}: Offer "${offer.name || ''}" live-mode availability must be InStock`
+            );
+          } else {
+            assert.ok(
+              PREVIEW_AVAILABILITIES.has(offer.availability),
+              `GET ${path}: Offer "${offer.name || ''}" preview-mode availability must be PreOrder or LimitedAvailability`
+            );
+          }
+          if (tier === 'team' || tier === 'enterprise') {
+            assert.ok(
+              !Object.hasOwn(offer, 'price'),
+              `GET ${path}: Offer "${offer.name || ''}" must not emit flat top-level price`
+            );
+          }
+          const expectedPrice = tier === 'pilot' ? '0' : tier === 'team' ? '49' : '99';
+          const spec = offer.priceSpecification;
+          assert.ok(
+            spec &&
+              typeof spec === 'object' &&
+              hasJsonLdType(spec, 'UnitPriceSpecification') &&
+              String(spec.price) === expectedPrice &&
+              spec.priceCurrency === 'USD' &&
+              spec.unitText === 'seat' &&
+              spec.billingDuration &&
+              hasJsonLdType(spec.billingDuration, 'QuantitativeValue'),
+            `GET ${path}: Offer "${offer.name || ''}" missing valid UnitPriceSpecification`
+          );
+          const eq = offer.eligibleQuantity;
+          assert.ok(
+            eq &&
+              typeof eq === 'object' &&
+              hasJsonLdType(eq, 'QuantitativeValue') &&
+              eq.unitText === 'seat',
+            `GET ${path}: Offer "${offer.name || ''}" missing valid eligibleQuantity`
+          );
+          if (tier === 'pilot') {
+            assert.equal(eq.minValue, 1);
+            assert.equal(eq.maxValue, 25);
+          } else if (tier === 'team') {
+            assert.equal(eq.minValue, 1);
+            assert.equal(eq.maxValue, 50);
+          } else if (tier === 'enterprise') {
+            assert.equal(eq.minValue, 50);
+            assert.ok(!Object.hasOwn(eq, 'maxValue'));
+          }
+        }
+      }
+      for (const requiredTier of ['community', 'pilot', 'team', 'enterprise']) {
+        assert.ok(seenTiers.has(requiredTier), `GET ${path}: OfferCatalog missing ${requiredTier} offer`);
       }
     }
   }
+  if (path === '/pricing/') {
+    const appliance = doc['@graph'].find(node => node && node['@id'] === `${origin}/#appliance`);
+    assert.ok(
+      appliance && hasJsonLdType(appliance, 'SoftwareApplication'),
+      `GET ${path}: missing commercial SoftwareApplication entity ${origin}/#appliance`
+    );
+    assert.ok(
+      String(appliance.license || '').includes('LICENSE-COMMERCIAL'),
+      `GET ${path}: #appliance must reference LICENSE-COMMERCIAL`
+    );
+    assert.ok(
+      String(appliance.softwareHelp || '').includes('deploy/appliance/README.md'),
+      `GET ${path}: #appliance must reference deploy/appliance/README.md`
+    );
+  }
+  if (path === '/docs/') {
+    const article = doc['@graph'].find(node => hasJsonLdType(node, 'TechArticle'));
+    assert.ok(article, 'GET /docs/: missing TechArticle node');
+    const meop = article.mainEntityOfPage;
+    assert.ok(
+      meop === `${origin}/docs/` ||
+        (meop && typeof meop === 'object' && hasJsonLdType(meop, 'WebPage') && meop['@id'] === `${origin}/docs/`),
+      'GET /docs/: TechArticle missing valid mainEntityOfPage'
+    );
+    assert.ok(
+      article.image &&
+        typeof article.image === 'object' &&
+        hasJsonLdType(article.image, 'ImageObject') &&
+        article.image.width === 1200 &&
+        article.image.height === 630 &&
+        new RegExp(`^${origin}/assets/social-docs\\.[0-9a-f]{16}\\.jpg$`).test(String(article.image.url || '')),
+      'GET /docs/: TechArticle missing valid 1200x630 fingerprinted social-docs ImageObject'
+    );
+    assert.match(String(article.dateModified || ''), ISO_DATE_RE, 'GET /docs/: TechArticle missing valid ISO dateModified');
+    const expectedSections = extractDocsHeadingsFromHtml(html);
+    assert.deepEqual(
+      article.articleSection,
+      expectedSections,
+      'GET /docs/: TechArticle.articleSection must match visible <h2> headings'
+    );
+    assert.ok(
+      article.articleSection.some(section => String(section).includes('MCP')),
+      'GET /docs/: TechArticle.articleSection must include MCP'
+    );
+    return { dateModified: article.dateModified };
+  }
+  return {};
 }

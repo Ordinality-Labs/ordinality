@@ -309,3 +309,76 @@ class CiScopeWorkflowDiffGateMixin:
         self.assertEqual(bad_out["rust_workspace"], "true")
         self.assertEqual(bad_out["local_rust"], "false")
         self.assertEqual(bad_out["local_rust_workspace"], "false")
+
+    def test_parser_space_then_tab_and_helper_span_cache_and_clone_isolation(self) -> None:
+        from unittest import mock
+        from ci_scope_test_support import _SHARED_FIXTURES
+        from scripts import ci_scope_helper as helper_mod
+
+        with self.assertRaises(wf_diff.WorkflowParseError):
+            wf_diff.parse_workflow_job_spans("jobs:\n  \tlinux_pulumi:\n    a: 1\n")
+        tab_blank = "jobs:\n  \t  \n  linux_pulumi:\n    runs-on: ubuntu-latest\n"
+        self.assertEqual(
+            [(s.job_id, s.start_line, s.end_line) for s in wf_diff.parse_workflow_job_spans(tab_blank)],
+            [("linux_pulumi", 3, 4)],
+        )
+
+        cache = helper_mod.WorkflowSpanCache(max_entries=2)
+        s1 = (wf_diff.JobSpan("a", 1, 2),)
+        s2 = (wf_diff.JobSpan("b", 1, 2),)
+        s3 = (wf_diff.JobSpan("c", 1, 2),)
+        cache["k1"] = s1
+        cache["k2"] = s2
+        self.assertEqual(cache["k1"], s1)
+        cache["k3"] = s3
+        self.assertEqual(list(cache.keys()), ["k1", "k3"])
+
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        dispatcher = helper_mod.HelperDispatcher()
+        parse_calls = 0
+        orig_parse = wf_diff.parse_workflow_job_spans
+
+        def _counting_parse(text: str) -> tuple[wf_diff.JobSpan, ...]:
+            nonlocal parse_calls
+            parse_calls += 1
+            return orig_parse(text)
+
+        req_pulumi = {
+            "op": "workflow_diff",
+            "repo_root": str(repo),
+            "base_sha": base_sha,
+            "head_sha": shas["pulumi"],
+            "event_name": "pull_request",
+        }
+        req_appliance = {
+            "op": "workflow_diff",
+            "repo_root": str(repo),
+            "base_sha": base_sha,
+            "head_sha": shas["appliance"],
+            "event_name": "pull_request",
+        }
+        with mock.patch.object(wf_diff, "parse_workflow_job_spans", side_effect=_counting_parse):
+            resp1 = dispatcher.handle_request(req_pulumi)
+            self.assertEqual(parse_calls, 2)
+            resp2 = dispatcher.handle_request(req_pulumi)
+            self.assertEqual(parse_calls, 2)
+            resp3 = dispatcher.handle_request(req_appliance)
+            self.assertEqual(parse_calls, 3)
+
+        self.assertEqual(resp1, resp2)
+        uncached_pulumi = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["pulumi"], "pull_request")
+        uncached_appliance = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["appliance"], "pull_request")
+        self.assertEqual(resp1, {"ok": True, "fail_closed": False, **{f: True for f in uncached_pulumi.flags}})
+        self.assertEqual(resp3, {"ok": True, "fail_closed": False, **{f: True for f in uncached_appliance.flags}})
+
+        template_repo, template_head = _SHARED_FIXTURES.get_template_repo()
+        template_readme = (template_repo / "README.md").read_text(encoding="utf-8")
+        iso_repo, head_sha = self.init_repo()
+        self.assertEqual(head_sha, template_head)
+        self.assertTrue((iso_repo / ".git" / "objects" / "info" / "alternates").is_file())
+        (iso_repo / "README.md").write_text("mutated in test\n", encoding="utf-8")
+        git(iso_repo, "add", "README.md")
+        git(iso_repo, "commit", "-m", "isolated commit")
+        self.assertNotEqual(git(iso_repo, "rev-parse", "HEAD"), template_head)
+        self.assertEqual(git(template_repo, "rev-parse", "HEAD"), template_head)
+        self.assertEqual((template_repo / "README.md").read_text(encoding="utf-8"), template_readme)

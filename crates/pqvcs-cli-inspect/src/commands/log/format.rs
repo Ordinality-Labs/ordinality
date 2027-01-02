@@ -200,18 +200,26 @@ pub(super) fn collect_log_ref_maps<S: ObjectStore>(
     })
 }
 
-pub(in crate::commands) fn collect_html_export_files(
-    format: LogFormat,
+pub(super) fn collect_html_export_files(
+    query: &super::RevisionQuery<'_>,
     repo: &Repo,
     ordered: &[ObjectId],
     changes: &mut HashMap<ObjectId, Change>,
     tree_cache: &mut TreeCache<'_>,
-    include_stat: bool,
 ) -> Result<Option<ExportFilesMap>, CliError> {
-    if format != LogFormat::Html {
+    if query.format != LogFormat::Html {
         return Ok(None);
     }
-    collect_export_files(repo, ordered, changes, tree_cache, include_stat).map(Some)
+    collect_export_files(
+        repo,
+        ordered,
+        changes,
+        tree_cache,
+        query.stat,
+        query.patch,
+        query.whitespace,
+    )
+    .map(Some)
 }
 
 pub(in crate::commands) fn render_export_format<S: ObjectStore>(

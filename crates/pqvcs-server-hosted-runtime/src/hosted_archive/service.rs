@@ -12,8 +12,9 @@ use pqvcs_wire::sha384;
 
 use super::delta::HostedArchiveDelta;
 use super::direct_encode::encode_archive_package_direct;
+use super::input_digest::intake_input_digest;
 use super::package_codec::{
-    decode_archive_package_with_cached_closure, intake_input_digest, prepare_proof_set_metadata,
+    decode_archive_package_with_cached_closure, prepare_proof_set_metadata,
     prevalidate_proof_set_intake, validate_archive_request_budgets, validate_target,
 };
 use super::types::{

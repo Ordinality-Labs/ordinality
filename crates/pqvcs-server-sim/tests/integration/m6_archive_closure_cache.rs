@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use pqvcs_server_hosted::hosted_archive::HostedArchiveService;
+use pqvcs_server_hosted::hosted_archive::{archive_object_decode_count, HostedArchiveService};
 use pqvcs_server_hosted::hosted_scope::HostOutcome;
 use pqvcs_server_proofs::change_proof::{
     change_proof_bundle_read_count, decode, evaluate_decoded_verified_with_objects_at_times,
@@ -124,6 +124,7 @@ fn m6_archive_multi_timestamp_verifies_signatures_once_and_cached_reads_skip_bun
     ) else {
         panic!("expected read_proof_set to succeed");
     };
+    let before_export_decodes = archive_object_decode_count();
     let selected = BTreeSet::from([receipt.proof_id]);
     let HostOutcome::Accepted(_) = archive
         .create_export(
@@ -139,6 +140,11 @@ fn m6_archive_multi_timestamp_verifies_signatures_once_and_cached_reads_skip_bun
     else {
         panic!("expected create_export to succeed");
     };
+    assert_eq!(
+        archive_object_decode_count(),
+        before_export_decodes,
+        "create_export must not invoke per-object decode_object"
+    );
     assert_eq!(
         change_proof_bundle_read_count(),
         before_reads,

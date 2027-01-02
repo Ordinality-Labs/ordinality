@@ -69,75 +69,39 @@ function hasHiddenAttribute(attrs) {
 }
 
 export function stripHiddenElements(html) {
-  let out = '';
-  let i = 0;
-  let skipTag = null;
-  let skipDepth = 0;
-
+  let out = '', i = 0, skipTag = null, skipDepth = 0;
   while (i < html.length) {
     const lt = html.indexOf('<', i);
-    if (lt === -1) {
-      if (skipTag === null) out += html.slice(i);
-      break;
-    }
+    if (lt === -1) { if (skipTag === null) out += html.slice(i); break; }
     if (skipTag === null) out += html.slice(i, lt);
-
     if (html.startsWith('<!--', lt)) {
-      const commentEnd = html.indexOf('-->', lt + 4);
-      const next = commentEnd === -1 ? html.length : commentEnd + 3;
+      const end = html.indexOf('-->', lt + 4);
+      const next = end === -1 ? html.length : end + 3;
       if (skipTag === null) out += html.slice(lt, next);
       i = next;
       continue;
     }
-
     const gt = findTagEnd(html, lt + 1);
-    if (gt === -1) {
-      if (skipTag === null) out += html.slice(lt);
-      break;
-    }
-
-    const rawTag = html.slice(lt + 1, gt);
-    const trimmedTag = rawTag.trim();
-
-    if (trimmedTag.startsWith('/')) {
-      const closeMatch = trimmedTag.slice(1).match(/^([a-zA-Z][a-zA-Z0-9-]*)/);
-      const closeName = closeMatch ? closeMatch[1].toLowerCase() : '';
-      if (skipTag !== null) {
-        if (closeName === skipTag && --skipDepth === 0) skipTag = null;
-      } else {
-        out += html.slice(lt, gt + 1);
-      }
+    if (gt === -1) { if (skipTag === null) out += html.slice(lt); break; }
+    const tag = html.slice(lt + 1, gt).trim();
+    if (tag.startsWith('/')) {
+      const m = tag.slice(1).match(/^([a-zA-Z][a-zA-Z0-9-]*)/);
+      const closeName = m ? m[1].toLowerCase() : '';
+      if (skipTag !== null) { if (closeName === skipTag && --skipDepth === 0) skipTag = null; }
+      else out += html.slice(lt, gt + 1);
       i = gt + 1;
       continue;
     }
-
-    const openMatch = trimmedTag.match(/^([a-zA-Z][a-zA-Z0-9-]*)([\s\S]*)$/);
-    if (!openMatch) {
-      if (skipTag === null) out += html.slice(lt, gt + 1);
-      i = gt + 1;
-      continue;
-    }
-
-    const tagName = openMatch[1].toLowerCase();
-    const attrsPart = openMatch[2];
-    const isVoid = /\/\s*$/.test(attrsPart) || VOID_HTML_ELEMENTS.has(tagName);
-
-    if (skipTag !== null) {
-      if (tagName === skipTag && !isVoid) skipDepth += 1;
-      i = gt + 1;
-      continue;
-    }
-
-    if (hasHiddenAttribute(attrsPart)) {
-      if (!isVoid) { skipTag = tagName; skipDepth = 1; }
-      i = gt + 1;
-      continue;
-    }
-
+    const open = tag.match(/^([a-zA-Z][a-zA-Z0-9-]*)([\s\S]*)$/);
+    if (!open) { if (skipTag === null) out += html.slice(lt, gt + 1); i = gt + 1; continue; }
+    const tagName = open[1].toLowerCase();
+    const attrs = open[2];
+    const isVoid = /\/\s*$/.test(attrs) || VOID_HTML_ELEMENTS.has(tagName);
+    if (skipTag !== null) { if (tagName === skipTag && !isVoid) skipDepth += 1; i = gt + 1; continue; }
+    if (hasHiddenAttribute(attrs)) { if (!isVoid) { skipTag = tagName; skipDepth = 1; } i = gt + 1; continue; }
     out += html.slice(lt, gt + 1);
     i = gt + 1;
   }
-
   return out;
 }
 
@@ -145,42 +109,40 @@ function storeInlineCode(inlineCodes, rawCode, { escapePipes = false } = {}) {
   const stripped = rawCode.replace(/<[^>]+>/g, '');
   let decoded = decodeEntities(stripped).replace(/\s+/g, ' ').trim();
   if (escapePipes) decoded = decoded.replace(/\|/g, '\\|');
-  const idx = inlineCodes.push(decoded) - 1;
-  return `@@INLINECODE_${idx}@@`;
+  return `@@INLINECODE_${inlineCodes.push(decoded) - 1}@@`;
 }
 
 function replaceInlineTags(html, origin, pagePath, inlineCodes, options = {}) {
+  const inline = inner => inlineHtmlToMarkdown(origin, inner, pagePath, inlineCodes, options);
   return html
     .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, code) => storeInlineCode(inlineCodes, code, options))
     .replace(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_, href, label) => {
-      const cleanLabel = inlineHtmlToMarkdown(origin, label, pagePath, inlineCodes, options);
+      const cleanLabel = inline(label);
       const resolved = resolveUrl(origin, href, pagePath);
       return cleanLabel ? `[${cleanLabel}](${resolved})` : resolved;
     })
-    .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, (_, inner) => `**${inlineHtmlToMarkdown(origin, inner, pagePath, inlineCodes, options)}**`)
-    .replace(/<em\b[^>]*>([\s\S]*?)<\/em>/gi, (_, inner) => `*${inlineHtmlToMarkdown(origin, inner, pagePath, inlineCodes, options)}*`)
+    .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, (_, inner) => `**${inline(inner)}**`)
+    .replace(/<em\b[^>]*>([\s\S]*?)<\/em>/gi, (_, inner) => `*${inline(inner)}*`)
     .replace(/<[^>]+>/g, ' ');
 }
 
 function inlineHtmlToMarkdown(origin, html, pagePath = '/', sharedInlineCodes = null, options = {}) {
   const inlineCodes = sharedInlineCodes ?? [];
-  const rendered = decodeEntities(replaceInlineTags(html, origin, pagePath, inlineCodes, options))
-    .replace(/\s+/g, ' ').trim();
+  const rendered = decodeEntities(replaceInlineTags(html, origin, pagePath, inlineCodes, options)).replace(/\s+/g, ' ').trim();
   if (sharedInlineCodes !== null) return rendered;
   return rendered.replace(/@@INLINECODE_(\d+)@@/g, (_, idx) => `\`${inlineCodes[Number(idx)]}\``);
 }
 
 export function htmlToMarkdown(origin, html, pagePath = '/') {
-  const codeBlocks = [];
-  const inlineCodes = [];
+  const codeBlocks = [], inlineCodes = [];
+  const inline = (h, opts) => inlineHtmlToMarkdown(origin, h, pagePath, inlineCodes, opts);
   let text = stripHiddenElements(html)
     .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '')
     .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, '')
     .replace(/<button\b([^>]*)>[\s\S]*?<\/button>/gi, (match, attrs) => {
-      const classMatch = attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
-      if (!classMatch) return match;
-      const classes = (classMatch[1] ?? classMatch[2] ?? '').trim().split(/\s+/);
-      return classes.some(cls => CHROME_BUTTON_CLASSES.has(cls)) ? '' : match;
+      const m = attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      if (!m) return match;
+      return (m[1] ?? m[2] ?? '').trim().split(/\s+/).some(cls => CHROME_BUTTON_CLASSES.has(cls)) ? '' : match;
     })
     .replace(/<span\b[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/span>/gi, '')
     .replace(/<pre\b[^>]*>\s*<code\b[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_, code) => {
@@ -188,61 +150,38 @@ export function htmlToMarkdown(origin, html, pagePath = '/') {
       return `\n\n@@CODEBLOCK_${idx}@@\n\n`;
     });
 
-  // Convert HTML tables to Markdown tables.
   text = text.replace(/<table\b[^>]*>([\s\S]*?)<\/table>/gi, (_, tableHtml) => {
     const captionMatch = tableHtml.match(/<caption\b[^>]*>([\s\S]*?)<\/caption>/i);
     const rows = [];
     for (const rowMatch of tableHtml.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
       const cells = [];
       for (const cellMatch of rowMatch[1].matchAll(/<(?:th|td)\b[^>]*>([\s\S]*?)<\/(?:th|td)>/gi)) {
-        cells.push(
-          inlineHtmlToMarkdown(origin, cellMatch[1], pagePath, inlineCodes, { escapePipes: true })
-            .replace(/\|/g, '\\|')
-        );
+        cells.push(inline(cellMatch[1], { escapePipes: true }).replace(/\|/g, '\\|'));
       }
       if (cells.length > 0) rows.push(cells);
     }
     const out = [];
-    if (captionMatch) {
-      const caption = inlineHtmlToMarkdown(origin, captionMatch[1], pagePath, inlineCodes);
-      if (caption) out.push(`**${caption}**`, '');
-    }
+    if (captionMatch) { const caption = inline(captionMatch[1]); if (caption) out.push(`**${caption}**`, ''); }
     if (rows.length > 0) {
-      out.push(`| ${rows[0].join(' | ')} |`, `| ${rows[0].map(() => '---').join(' | ')} |`, ...rows.slice(1).map(row => `| ${row.join(' | ')} |`));
+      out.push(`| ${rows[0].join(' | ')} |`, `| ${rows[0].map(() => '---').join(' | ')} |`, ...rows.slice(1).map(r => `| ${r.join(' | ')} |`));
     }
     return `\n\n${out.join('\n')}\n\n`;
   });
 
-  text = text.replace(
-    /<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/gi,
-    (_, dt, dd) => `\n- **${inlineHtmlToMarkdown(origin, dt, pagePath, inlineCodes)}**: ${inlineHtmlToMarkdown(origin, dd, pagePath, inlineCodes)}\n`
-  );
-  text = text.replace(/<h([1-4])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level, inner) => `\n\n${'#'.repeat(Math.min(6, Number(level) + 2))} ${inlineHtmlToMarkdown(origin, inner, pagePath, inlineCodes)}\n\n`);
-  text = text.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_, inner) => {
-    const item = inlineHtmlToMarkdown(origin, inner, pagePath, inlineCodes);
-    return item ? `\n- ${item}` : '';
-  });
-  text = text.replace(/<(?:p|figcaption)\b[^>]*>([\s\S]*?)<\/(?:p|figcaption)>/gi, (_, inner) => {
-    const body = inlineHtmlToMarkdown(origin, inner, pagePath, inlineCodes);
-    return body ? `\n\n${body}\n\n` : '';
-  });
+  text = text
+    .replace(/<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/gi, (_, dt, dd) => `\n- **${inline(dt)}**: ${inline(dd)}\n`)
+    .replace(/<h([1-4])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level, inner) => `\n\n${'#'.repeat(Math.min(6, Number(level) + 2))} ${inline(inner)}\n\n`)
+    .replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_, inner) => { const item = inline(inner); return item ? `\n- ${item}` : ''; })
+    .replace(/<(?:p|figcaption)\b[^>]*>([\s\S]*?)<\/(?:p|figcaption)>/gi, (_, inner) => { const body = inline(inner); return body ? `\n\n${body}\n\n` : ''; });
 
   text = replaceInlineTags(
     text.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(?:div|section|article|aside|figure|ul|ol|dl|noscript|button)>/gi, '\n'),
     origin, pagePath, inlineCodes
   );
 
-  text = decodeEntities(text)
-    .split('\n')
-    .map(line => line.replace(/[ \t]+/g, ' ').trim())
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-
+  text = decodeEntities(text).split('\n').map(l => l.replace(/[ \t]+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   return text.replace(/@@(CODEBLOCK|INLINECODE)_(\d+)@@/g, (_, kind, idx) => (
-    kind === 'CODEBLOCK'
-      ? `\`\`\`\n${codeBlocks[Number(idx)]}\n\`\`\``
-      : `\`${inlineCodes[Number(idx)]}\``
+    kind === 'CODEBLOCK' ? `\`\`\`\n${codeBlocks[Number(idx)]}\n\`\`\`` : `\`${inlineCodes[Number(idx)]}\``
   ));
 }
 
@@ -255,20 +194,7 @@ export function buildLlmsTxt({ origin, pages, repoDocEntries }) {
     ...repoDocEntries.map(([title, url, description]) => `- [${title}](${resolveUrl(origin, url)}): ${description}`),
     `- [Full site content](${origin}/llms-full.txt): Complete plain-text Markdown rendering of all public pages on ordinality.dev.`
   ];
-  return [
-    '# Ordinality',
-    '',
-    `> ${pages[0][3]}`,
-    '',
-    '## Pages',
-    '',
-    ...pageLinks,
-    '',
-    '## Documentation & Resources',
-    '',
-    ...resourceLinks,
-    ''
-  ].join('\n');
+  return ['# Ordinality', '', `> ${pages[0][3]}`, '', '## Pages', '', ...pageLinks, '', '## Documentation & Resources', '', ...resourceLinks, ''].join('\n');
 }
 
 function formatWorkbenchSection(origin, summary) {

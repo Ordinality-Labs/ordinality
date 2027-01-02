@@ -535,3 +535,266 @@ fn interactive_hunk_stepper_edit_launches_editor_lock_free_and_offers_mark_resol
         "hand-edited\n"
     );
 }
+
+#[test]
+fn interactive_hunk_stepper_undo_after_single_bulk_and_final_hunk() {
+    let (work, _keys, _env, ctx) = setup_repo_with_conflicts("hunk-undo-flow", vec![]);
+    let base = b"top\nb1\nc1\nc2\nc3\nb2\nc4\nc5\nc6\nb3\nbot\n";
+    let ours = b"top\no1\nc1\nc2\nc3\no2\nc4\nc5\nc6\no3\nbot\n";
+    let theirs = b"top\nt1\nc1\nc2\nc3\nt2\nc4\nc5\nc6\nt3\nbot\n";
+    seed_conflict_file(&work.path, b"notes.txt", ours, base, theirs);
+
+    // u (empty), o+u (single), n + all t + u (bulk), p + rest o + u (final mark-resolved), all t + y.
+    let mut input = Cursor::new(b"h\nu\no\nu\nn\nall t\nu\np\nrest o\nu\nall t\ny\n" as &[u8]);
+    let mut output = Vec::new();
+    resolve_interactive_in(&ctx, false, &[], &mut input, &mut output, true).unwrap();
+
+    let text = String::from_utf8(output).unwrap();
+    for needle in [
+        "nothing to undo",
+        "u=undo",
+        "undid last change in notes.txt",
+        "resolved 2 remaining hunks of notes.txt",
+        "resolved 3 remaining hunks of notes.txt",
+        "[y/n/u=undo]:",
+        "done: 1 resolved, 0 skipped",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+    assert_eq!(
+        fs::read_to_string(work.path.join("notes.txt")).unwrap(),
+        "top\nt1\nc1\nc2\nc3\nt2\nc4\nc5\nc6\nt3\nbot\n"
+    );
+}
+
+#[test]
+fn interactive_hunk_stepper_diff_toggle_sanitizes_control_bytes_and_preserves_ansi_parity() {
+    use crate::commands::resolve::interactive_hunk::{
+        test_format_hunk_diff_preview, test_format_mark_resolved_prompt_with_undo,
+    };
+    use crate::term::{strip_ansi, Presentation, Style, TimeFormat};
+    use pqvcs_cli_core::wc::conflict::hunks::parse_conflict_hunks;
+
+    let base = b"top\nb1\nc1\nc2\nc3\nb2\nbot\n";
+    let ours = b"top\n\x1b[31mours-red\x1b[0m\nc1\nc2\nc3\no2\nbot\n";
+    let theirs = b"top\n\x1b[32mtheirs-green\x1b[0m\nc1\nc2\nc3\nt2\nbot\n";
+
+    let (w1, _k1, _e1, plain_ctx) = setup_repo_with_conflicts("hunk-diff-plain", vec![]);
+    seed_conflict_file(&w1.path, b"notes.txt", ours, base, theirs);
+    let mut out_plain = Vec::new();
+    resolve_interactive_in(
+        &plain_ctx,
+        false,
+        &[],
+        &mut Cursor::new(b"h\nd\ndiff\nq\n" as &[u8]),
+        &mut out_plain,
+        true,
+    )
+    .unwrap();
+
+    let (w2, _k2, _e2, base_colored_ctx) = setup_repo_with_conflicts("hunk-diff-color", vec![]);
+    seed_conflict_file(&w2.path, b"notes.txt", ours, base, theirs);
+    let colored_ctx = base_colored_ctx.with_presentation(Presentation {
+        color: true,
+        stderr_color: true,
+        pager: false,
+        time: TimeFormat::Utc,
+        json: false,
+        verbosity: crate::term::Verbosity::Normal,
+    });
+    let mut out_colored = Vec::new();
+    resolve_interactive_in(
+        &colored_ctx,
+        false,
+        &[],
+        &mut Cursor::new(b"h\nd\ndiff\nq\n" as &[u8]),
+        &mut out_colored,
+        true,
+    )
+    .unwrap();
+
+    let plain_str = String::from_utf8(out_plain).unwrap();
+    let colored_str = String::from_utf8(out_colored).unwrap();
+    assert!(!plain_str.contains('\x1b'), "{plain_str}");
+    for needle in [
+        "d=diff",
+        "d=raw",
+        "[diff: ours -> theirs]",
+        "--- ours",
+        "+++ theirs",
+        "-\\x1b[31mours-red\\x1b[0m",
+        "+\\x1b[32mtheirs-green\\x1b[0m",
+    ] {
+        assert!(
+            plain_str.contains(needle),
+            "missing {needle:?} in:\n{plain_str}"
+        );
+    }
+    assert!(colored_str.contains("\x1b["), "{colored_str}");
+    assert_eq!(strip_ansi(&colored_str), plain_str);
+
+    // StackedMulti (>2 sides) diffs side-1 vs side-2 and emits extra-sides note with ANSI parity.
+    let stacked = "<<<<<<< conflict (3 sides)\n+++++++ side 1\nalpha\n+++++++ side 2\nbeta\n+++++++ side 3\ngamma\n>>>>>>> conflict ends\n";
+    let shunks = parse_conflict_hunks(stacked.as_bytes()).unwrap();
+    let s_plain = test_format_hunk_diff_preview(
+        b"multi.txt",
+        stacked.as_bytes(),
+        &shunks[0],
+        1,
+        Style::plain(),
+    );
+    let s_color = test_format_hunk_diff_preview(
+        b"multi.txt",
+        stacked.as_bytes(),
+        &shunks[0],
+        1,
+        Style::colored(),
+    );
+    assert!(
+        s_plain.contains("[diff: side-1 -> side-2]")
+            && s_plain.contains("-alpha")
+            && s_plain.contains("+beta")
+            && s_plain.contains("1 additional side not shown"),
+        "{s_plain}"
+    );
+    assert!(!s_plain.contains('\x1b') && strip_ansi(&s_color) == s_plain);
+
+    let m_plain =
+        test_format_mark_resolved_prompt_with_undo(b"a\x1b[31m.txt", true, Style::plain());
+    let m_color =
+        test_format_mark_resolved_prompt_with_undo(b"a\x1b[31m.txt", true, Style::colored());
+    assert!(
+        m_plain.contains("[y/n/u=undo]:")
+            && !m_plain.contains('\x1b')
+            && strip_ansi(&m_color) == m_plain
+    );
+}
+
+#[test]
+fn interactive_hunk_stepper_bulk_fails_closed_on_missing_side_and_undo_stack_is_bounded() {
+    use crate::commands::resolve::interactive_hunk::TestHunkUndoStack;
+
+    let (work, _keys, _env, ctx) = setup_repo_with_conflicts("hunk-bulk-fail-closed", vec![]);
+    let base = b"top\nb1\nc1\nc2\nc3\nb2\nbot\n";
+    let ours = b"top\no1\nc1\nc2\nc3\no2\nbot\n";
+    let theirs = b"top\nt1\nc1\nc2\nc3\nt2\nbot\n";
+    seed_conflict_file(&work.path, b"notes.txt", ours, base, theirs);
+
+    let mixed = "top\n<<<<<<< ours\no1\n||||||| base\nb1\n=======\nt1\n>>>>>>> theirs\nmid\n<<<<<<< ours\no2\n=======\nt2\n>>>>>>> theirs\nbot\n";
+    fs::write(work.path.join("notes.txt"), mixed).unwrap();
+
+    let mut output = Vec::new();
+    resolve_interactive_in(
+        &ctx,
+        false,
+        &[],
+        &mut Cursor::new(b"h\nall b\nq\n" as &[u8]),
+        &mut output,
+        true,
+    )
+    .unwrap();
+    let text = String::from_utf8(output).unwrap();
+    assert!(
+        text.contains("side 'base' is not available in hunk 2"),
+        "{text}"
+    );
+    assert_eq!(
+        fs::read_to_string(work.path.join("notes.txt")).unwrap(),
+        mixed
+    );
+
+    let mut stack = TestHunkUndoStack::with_limits(3, 10);
+    stack.push(b"1234".to_vec(), 1);
+    stack.push(b"5678".to_vec(), 2);
+    stack.push(b"abcd".to_vec(), 3); // 8 + 4 > 10 -> drops oldest ("1234")
+    assert_eq!((stack.len(), stack.total_bytes()), (2, 8));
+    assert_eq!(stack.pop().unwrap().bytes, b"abcd");
+    assert_eq!(stack.pop().unwrap().bytes, b"5678");
+    assert!(stack.is_empty());
+    stack.push(b"1234".to_vec(), 1);
+    stack.push(b"01234567890".to_vec(), 2); // exceeds max_bytes -> clears stack
+    assert!(stack.is_empty() && stack.total_bytes() == 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_hunk_stepper_keeps_prompting_lock_free_and_undo_rejects_symlinks() {
+    use std::io::BufRead;
+    use std::os::unix::fs::symlink;
+
+    struct HookReader<F> {
+        inner: Cursor<&'static [u8]>,
+        reads: usize,
+        on_read: F,
+    }
+    impl<F> std::io::Read for HookReader<F> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.inner.read(buf)
+        }
+    }
+    impl<F: FnMut(usize)> BufRead for HookReader<F> {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            self.inner.fill_buf()
+        }
+        fn consume(&mut self, amt: usize) {
+            self.inner.consume(amt);
+        }
+        fn read_line(&mut self, buf: &mut String) -> std::io::Result<usize> {
+            self.reads += 1;
+            (self.on_read)(self.reads);
+            self.inner.read_line(buf)
+        }
+    }
+
+    let (work, _keys, _env, ctx) = setup_repo_with_conflicts("hunk-lock-free-undo", vec![]);
+    let base = b"top\nb1\nc1\nc2\nc3\nb2\nbot\n";
+    let ours = b"top\no1\nc1\nc2\nc3\no2\nbot\n";
+    let theirs = b"top\nt1\nc1\nc2\nc3\nt2\nbot\n";
+    seed_conflict_file(&work.path, b"notes.txt", ours, base, theirs);
+
+    let lock_path = work.path.join(".ord").join("lock");
+    let mut reader = HookReader {
+        inner: Cursor::new(b"h\nd\no\nu\nall t\nu\nall o\ny\n"),
+        reads: 0,
+        on_read: |_| {
+            let f = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&lock_path)
+                .unwrap();
+            rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+                .expect("repository lock must not be held while prompting");
+            rustix::fs::flock(&f, rustix::fs::FlockOperation::Unlock).unwrap();
+        },
+    };
+    let mut output = Vec::new();
+    resolve_interactive_in(&ctx, false, &[], &mut reader, &mut output, true).unwrap();
+    assert!(reader.reads >= 8);
+    assert_eq!(
+        fs::read_to_string(work.path.join("notes.txt")).unwrap(),
+        "top\no1\nc1\nc2\nc3\no2\nbot\n"
+    );
+
+    let (work2, _k2, _e2, ctx2) = setup_repo_with_conflicts("hunk-undo-symlink", vec![]);
+    seed_conflict_file(&work2.path, b"notes.txt", ours, base, theirs);
+    let external = work2.path.parent().unwrap().join("undo-symlink-target.txt");
+    fs::write(&external, b"UNTOUCHED").unwrap();
+    let target_file = work2.path.join("notes.txt");
+    let mut swap_in = HookReader {
+        inner: Cursor::new(b"h\no\nu\nq\n"),
+        reads: 0,
+        on_read: |n| {
+            if n == 3 {
+                fs::remove_file(&target_file).unwrap();
+                symlink(&external, &target_file).unwrap();
+            }
+        },
+    };
+    let mut swap_out = Vec::new();
+    resolve_interactive_in(&ctx2, false, &[], &mut swap_in, &mut swap_out, true).unwrap();
+    assert!(String::from_utf8(swap_out)
+        .unwrap()
+        .contains("regular text files"));
+    assert_eq!(fs::read(&external).unwrap(), b"UNTOUCHED");
+    let _ = fs::remove_file(&external);
+}
