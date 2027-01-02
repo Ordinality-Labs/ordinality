@@ -17,7 +17,7 @@ Everything uses the M1 canonical encoding ([01-encoding.md](../format-spec/01-en
 - The M1 decoder rules apply unchanged: trailing bytes, a truncated record, an unknown domain tag and an oversized length prefix are each an error ([01-encoding.md, 1.2](../format-spec/01-encoding.md#12-decoder-rules)). Errors this document adds are all `InvalidValue`.
 - Profiles, algorithm IDs, Typed_Public_Keys, Key_IDs and signatures are those of [03-keys-and-signatures.md](../format-spec/03-keys-and-signatures.md). The signed header (H1 to H4) is that of [04-signed-records.md, 4.1](../format-spec/04-signed-records.md#41-signed-header).
 
-**Worked examples.** A block opened with ```` ```hex <vector file> <tcId> <field> ```` shows one case of a file in `crates/pqvcs-kernel/vectors/history/` (or `crates/pqvcs-kernel/vectors/pack/` when `<vector file>` starts with `pack/`). Each line is hex bytes, or `{key}` for the value of that key in the same case, followed by `;` and a comment. `{key[n]}` is the `n`th value (counting from 0) of a key the case repeats. The lines, joined, are exactly `<field>` of that case, or its `n`th value when the opening line names `<field>[n]`. A block whose opening line ends with `contains` is a contiguous part of the field. A block opened with ```` ```text ```` holds the field's ASCII bytes. Section 11 says how every block was checked.
+**Worked examples.** A block opened with ```` ```hex <vector file> <tcId> <field> ```` shows one case of a file in `crates/pqvcs-kernel/vectors/history/` (or `crates/pqvcs-kernel/vectors/pack/` when `<vector file>` starts with `pack/`, or `crates/pqvcs-kernel/vectors/keys/` when `<vector file>` starts with `keys/`). Each line is hex bytes, or `{key}` for the value of that key in the same case, followed by `;` and a comment. `{key[n]}` is the `n`th value (counting from 0) of a key the case repeats. The lines, joined, are exactly `<field>` of that case, or its `n`th value when the opening line names `<field>[n]`. A block whose opening line ends with `contains` is a contiguous part of the field. A block opened with ```` ```text ```` holds the field's ASCII bytes. Section 11 says how every block was checked.
 
 ## 2. Domain tags
 
@@ -1375,6 +1375,79 @@ status = revoked
 reason = lost laptop
 ```
 
+### Encrypted device key backup (`pqvcs/key-backup/v1`)
+
+Passphrase-encrypted offline backups of a device signing key are written by `ord key backup` and restored by `ord key restore` (`crates/pqvcs-keystore/src/file/backup.rs`). A backup file is a self-contained, authenticated UTF-8 text envelope wrapping a canonical `Secret_Key_Text` (`pqvcs-secret-key-v1:<lowercase hex of pqvcs/secretkey/v1>`, [docs/onramp/format.md](../onramp/format.md)). It is not a binary M1/M2 canonical record and is never stored in `.ord/objects/`, hashed, or signed.
+
+**File bounds and atomic storage:**
+
+- **Maximum file size (`MAX_BACKUP_FILE_LEN`):** `4,096` bytes. Larger inputs or non-UTF-8 inputs MUST be rejected unread before parsing or key derivation.
+- **Passphrase:** MUST be non-empty (`passphrase.len() >= 1`).
+- **Permissions and atomic writes:** writers stage the complete UTF-8 envelope in a sibling temporary file created with mode `0600` on Unix, flush with `sync_all`, atomically rename it to the destination path, and flush the parent directory.
+- **Memory hygiene:** writers and readers hold plaintext key material and derived symmetric keys inside `zeroize::Zeroizing` buffers and never log passphrases or plaintext keys.
+
+**Envelope framing and strict parser rules:**
+
+- Line-oriented UTF-8 text. Each line is trimmed of leading and trailing whitespace; blank lines and `#`-prefixed comment lines are ignored.
+- Every other line MUST have the form `key = value` (split on the first `=`, with both `key` and `value` trimmed). Lines without `=` are rejected.
+- **Closed 7-key vocabulary:** ONLY the seven fields in the table below are permitted. Any unknown header key or duplicate header key MUST be rejected before running PBKDF2-HMAC-SHA256.
+- **Canonical lowercase hex:** `salt_hex`, `nonce_hex`, and `ciphertext_hex` MUST consist solely of even-length lowercase ASCII hexadecimal digits (`0`–`9`, `a`–`f`). Uppercase ASCII hex (`A`–`F`), odd lengths, or any non-hex character MUST be rejected before hex decoding and before running PBKDF2-HMAC-SHA256.
+- **Fail-fast validation:** decoders MUST validate all seven fields, bounds, and lowercase hex rules before invoking PBKDF2-HMAC-SHA256 so malformed inputs fail immediately without wasting CPU or touching the device key directory.
+- **Canonical writer order:** writers emit the seven lines in exact table order (`schema`, `kdf`, `iterations`, `aead`, `salt_hex`, `nonce_hex`, `ciphertext_hex`), each terminated by `\n`, using `DEFAULT_KDF_ITERATIONS` (`600,000`).
+
+| # | Field | Value / encoding | Decoder checks |
+| --- | --- | --- | --- |
+| 1 | `schema` | literal `pqvcs/key-backup/v1` (`KEY_BACKUP_SCHEMA`) | exact match |
+| 2 | `kdf` | literal `pbkdf2-hmac-sha256` (`BACKUP_KDF_ID`) | exact match |
+| 3 | `iterations` | base-10 unsigned 32-bit integer (`u32`, ASCII digits only) | `100,000` (`MIN_KDF_ITERATIONS`) `<= iterations <=` `5,000,000` (`MAX_KDF_ITERATIONS`); writer default `600,000` (`DEFAULT_KDF_ITERATIONS`) |
+| 4 | `aead` | literal `aes-256-gcm` (`BACKUP_AEAD_ID`) | exact match |
+| 5 | `salt_hex` | 64 lowercase ASCII hex digits (`32` bytes, `SALT_LEN`) | strictly lowercase hex; decodes to exactly `32` bytes |
+| 6 | `nonce_hex` | 24 lowercase ASCII hex digits (`12` bytes, `NONCE_LEN`) | strictly lowercase hex; decodes to exactly `12` bytes |
+| 7 | `ciphertext_hex` | lowercase ASCII hex of `AES-256-GCM` ciphertext with 16-byte tag appended | strictly lowercase hex; decoded length `17..=4,160` bytes (`> 16`-byte GCM tag and `<= MAX_KEY_FILE_LEN + 64`) |
+
+**Key derivation, 99-byte binary AAD, and authenticated decryption:**
+
+1. Derive a 32-byte AES-256 key (`DERIVED_KEY_LEN = 32`) via `PBKDF2-HMAC-SHA256(passphrase, salt, iterations, dkLen = 32)`.
+2. Construct the exact **99-byte binary AAD** (`build_aad` in `crates/pqvcs-keystore/src/file/backup.rs`) by concatenating the following six parts in order with no padding (note that `iterations` is followed immediately by `aead` with **no** `0x00` separator between them):
+
+| Offset | Size | Field | Bytes |
+| --- | --- | --- | --- |
+| `0` | `20` | `schema` + NUL | `"pqvcs/key-backup/v1"` (`70717663732f6b65792d6261636b75702f7631`) then `0x00` |
+| `20` | `19` | `kdf` + NUL | `"pbkdf2-hmac-sha256"` (`70626b6466322d686d61632d736861323536`) then `0x00` |
+| `39` | `4` | `iterations` | 4-byte big-endian unsigned integer (`u32::to_be_bytes`) |
+| `43` | `12` | `aead` + NUL | `"aes-256-gcm"` (`6165732d3235362d67636d`) then `0x00` |
+| `55` | `32` | `salt` | raw 32-byte salt decoded from `salt_hex` |
+| `87` | `12` | `nonce` | raw 12-byte nonce decoded from `nonce_hex` |
+
+3. Decrypt and authenticate `ciphertext_hex` using `AES-256-GCM(key = derived_key, nonce = nonce, aad = aad)`. Any authentication failure MUST reject the backup (`BackupDecrypt`) without modifying the key store directory.
+4. Parse the decrypted UTF-8 plaintext as canonical `Secret_Key_Text` (`pqvcs-secret-key-v1:<hex>` -> `pqvcs/secretkey/v1`), verify its algorithm and `Key_ID` integrity, and only then atomically install it into the device key directory (archiving any existing valid or damaged key file without overwriting).
+
+#### Worked examples: `pqvcs/key-backup/v1`
+
+Golden vector `crates/pqvcs-kernel/vectors/keys/key-backup.txt` covers both `Profile::Default` (`default-rfc-composite`, `iterations = 100,000`) and `Profile::Strict` (`strict-mldsa87`, `iterations = 600,000`), plus negative vectors for unknown header keys, duplicate keys, uppercase hex, out-of-range iterations, and tampered AAD or ciphertext.
+
+Case `default-rfc-composite`: 99-byte binary AAD for `iterations = 100,000` (`0x000186a0`):
+
+```hex keys/key-backup.txt default-rfc-composite aad
+70717663732f6b65792d6261636b75702f763100  ; "pqvcs/key-backup/v1" + 0x00 (20 bytes)
+70626b6466322d686d61632d73686132353600    ; "pbkdf2-hmac-sha256" + 0x00 (19 bytes)
+000186a0                                  ; iterations = 100,000 (u32 BE, 4 bytes)
+6165732d3235362d67636d00                  ; "aes-256-gcm" + 0x00 (12 bytes)
+{salt}                                    ; 32-byte salt
+{nonce}                                   ; 12-byte nonce
+```
+
+Case `strict-mldsa87`: 99-byte binary AAD for `iterations = 600,000` (`0x000927c0`, CLI default):
+
+```hex keys/key-backup.txt strict-mldsa87 aad
+70717663732f6b65792d6261636b75702f763100  ; "pqvcs/key-backup/v1" + 0x00 (20 bytes)
+70626b6466322d686d61632d73686132353600    ; "pbkdf2-hmac-sha256" + 0x00 (19 bytes)
+000927c0                                  ; iterations = 600,000 (u32 BE, 4 bytes)
+6165732d3235362d67636d00                  ; "aes-256-gcm" + 0x00 (12 bytes)
+{salt}                                    ; 32-byte salt
+{nonce}                                   ; 12-byte nonce
+```
+
 ### Packfiles and indexes (`.ord/objects/packs/`, DRAFT)
 
 > **Status: DRAFT (not frozen until M8).** This packfile, index, and delta wire format is a draft early-preview storage layout matching `crates/pqvcs-kernel-store/src/pack.rs`, `pack/writer.rs`, and `pack/delta.rs`, with golden vectors in `crates/pqvcs-kernel/vectors/pack/`. It is not a transfer format and may change before 1.0.
@@ -1583,9 +1656,9 @@ Vector `pack/delta.txt`: standalone LEB128 delta streams illustrating COPY/INSER
 
 Every `hex` and `text` worked example above is verified on every `cargo test` run by `crates/pqvcs-kernel/tests/integration/format_doc_m2.rs` (following the same pattern as `crates/pqvcs-sign/tests/integration/format_doc.rs` for `docs/onramp/format.md`). The integration test:
 
-1. parses each `.txt` vector file in `crates/pqvcs-kernel/vectors/history/` and `crates/pqvcs-kernel/vectors/pack/` into `tcId` cases of `key = hex` lines, preserving repeated keys in order;
+1. parses each `.txt` vector file in `crates/pqvcs-kernel/vectors/history/`, `crates/pqvcs-kernel/vectors/pack/`, and `crates/pqvcs-kernel/vectors/keys/key-backup.txt` into `tcId` cases of `key = hex` lines, preserving repeated keys in order;
 2. for each ```` ```hex <file> <tcId> <field> ```` or ```` ```text <file> <tcId> <field> ```` block, joins its hex items and substitutes each `{key}` or `{key[n]}` with that case's bytes, then requires the result to equal `<field>` (or `<field>[n]`) byte for byte, or, for `contains` blocks, to appear as a contiguous slice inside it (`text` blocks are compared as ASCII);
-3. requires every `.txt` file in `crates/pqvcs-kernel/vectors/history/` and `crates/pqvcs-kernel/vectors/pack/` to appear in at least one verified worked example block;
-4. asserts that every M2 domain tag in `DomainTag::ALL` is documented in section 2's domain tag table, every `ConflictOrigin` code is documented in section 7, and every packfile magic version and `comp` mode defined in `crates/pqvcs-kernel-store/src/pack.rs` is documented in section 10.
+3. requires every `.txt` file in `crates/pqvcs-kernel/vectors/history/`, `crates/pqvcs-kernel/vectors/pack/`, and `keys/key-backup.txt` to appear in at least one verified worked example block;
+4. asserts that every M2 domain tag in `DomainTag::ALL` is documented in section 2's domain tag table, every `ConflictOrigin` code is documented in section 7, every packfile magic version and `comp` mode defined in `crates/pqvcs-kernel-store/src/pack.rs` is documented in section 10, and the `pqvcs/key-backup/v1` parameter bounds in `crates/pqvcs-keystore/src/file/backup.rs` match section 10.
 
-Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel/tests/integration/backend_golden_op_checkpoint.rs` verifies `op-checkpoint.txt` (`OpCheckpointState` v1), `crates/pqvcs-kernel/tests/integration/backend_golden_view_v4.rs` verifies `view-v4.txt`, `crates/pqvcs-kernel/tests/integration/backend_golden_tag.rs` verifies `tag.txt` (including `pqvcs/tag/v1` and `pqvcs/tag-sig/v1`), `crates/pqvcs-kernel-store/tests/unit/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints and optional `\0ORDWC\x01` on-disk Zstd framing) against `WcState::decode`, `WcState::encode`, `WcState::load_from_optional`, and `WcState::save_to`, and `crates/pqvcs-cli-runtime/src/format_doc_m2_trust_tests.rs` plus `crates/pqvcs-cli-inspect/src/manifest_conformance_tests.rs` verify the Section 10 `key-trust` and `format = 1` team signer manifest golden vectors (`crates/pqvcs-cli-runtime/vectors/key-trust.txt`, `crates/pqvcs-cli-runtime/vectors/team-manifest.manifest`) and specification conformance against `ScopeStore`, `TrustStore::merge`, `TrustManifest`, and `ord key import` / `export-manifest`.
+Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel/tests/integration/backend_golden_op_checkpoint.rs` verifies `op-checkpoint.txt` (`OpCheckpointState` v1), `crates/pqvcs-kernel/tests/integration/backend_golden_view_v4.rs` verifies `view-v4.txt`, `crates/pqvcs-kernel/tests/integration/backend_golden_tag.rs` verifies `tag.txt` (including `pqvcs/tag/v1` and `pqvcs/tag-sig/v1`), `crates/pqvcs-kernel-store/tests/unit/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), `crates/pqvcs-keystore/src/file/backup_tests.rs` and `docs/m8/test_key_backup_vectors.py` independently verify every positive and negative `pqvcs/key-backup/v1` vector (`keys/key-backup.txt`), `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints and optional `\0ORDWC\x01` on-disk Zstd framing) against `WcState::decode`, `WcState::encode`, `WcState::load_from_optional`, and `WcState::save_to`, and `crates/pqvcs-cli-runtime/src/format_doc_m2_trust_tests.rs` plus `crates/pqvcs-cli-inspect/src/manifest_conformance_tests.rs` verify the Section 10 `key-trust` and `format = 1` team signer manifest golden vectors (`crates/pqvcs-cli-runtime/vectors/key-trust.txt`, `crates/pqvcs-cli-runtime/vectors/team-manifest.manifest`) and specification conformance against `ScopeStore`, `TrustStore::merge`, `TrustManifest`, and `ord key import` / `export-manifest`.

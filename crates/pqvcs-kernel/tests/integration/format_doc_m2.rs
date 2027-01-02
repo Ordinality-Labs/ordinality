@@ -27,6 +27,10 @@ fn load_cases(file: &str) -> Vec<Case> {
         repo_root()
             .join("crates/pqvcs-kernel/vectors/pack")
             .join(pack_file)
+    } else if let Some(keys_file) = file.strip_prefix("keys/") {
+        repo_root()
+            .join("crates/pqvcs-kernel/vectors/keys")
+            .join(keys_file)
     } else {
         repo_root()
             .join("crates/pqvcs-kernel/vectors/history")
@@ -169,9 +173,10 @@ fn every_m2_worked_example_matches_its_vector() {
             all_files.insert(format!("pack/{name}"));
         }
     }
+    all_files.insert("keys/key-backup.txt".to_owned());
     assert_eq!(
         seen_files, all_files,
-        "docs/m2/format.md must cover every .txt file in crates/pqvcs-kernel/vectors/history/ and crates/pqvcs-kernel/vectors/pack/"
+        "docs/m2/format.md must cover every .txt file in crates/pqvcs-kernel/vectors/history/, crates/pqvcs-kernel/vectors/pack/, and keys/key-backup.txt"
     );
 }
 
@@ -522,6 +527,52 @@ fn run_checkpoints_format_is_documented() {
         assert!(
             found_limits.contains(limit_name),
             "expected {limit_name} constant in checkpoint.rs"
+        );
+    }
+}
+
+#[test]
+fn key_backup_format_is_documented() {
+    let doc = std::fs::read_to_string(repo_root().join("docs/m2/format.md")).unwrap();
+    let sec10 = section(&doc, "## 10. ", "## 11. ");
+
+    let backup_src =
+        std::fs::read_to_string(repo_root().join("crates/pqvcs-keystore/src/file/backup.rs"))
+            .unwrap();
+
+    let expected_limits = [
+        "DEFAULT_KDF_ITERATIONS",
+        "MIN_KDF_ITERATIONS",
+        "MAX_KDF_ITERATIONS",
+        "SALT_LEN",
+        "NONCE_LEN",
+        "MAX_BACKUP_FILE_LEN",
+    ];
+    let mut found_limits = BTreeSet::new();
+
+    for raw_line in backup_src.lines() {
+        let line = raw_line.trim();
+        for &limit_name in &expected_limits {
+            if let Some(limit) = parse_const_usize(line, limit_name) {
+                let doc_const = format!("`{limit_name}`");
+                let doc_value = format!("`{}`", format_with_commas(limit));
+                assert!(
+                    sec10.contains(&doc_const) && sec10.contains(&doc_value),
+                    "docs/m2/format.md Section 10 is missing {doc_const} ({doc_value})"
+                );
+                found_limits.insert(limit_name);
+            }
+        }
+    }
+
+    assert!(
+        sec10.contains("`pqvcs/key-backup/v1`"),
+        "docs/m2/format.md Section 10 is missing `pqvcs/key-backup/v1`"
+    );
+    for &limit_name in &expected_limits {
+        assert!(
+            found_limits.contains(limit_name),
+            "expected {limit_name} constant in backup.rs"
         );
     }
 }

@@ -298,6 +298,30 @@ ciphertext_hex = {}\n",
     Ok(out)
 }
 
+const ALLOWED_HEADER_KEYS: [&str; 7] = [
+    "schema",
+    "kdf",
+    "iterations",
+    "aead",
+    "salt_hex",
+    "nonce_hex",
+    "ciphertext_hex",
+];
+
+fn decode_lowercase_hex(value: &str, field: &'static str) -> Result<Vec<u8>, KeyStoreError> {
+    if !value
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(KeyStoreError::BackupInvalid {
+            reason: format!("invalid `{field}` in backup header: must be lowercase hex"),
+        });
+    }
+    hex::decode(value).map_err(|_| KeyStoreError::BackupInvalid {
+        reason: format!("invalid `{field}` in backup header"),
+    })
+}
+
 fn decrypt_backup_envelope(
     input: &str,
     passphrase: &[u8],
@@ -313,7 +337,14 @@ fn decrypt_backup_envelope(
                 reason: "malformed backup header line".to_owned(),
             });
         };
-        if map.insert(key.trim(), value.trim()).is_some() {
+        let key = key.trim();
+        let value = value.trim();
+        if !ALLOWED_HEADER_KEYS.contains(&key) {
+            return Err(KeyStoreError::BackupInvalid {
+                reason: "unknown key in backup header".to_owned(),
+            });
+        }
+        if map.insert(key, value).is_some() {
             return Err(KeyStoreError::BackupInvalid {
                 reason: "duplicate key in backup header".to_owned(),
             });
@@ -343,7 +374,13 @@ fn decrypt_backup_envelope(
             reason: "unsupported backup AEAD cipher".to_owned(),
         });
     }
-    let iterations: u32 = req("iterations")?
+    let iterations_str = req("iterations")?;
+    if iterations_str.is_empty() || !iterations_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(KeyStoreError::BackupInvalid {
+            reason: "invalid `iterations` value in backup header".to_owned(),
+        });
+    }
+    let iterations: u32 = iterations_str
         .parse()
         .map_err(|_| KeyStoreError::BackupInvalid {
             reason: "invalid `iterations` value in backup header".to_owned(),
@@ -359,18 +396,14 @@ fn decrypt_backup_envelope(
         reason: "invalid `iterations` value".to_owned(),
     })?;
 
-    let salt_vec = hex::decode(req("salt_hex")?).map_err(|_| KeyStoreError::BackupInvalid {
-        reason: "invalid `salt_hex` in backup header".to_owned(),
-    })?;
+    let salt_vec = decode_lowercase_hex(req("salt_hex")?, "salt_hex")?;
     let salt: [u8; SALT_LEN] = salt_vec
         .try_into()
         .map_err(|_| KeyStoreError::BackupInvalid {
             reason: "unexpected salt length in backup header".to_owned(),
         })?;
 
-    let nonce_vec = hex::decode(req("nonce_hex")?).map_err(|_| KeyStoreError::BackupInvalid {
-        reason: "invalid `nonce_hex` in backup header".to_owned(),
-    })?;
+    let nonce_vec = decode_lowercase_hex(req("nonce_hex")?, "nonce_hex")?;
     let nonce_bytes: [u8; NONCE_LEN] =
         nonce_vec
             .try_into()
@@ -378,11 +411,10 @@ fn decrypt_backup_envelope(
                 reason: "unexpected nonce length in backup header".to_owned(),
             })?;
 
-    let mut buf = Zeroizing::new(hex::decode(req("ciphertext_hex")?).map_err(|_| {
-        KeyStoreError::BackupInvalid {
-            reason: "invalid `ciphertext_hex` in backup header".to_owned(),
-        }
-    })?);
+    let mut buf = Zeroizing::new(decode_lowercase_hex(
+        req("ciphertext_hex")?,
+        "ciphertext_hex",
+    )?);
     if buf.len() <= AES_256_GCM.tag_len() || buf.len() > MAX_KEY_FILE_LEN.saturating_add(64) {
         return Err(KeyStoreError::BackupInvalid {
             reason: "unexpected ciphertext length in backup".to_owned(),

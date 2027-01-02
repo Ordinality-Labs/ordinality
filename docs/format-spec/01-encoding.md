@@ -189,6 +189,7 @@ The vector files under `crates/pqvcs-kernel/vectors/` share one text format:
 | `objects/loose-framing.txt` | Self-describing loose-object `\0ORDLO\x01` framing (raw, Zstd, legacy LZ4, and malformed frames) |
 | `chunking/fastcdc-2020-seeded-4mib.txt` | FastCDC chunk boundaries for a fixed 4 MiB input |
 | `keys/key-ids.txt` | Component, composite and strict Key_IDs |
+| `keys/key-backup.txt` | Encrypted device key backup envelopes (`pqvcs/key-backup/v1`), 99-byte binary AADs, and negative parser vectors |
 | `rfc10073/*.txt` | RFC 10073 Appendix E test vectors, in hex |
 | `records/action.txt` | Action record payloads and Entry_IDs |
 | `records/approval.txt` | Approval record payloads |
