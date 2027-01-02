@@ -266,25 +266,13 @@ class CiScopeLockDiffIntegrationTest(CiScopeTestBase):
         self.assertEqual(push_out["e5"], "false")
 
         # Verify --classify-stdin commit-range mode also keeps deps=true from member Cargo.toml.
-        stdin_proc = subprocess.run(
-            [
-                BASH,
-                str(SCRIPT),
-                "--classify-stdin",
-                "--base-sha",
-                base_sha,
-                "--head-sha",
-                head_sha,
-                "--diff-mode",
-                "three-dot",
-            ],
+        stdin_out = self.run_classify_stdin(
+            "Cargo.lock\ncrates/pqvcs-cli-rehearse/Cargo.toml\n",
+            include_metadata=True,
+            use_subprocess=True,
             cwd=repo,
-            input="Cargo.lock\ncrates/pqvcs-cli-rehearse/Cargo.toml\n",
-            capture_output=True,
-            text=True,
-            check=True,
+            extra_args=("--base-sha", base_sha, "--head-sha", head_sha, "--diff-mode", "three-dot"),
         )
-        stdin_out = parse_kv(stdin_proc.stdout)
         self.assertEqual(stdin_out["cargo_lock_internal_only"], "true")
         self.assertEqual(stdin_out["cargo_lock_crates"], "pqvcs-cli-rehearse")
         self.assertEqual(stdin_out["deps"], "true")
@@ -334,15 +322,13 @@ class CiScopeLockDiffIntegrationTest(CiScopeTestBase):
         rehearse_toml.write_text(rehearse_toml.read_text(encoding="utf-8") + "\n# staged\n", encoding="utf-8")
         git(repo, "add", "Cargo.lock", "crates/pqvcs-cli-rehearse/Cargo.toml")
 
-        proc = subprocess.run(
-            [BASH, str(SCRIPT), "--classify-stdin", "--staged"],
+        staged_out = self.run_classify_stdin(
+            "Cargo.lock\ncrates/pqvcs-cli-rehearse/Cargo.toml\n",
+            include_metadata=True,
+            use_subprocess=True,
             cwd=repo,
-            input="Cargo.lock\ncrates/pqvcs-cli-rehearse/Cargo.toml\n",
-            capture_output=True,
-            text=True,
-            check=True,
+            extra_args=("--staged",),
         )
-        staged_out = parse_kv(proc.stdout)
         self.assertEqual(staged_out["cargo_lock_internal_only"], "true")
         self.assertEqual(staged_out["cargo_lock_crates"], "pqvcs-cli-rehearse")
         self.assertEqual(staged_out["rust"], "true")
@@ -362,16 +348,14 @@ class CiScopeLockDiffIntegrationTest(CiScopeTestBase):
         git(repo, "add", "Cargo.lock", env=alt_env)
         (repo / "Cargo.lock").write_text(internal_lock, encoding="utf-8")
 
-        alt_proc = subprocess.run(
-            [BASH, str(SCRIPT), "--classify-stdin", "--staged"],
+        alt_out = self.run_classify_stdin(
+            "Cargo.lock\n",
+            include_metadata=True,
+            use_subprocess=True,
             cwd=repo,
-            env=alt_env,
-            input="Cargo.lock\n",
-            capture_output=True,
-            text=True,
-            check=True,
+            extra_args=("--staged",),
+            env_overrides={"GIT_INDEX_FILE": str(alt_index)},
         )
-        alt_out = parse_kv(alt_proc.stdout)
         self.assertEqual(alt_out["cargo_lock_internal_only"], "false")
         self.assertEqual(alt_out["cargo_lock_crates"], "")
         self.assertEqual(alt_out["sign_action"], "true")

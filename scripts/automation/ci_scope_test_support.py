@@ -19,6 +19,7 @@ try:
         assert_docs_static_workflow_contract,
         docs_static_linux_gate_cases,
     )
+    from scripts.automation.ci_scope_gh_stub import install_gh_json_stub as _install_gh_json_stub
     from scripts.automation.ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin
     from scripts.automation.ci_scope_shared_fixtures import (
         BASH,
@@ -55,6 +56,7 @@ except ModuleNotFoundError:
         assert_docs_static_workflow_contract,
         docs_static_linux_gate_cases,
     )
+    from ci_scope_gh_stub import install_gh_json_stub as _install_gh_json_stub
     from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin
     from ci_scope_shared_fixtures import (
         BASH,
@@ -88,6 +90,47 @@ except ModuleNotFoundError:
 CODEQL_WORKFLOW = ROOT / ".github" / "workflows" / "codeql.yml"
 CODEQL_CONFIG = ROOT / ".github" / "codeql" / "codeql-config.yml"
 ZERO_OID = "0" * 40
+
+
+def _clone_template_repo(src: Path, dest: Path) -> None:
+    """Create an isolated repo clone sharing immutable `.git/objects` via alternates."""
+    src_str = str(src)
+    src_git = src / ".git"
+    src_objects = (src_git / "objects").resolve()
+    src_alt_file = src_git / "objects" / "info" / "alternates"
+    alternates_lines: list[str] = [src_objects.as_posix()]
+    if src_alt_file.is_file():
+        for line in src_alt_file.read_text(encoding="utf-8").splitlines():
+            if line and line not in alternates_lines:
+                alternates_lines.append(line)
+    alternates_payload = "\n".join(alternates_lines) + "\n"
+
+    def _copy_dir(src_dir: str, dst_dir: str, *, in_git_root: bool = False) -> None:
+        os.mkdir(dst_dir)
+        if in_git_root:
+            obj_dir = os.path.join(dst_dir, "objects")
+            obj_info = os.path.join(obj_dir, "info")
+            os.mkdir(obj_dir)
+            os.mkdir(obj_info)
+            os.mkdir(os.path.join(obj_dir, "pack"))
+            with open(os.path.join(obj_info, "alternates"), "w", encoding="utf-8") as fh:
+                fh.write(alternates_payload)
+        with os.scandir(src_dir) as entries:
+            for entry in entries:
+                name = entry.name
+                if in_git_root and name in ("objects", "hooks"):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    _copy_dir(
+                        entry.path,
+                        os.path.join(dst_dir, name),
+                        in_git_root=(not in_git_root and src_dir == src_str and name == ".git"),
+                    )
+                elif not name.endswith(".lock"):
+                    with open(entry.path, "rb") as rf, open(os.path.join(dst_dir, name), "wb") as wf:
+                        wf.write(rf.read())
+
+    _copy_dir(src_str, str(dest))
 
 
 def is_repo_root_subscript(node: ast.AST) -> bool:
@@ -597,7 +640,7 @@ class CiScopeTestBase(unittest.TestCase):
     def init_check_workflow_workspace_repo(self) -> tuple[Path, str, str]:
         template_repo, base_sha, workflow_text = _SHARED_FIXTURES.get_check_workflow_template_repo()
         repo = self.tmp_root / f"check_workflow_repo_{len(list(self.tmp_root.iterdir()))}"
-        shutil.copytree(template_repo, repo)
+        _clone_template_repo(template_repo, repo)
         return repo, base_sha, workflow_text
 
     def get_workspace_docs_template_repo(self) -> tuple[Path, str, str]:
@@ -613,7 +656,7 @@ class CiScopeTestBase(unittest.TestCase):
             env, overrides = os.environ.copy(), (env_overrides or {})
             if "CI_SCOPE_PYTHON" not in overrides:
                 env["CI_SCOPE_PYTHON"] = sys.executable
-            if use_persistent_helper and extra_args and mode in (None, "check") and "CI_SCOPE_HELPER_ADDR" not in overrides:
+            if use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in overrides:
                 env["CI_SCOPE_HELPER_ADDR"], env["CI_SCOPE_HELPER_TOKEN"] = _SHARED_FIXTURES.get_helper_worker()
             elif not use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in overrides:
                 env.pop("CI_SCOPE_HELPER_ADDR", None); env.pop("CI_SCOPE_HELPER_TOKEN", None)
@@ -632,7 +675,7 @@ class CiScopeTestBase(unittest.TestCase):
         env["GITHUB_OUTPUT"] = str(output_file)
         if "CI_SCOPE_PYTHON" not in env_overrides:
             env["CI_SCOPE_PYTHON"] = sys.executable
-        if mode == "check" and use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in env_overrides:
+        if use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in env_overrides:
             env["CI_SCOPE_HELPER_ADDR"], env["CI_SCOPE_HELPER_TOKEN"] = _SHARED_FIXTURES.get_helper_worker()
         elif not use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in env_overrides:
             env.pop("CI_SCOPE_HELPER_ADDR", None); env.pop("CI_SCOPE_HELPER_TOKEN", None)
@@ -661,121 +704,15 @@ class CiScopeTestBase(unittest.TestCase):
 
     def init_repo(self) -> tuple[Path, str]:
         repo = self.tmp_root / "repo"
-        shutil.copytree(self._template_repo, repo)
+        _clone_template_repo(self._template_repo, repo)
         return repo, self._template_head_sha
 
     def install_gh_json_stub(self) -> tuple[Path, Path, Path]:
-        bin_dir = self.tmp_root / f"gh_bin_{len(list(self.tmp_root.iterdir()))}"
-        bin_dir.mkdir()
-        config_path = bin_dir / "config.json"
-        log_path = bin_dir / "calls.log"
-        jq_bin = shutil.which("jq")
-        if jq_bin and shutil.which("sh"):
-            write_executable(
-                bin_dir / "gh",
-                f"""#!/bin/sh
-set -eu
-if [ "$#" -lt 2 ] || [ "$1" != "api" ]; then
-    exit 2
-fi
-endpoint="$2"
-shift 2
-jq_expr=""
-while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--jq" ] && [ "$#" -ge 2 ]; then
-        jq_expr="$2"
-        shift 2
-    else
-        shift
-    fi
-done
-if [ -n "${{GH_API_LOG:-}}" ]; then
-    printf '%s\\n' "$endpoint" >> "$GH_API_LOG"
-fi
-if [ -n "$jq_expr" ]; then
-    exec "{jq_bin}" -r --arg __gh_ep "$endpoint" "((to_entries | map(select(.key as \\$__gh_k | \\$__gh_ep | startswith(\\$__gh_k))) | sort_by(.key | length) | reverse | .[0].value) // null) as \\$__gh_entry | if \\$__gh_entry == null then (\\"\\" | halt_error(1)) elif ((\\$__gh_entry.exit_code // 0) != 0) then (\\"\\" | halt_error((\\$__gh_entry.exit_code | tonumber))) else ((\\$__gh_entry.json // {{}}) | ($jq_expr)) end" "$GH_API_CONFIG"
-else
-    exec "{jq_bin}" -r --arg __gh_ep "$endpoint" '((to_entries | map(select(.key as $__gh_k | $__gh_ep | startswith($__gh_k))) | sort_by(.key | length) | reverse | .[0].value) // null) as $__gh_entry | if $__gh_entry == null then ("" | halt_error(1)) elif (($__gh_entry.exit_code // 0) != 0) then ("" | halt_error(($__gh_entry.exit_code | tonumber))) else ($__gh_entry.json // {{}}) end' "$GH_API_CONFIG"
-fi
-""",
-            )
-            return bin_dir, config_path, log_path
-
-        stub_py = bin_dir / "gh_stub.py"
-        stub_py.write_text(
-            """import json
-import os
-import sys
-
-args = sys.argv[1:]
-if len(args) < 2 or args[0] != "api":
-    sys.exit(2)
-
-endpoint = args[1]
-log_path = os.environ.get("GH_API_LOG")
-if log_path:
-    with open(log_path, "a", encoding="utf-8") as handle:
-        handle.write(endpoint + "\\n")
-
-with open(os.environ["GH_API_CONFIG"], "r", encoding="utf-8") as handle:
-    config = json.load(handle)
-
-entry = None
-for key, value in sorted(config.items(), key=lambda kv: len(kv[0]), reverse=True):
-    if endpoint.startswith(key):
-        entry = value
-        break
-
-if entry is None:
-    sys.exit(1)
-
-exit_code = entry.get("exit_code", 0)
-if exit_code != 0:
-    sys.exit(exit_code)
-
-payload = entry.get("json", {})
-if "workflow_runs" in payload:
-    run_id = os.environ.get("CURRENT_RUN_ID", "")
-    eligible = [
-        run
-        for run in (payload.get("workflow_runs") or [])
-        if run.get("event") != "pull_request"
-        and str(run.get("id", "")) != run_id
-        and run.get("head_sha")
-        and run.get("conclusion") != "cancelled"
-    ]
-    latest = eligible[0] if eligible else {}
-    green = next((r["head_sha"] for r in eligible if r.get("conclusion") == "success"), "")
-    sys.stdout.write(
-        f"{latest.get('id', '')}|{latest.get('conclusion') or ''}|{latest.get('head_sha') or ''}|{green}\\n"
-    )
-elif "jobs" in payload:
-    jobs = payload.get("jobs") or []
-    total_count = payload.get("total_count", len(jobs))
-    sys.stdout.write(f"__META__|{len(jobs)}|{total_count}\\n")
-    for job in jobs:
-        if (job.get("status") or "") != "completed" or job.get("conclusion") not in ("success", "skipped", "neutral"):
-            sys.stdout.write(f"{job.get('name') or ''}\\n")
-elif endpoint.startswith("repos/") and "/compare/" in endpoint:
-    status, files, commits = payload.get("status") or "", payload.get("files") or [], payload.get("commits") or []
-    bkey = "base_commit" if os.environ.get("EVENT_NAME") == "push" else "merge_base_commit"
-    btree = (((payload.get(bkey) or {}).get("commit") or {}).get("tree") or {}).get("sha") or ""
-    htree = (((commits[-1] if commits else {}).get("commit") or {}).get("tree") or {}).get("sha") or ""
-    sys.stdout.write(f"__META__|{status}|{len(files)}|{btree}|{htree}\\n")
-    if os.environ.get("EVENT_NAME") != "push" or status == "ahead":
-        sys.stdout.writelines(f"{i.get('filename') or ''}\\t{i.get('previous_filename') or ''}\\n" for i in files)
-""",
-            encoding="utf-8",
-        )
-        write_executable(
-            bin_dir / "gh",
-            f'#!/bin/sh\nexec "{sys.executable}" "{stub_py}" "$@"\n',
-        )
-        return bin_dir, config_path, log_path
+        return _install_gh_json_stub(self.tmp_root, write_executable)
 
     def init_workspace_repo(self) -> tuple[Path, str]:
         repo = self.tmp_root / f"workspace_repo_{len(list(self.tmp_root.iterdir()))}"
-        shutil.copytree(self._workspace_template_repo, repo)
+        _clone_template_repo(self._workspace_template_repo, repo)
         return repo, self._workspace_base_sha
 
 
