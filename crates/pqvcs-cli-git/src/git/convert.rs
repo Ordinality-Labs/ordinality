@@ -23,6 +23,7 @@ use pqvcs_cli_core::CliError;
 
 mod cat_file;
 mod filter_state;
+mod smudge_workers;
 mod workers;
 
 #[doc(hidden)]
@@ -31,13 +32,18 @@ pub use self::cat_file::{FilteredCatFile, MarkerSearcher};
 pub use self::filter_state::{
     compute_driver_fingerprints, snapshot_for_attrs, FilterReusePolicy, FilterState,
 };
-pub(crate) use self::workers::clean_batch_with_git_verified;
+#[doc(hidden)]
+pub use self::smudge_workers::{
+    smudge_batch_with_attributes, smudge_batch_with_attributes_with_budget, smudge_with_attributes,
+};
 use self::workers::parse_hash_object_id;
 #[doc(hidden)]
 pub use self::workers::{
     clean_batch_with_git, clean_batch_with_git_with_budget, filter_worker_count_with_budget,
-    smudge_batch_with_attributes, smudge_batch_with_attributes_with_budget, smudge_with_attributes,
     work_tree_matches_attributes,
+};
+pub(crate) use self::workers::{
+    clean_batch_with_git_verified, filter_worker_count, MIN_ITEMS_PER_CLEAN_WORKER,
 };
 
 /// The result of deciding how to convert working-tree bytes to a Git blob.
