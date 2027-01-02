@@ -378,8 +378,13 @@ on:
         )
         for target in expected_targets:
             self.assertIn(target, workflow_text)
-        for runner in ("ubuntu-latest", "ubuntu-24.04-arm", "macos-15-intel", "macos-15", "windows-latest", "windows-11-arm"):
+        for runner in ("ubuntu-latest", "ubuntu-24.04-arm", "macos-15", "windows-latest", "windows-11-arm"):
             self.assertIn(runner, workflow_text)
+        self.assertNotIn("macos-15-intel", workflow_text)
+        self.assertRegex(
+            workflow_text,
+            r"- target:\s+x86_64-apple-darwin\n\s+os:\s+macos-15\b",
+        )
         for token in (
             "name: record-${{ matrix.target }}-${{ matrix.env }}",
             "scripts/repro-record.sh",
@@ -694,39 +699,48 @@ class ReproRecordScriptsRegressionTest(unittest.TestCase):
                 ),
             )
 
+            rustup_log = tmp_path / "rustup.log"
+            _write_exec(
+                bin_dir / "rustup",
+                f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> {rustup_log!s}\nexit 0\n",
+            )
+
             env = os.environ.copy()
             env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
             env["CARGO_HOME"] = str(cargo_home)
 
-            out_record = tmp_path / "record-macos.txt"
-            proc = subprocess.run(
-                [
-                    "bash",
-                    str(script),
-                    "--env-id",
-                    "mac-test",
-                    "--target",
-                    "aarch64-apple-darwin",
-                    "--work",
-                    str(tmp_path / "work-mac"),
-                    "--out",
-                    str(out_record),
-                ],
-                cwd=repo_dir,
-                env=env,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(
-                proc.returncode,
-                0,
-                f"repro-record.sh failed (rc={proc.returncode}):\nstdout={proc.stdout}\nstderr={proc.stderr}",
-            )
-            record = _parse_record(out_record)
-            self.assertEqual(record["target"], "aarch64-apple-darwin")
-            self.assertEqual(record["linker_version"], "@(#)PROGRAM:ld PROJECT:ld-1115.7.3")
-            self.assertEqual(record["sdk_version"], "15.2 (24C94)")
-            self.assertEqual(record["zero_ar_date"], "1")
+            for target in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
+                with self.subTest(target=target):
+                    out_record = tmp_path / f"record-{target}.txt"
+                    proc = subprocess.run(
+                        [
+                            "bash",
+                            str(script),
+                            "--env-id",
+                            f"mac-test-{target}",
+                            "--target",
+                            target,
+                            "--work",
+                            str(tmp_path / f"work-{target}"),
+                            "--out",
+                            str(out_record),
+                        ],
+                        cwd=repo_dir,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(
+                        proc.returncode,
+                        0,
+                        f"repro-record.sh failed (rc={proc.returncode}):\nstdout={proc.stdout}\nstderr={proc.stderr}",
+                    )
+                    record = _parse_record(out_record)
+                    self.assertEqual(record["target"], target)
+                    self.assertEqual(record["linker_version"], "@(#)PROGRAM:ld PROJECT:ld-1115.7.3")
+                    self.assertEqual(record["sdk_version"], "15.2 (24C94)")
+                    self.assertEqual(record["zero_ar_date"], "1")
+            self.assertIn("target add x86_64-apple-darwin", rustup_log.read_text(encoding="utf-8"))
 
     def test_repro_record_ps1_selects_clang_cl_flags_for_windows_arm64(self) -> None:
         ps1_text = (ROOT / "scripts" / "repro-record.ps1").read_text(encoding="utf-8")
