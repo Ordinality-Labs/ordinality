@@ -19,8 +19,10 @@ try:
     from scripts.automation.agent_corpus_budget_support import (
         INLINE_TEST_CFG_RE,
         MAX_INLINE_RUST_TEST_BYTES,
+        MAX_UNIGNORED_ACTIONS_CORPUS_BYTES,
         MAX_UNIGNORED_CRATES_CORPUS_BYTES,
         MAX_UNIGNORED_DOCS_CORPUS_BYTES,
+        MAX_UNIGNORED_EDITORS_CORPUS_BYTES,
         MAX_UNIGNORED_SCRIPTS_CORPUS_BYTES,
         MAX_UNIGNORED_SIDECARS_CORPUS_BYTES,
         MAX_UNIGNORED_SITE_CORPUS_BYTES,
@@ -53,8 +55,10 @@ except ModuleNotFoundError:
     from agent_corpus_budget_support import (
         INLINE_TEST_CFG_RE,
         MAX_INLINE_RUST_TEST_BYTES,
+        MAX_UNIGNORED_ACTIONS_CORPUS_BYTES,
         MAX_UNIGNORED_CRATES_CORPUS_BYTES,
         MAX_UNIGNORED_DOCS_CORPUS_BYTES,
+        MAX_UNIGNORED_EDITORS_CORPUS_BYTES,
         MAX_UNIGNORED_SCRIPTS_CORPUS_BYTES,
         MAX_UNIGNORED_SIDECARS_CORPUS_BYTES,
         MAX_UNIGNORED_SITE_CORPUS_BYTES,
@@ -176,7 +180,7 @@ class AgentCorpusBudgetMixin:
 
     def test_repo_corpus_budget_below_warning_warning_band_and_over_cap(self) -> None:
         cap = MAX_UNIGNORED_REPO_CORPUS_BYTES
-        self.assertEqual(cap, 28 * 1024 * 1024)
+        self.assertEqual(cap, 27 * 1024 * 1024)
         self.assertEqual(WARN_UNIGNORED_REPO_CORPUS_RATIO, 0.90)
         self.assertEqual(
             UNIGNORED_AREA_CORPUS_BUDGETS,
@@ -186,6 +190,8 @@ class AgentCorpusBudgetMixin:
                 "scripts": MAX_UNIGNORED_SCRIPTS_CORPUS_BYTES,
                 "site": MAX_UNIGNORED_SITE_CORPUS_BYTES,
                 "docs": MAX_UNIGNORED_DOCS_CORPUS_BYTES,
+                "editors": MAX_UNIGNORED_EDITORS_CORPUS_BYTES,
+                "actions": MAX_UNIGNORED_ACTIONS_CORPUS_BYTES,
             },
         )
 
@@ -268,13 +274,15 @@ class AgentCorpusBudgetMixin:
         self.assertIn("Largest unignored directories:", error_text)
         self.assertEqual(over_buf.getvalue(), "")
 
-        # Area sub-budgets (crates/, sidecars/, scripts/, site/, docs/): below warning, warning band, and over cap.
+        # Area sub-budgets (crates/, sidecars/, scripts/, site/, docs/, editors/, actions/): below warning, warning band, and over cap.
         for area, sample_path in (
             ("crates", "crates/pqvcs-kernel/src/sample.rs"),
             ("sidecars", "sidecars/ord-mcp/src/sample.rs"),
             ("scripts", "scripts/automation/sample.py"),
             ("site", "site/sample.mjs"),
             ("docs", "docs/guides/sample.md"),
+            ("editors", "editors/vscode/src/sample.ts"),
+            ("actions", "actions/export-gha-cache-env/sample.js"),
         ):
             area_cap = UNIGNORED_AREA_CORPUS_BUDGETS[area]
             with self.subTest(area=area, band="below_warning"):

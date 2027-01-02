@@ -20,7 +20,7 @@ try:
 except ModuleNotFoundError:
     from rust_lexer import find_inline_test_module_spans
 
-MAX_UNIGNORED_REPO_CORPUS_BYTES = 28 * 1024 * 1024
+MAX_UNIGNORED_REPO_CORPUS_BYTES = 27 * 1024 * 1024
 WARN_UNIGNORED_REPO_CORPUS_RATIO = 0.90
 
 MAX_UNIGNORED_CRATES_CORPUS_BYTES = 24 * 1024 * 1024
@@ -28,6 +28,8 @@ MAX_UNIGNORED_SIDECARS_CORPUS_BYTES = 2 * 1024 * 1024
 MAX_UNIGNORED_SCRIPTS_CORPUS_BYTES = 2 * 1024 * 1024
 MAX_UNIGNORED_SITE_CORPUS_BYTES = 512 * 1024
 MAX_UNIGNORED_DOCS_CORPUS_BYTES = 1024 * 1024
+MAX_UNIGNORED_EDITORS_CORPUS_BYTES = 768 * 1024
+MAX_UNIGNORED_ACTIONS_CORPUS_BYTES = 384 * 1024
 
 UNIGNORED_AREA_CORPUS_BUDGETS: dict[str, int] = {
     "crates": MAX_UNIGNORED_CRATES_CORPUS_BYTES,
@@ -35,6 +37,8 @@ UNIGNORED_AREA_CORPUS_BUDGETS: dict[str, int] = {
     "scripts": MAX_UNIGNORED_SCRIPTS_CORPUS_BYTES,
     "site": MAX_UNIGNORED_SITE_CORPUS_BYTES,
     "docs": MAX_UNIGNORED_DOCS_CORPUS_BYTES,
+    "editors": MAX_UNIGNORED_EDITORS_CORPUS_BYTES,
+    "actions": MAX_UNIGNORED_ACTIONS_CORPUS_BYTES,
 }
 
 MAX_INLINE_RUST_TEST_BYTES = 211_096
@@ -46,36 +50,20 @@ _INLINE_TEST_CFG_PREFILTER_RE = re.compile(r"cfg[ \t\r\n]*\([^)]*\btest\b")
 # Assumes no comment sits between `mod`, `<ident>`, and `{` (e.g., `mod tests /* ... */ {`).
 _INLINE_TEST_MOD_PREFILTER_RE = re.compile(r"mod[ \t\r\n]+[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*\{")
 
-ALLOWED_UNIGNORED_SUPPORT_MODULES: frozenset[str] = frozenset(
-    {
-        "scripts/automation/agent_corpus_budget_support.py",
-        "scripts/automation/agent_navigation_hygiene_support.py",
-    }
-)
-_DEFAULT_PRUNED_DIRS: frozenset[str] = frozenset(
-    {
-        ".git",
-        ".worktrees",
-        ".wrangler",
-        "dist",
-        "node_modules",
-        "target",
-        "__pycache__",
-    }
-)
+ALLOWED_UNIGNORED_SUPPORT_MODULES: frozenset[str] = frozenset({
+    "scripts/automation/agent_corpus_budget_support.py",
+    "scripts/automation/agent_navigation_hygiene_support.py",
+})
+_DEFAULT_PRUNED_DIRS: frozenset[str] = frozenset({
+    ".git", ".worktrees", ".wrangler", "dist", "node_modules", "target", "__pycache__",
+})
 _SITE_HARNESS_TOKEN_RE = re.compile(r"(?:^|[_-])(?:smoke|parity|audit)(?:$|[_-])", re.IGNORECASE)
 _SITE_HARNESS_EXTENSIONS: frozenset[str] = frozenset({".mjs", ".js", ".py", ".sh", ".ts"})
 
 REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES: tuple[str, ...] = (
     "scripts/*-baseline.json",
-    "docs/m2/**",
-    "docs/m3/**",
-    "docs/m4/**",
-    "docs/m5/**",
-    "docs/m6/**",
-    "docs/m7/**",
-    "docs/m8/**",
-    "docs/m9/**",
+    "docs/m2/**", "docs/m3/**", "docs/m4/**", "docs/m5/**",
+    "docs/m6/**", "docs/m7/**", "docs/m8/**", "docs/m9/**",
     "scripts/m7_*",
     "scripts/m8_*",
     "scripts/m8_lab/",
@@ -126,24 +114,26 @@ REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES: tuple[str, ...] = (
     "site/minify_smoke.mjs",
     "**/*.test.ts",
     "**/*.spec.ts",
-    "site/**/*.jpg",
-    "site/**/*.jpeg",
-    "site/**/*.png",
-    "site/**/*.gif",
-    "site/**/*.webp",
-    "site/**/*.ico",
-    "site/**/*.pdf",
-    "site/**/*.woff",
-    "site/**/*.woff2",
+    "site/**/*.jpg", "site/**/*.jpeg", "site/**/*.png", "site/**/*.gif", "site/**/*.webp",
+    "site/**/*.ico", "site/**/*.pdf", "site/**/*.woff", "site/**/*.woff2",
     "site/ordinality-icon.svg",
     "NOTICE",
     "site/site_audit*.py",
     "site/live_audit.py",
+    "site/deploy_readiness.mjs",
+    "site/social_cards.mjs",
     "scripts/automation/site_audit.py",
     "crates/pqvcs-cli-inspect/src/commands/log_export_html/assets.rs",
+    "crates/pqvcs-cli-inspect/src/commands/op_export_html/script.rs",
+    "crates/pqvcs-cli-inspect/src/commands/op_export_html/styles.rs",
     "crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_core.rs",
+    "crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_details.rs",
+    "crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_hash.rs",
     "crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_views.rs",
+    "crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_waves.rs",
     "crates/pqvcs-cli-rehearse/src/rehearse/html_export/styles.rs",
+    "scripts/**/*.ps1",
+    "scripts/check_sh/",
     "scripts/**/check_*.py",
     "scripts/check-*.py",
     "scripts/doc_honesty_*.py",

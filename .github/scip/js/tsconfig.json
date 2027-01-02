@@ -28,6 +28,8 @@
     "../../../site/minify_smoke.mjs",
     "../../../**/*.test.mjs",
     "../../../site/dist/**",
-    "../../../actions/batch-upload-artifacts/dist/**"
+    "../../../actions/batch-upload-artifacts/dist/**",
+    "../../../site/deploy_readiness.mjs",
+    "../../../site/social_cards.mjs"
   ]
 }
