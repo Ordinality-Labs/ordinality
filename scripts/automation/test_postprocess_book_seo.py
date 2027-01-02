@@ -4,22 +4,30 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 try:
-    from scripts.automation import check_book_links, postprocess_book_seo
+    from scripts.automation import book_seo_support, check_book_links, postprocess_book_seo
 except ModuleNotFoundError:
+    import book_seo_support  # type: ignore[no-redef]
     import check_book_links  # type: ignore[no-redef]
     import postprocess_book_seo  # type: ignore[no-redef]
 
 ROOT = Path(__file__).resolve().parents[2]
 BOOK_TOML = ROOT / "book.toml"
 PAGES_WORKFLOW = ROOT / ".github" / "workflows" / "pages.yml"
+
+
+def _allow_shallow_env() -> dict[str, str]:
+    """Allow shallow CI checkouts (e.g., ``check (linux automation)``) in unit tests."""
+    return {**os.environ, "ORD_ALLOW_SHALLOW_LASTMOD": "1"}
 
 
 def _docs_dir() -> Path:
@@ -163,8 +171,11 @@ class PostprocessBookSeoTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             book_dir = self._build_synthetic_book(Path(td), stage_prototypes=False)
-            summary = postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
-            # All non-prototype SUMMARY.md chapters + staged prototypes/index.html
+            summary = postprocess_book_seo.postprocess_book_seo(
+                book_dir,
+                book_toml=BOOK_TOML,
+                env=_allow_shallow_env(),
+            )
             self.assertEqual(summary.chapter_pages, non_prototype_chapters)
             self.assertEqual(summary.prototype_pages, prototype_chapters)
             self.assertEqual(summary.sitemap_urls, non_prototype_chapters)
@@ -212,7 +223,11 @@ class PostprocessBookSeoTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             book_dir = self._build_synthetic_book(Path(td), stage_prototypes=True)
-            summary = postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
+            summary = postprocess_book_seo.postprocess_book_seo(
+                book_dir,
+                book_toml=BOOK_TOML,
+                env=_allow_shallow_env(),
+            )
             self.assertEqual(summary.chapter_pages, non_prototype_chapters)
             self.assertEqual(summary.prototype_pages, 4)
             self.assertEqual(summary.noindex_pages, 2 + len(redirects))  # print.html, 404.html, redirects
@@ -222,29 +237,68 @@ class PostprocessBookSeoTest(unittest.TestCase):
             robots = (book_dir / "robots.txt").read_text(encoding="utf-8")
             self.assertIn("Sitemap: https://ordinality-labs.github.io/ordinality/sitemap.xml", robots)
 
-            # Verify sitemap.xml
+            # Verify sitemap.xml includes valid YYYY-MM-DD <lastmod> for every canonical chapter
             sitemap_text = (book_dir / "sitemap.xml").read_text(encoding="utf-8")
             root_el = ET.fromstring(sitemap_text)
             ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
-            locs = [el.text for el in root_el.findall(".//sm:url/sm:loc", ns)]
+            url_els = root_el.findall(".//sm:url", ns)
+            locs = [el.findtext("sm:loc", default="", namespaces=ns) for el in url_els]
+            lastmods = [el.findtext("sm:lastmod", default="", namespaces=ns) for el in url_els]
             self.assertEqual(len(locs), non_prototype_chapters)
+            self.assertEqual(len(lastmods), non_prototype_chapters)
+            for lm in lastmods:
+                self.assertRegex(lm, r"^\d{4}-\d{2}-\d{2}$")
             self.assertIn("https://ordinality-labs.github.io/ordinality/", locs)
             self.assertIn("https://ordinality-labs.github.io/ordinality/guides/tutorial.html", locs)
             for forbidden in ("print.html", "404.html", "README.html", "prototypes/"):
                 self.assertFalse(any(forbidden in (u or "") for u in locs), f"sitemap must exclude {forbidden}")
 
-            # Verify cross-origin canonicals on staged prototypes
+            # Verify staged fingerprinted social cards under book/assets/
+            cards = book_seo_support.load_social_card_manifest(ROOT / "site")
+            expected_routes = ("/docs/", "/workbench/", "/how-it-works/", "/try/")
+            for route in expected_routes:
+                card = cards[route]
+                staged_path = book_dir / card.fingerprinted_rel
+                self.assertTrue(staged_path.is_file(), f"missing staged social card {card.fingerprinted_rel}")
+                self.assertEqual(staged_path.read_bytes(), (ROOT / "site" / card.file).read_bytes())
+
+            # Verify chapter extended OG/Twitter image tags and og:locale
+            docs_card = cards["/docs/"]
+            expected_docs_img = f"https://ordinality-labs.github.io/ordinality/{docs_card.fingerprinted_rel}"
+            tut_parser = check_book_links._HeadSeoParser()
+            tut_parser.feed((book_dir / "guides/tutorial.html").read_text(encoding="utf-8"))
+            tut_parser.close()
+            self.assertEqual(tut_parser.og.get("og:locale"), ["en_US"])
+            self.assertEqual(tut_parser.og.get("og:image"), [expected_docs_img])
+            self.assertEqual(tut_parser.og.get("og:image:type"), ["image/jpeg"])
+            self.assertEqual(tut_parser.og.get("og:image:width"), ["1200"])
+            self.assertEqual(tut_parser.og.get("og:image:height"), ["630"])
+            self.assertEqual(tut_parser.og.get("og:image:alt"), [docs_card.alt])
+            self.assertEqual(tut_parser.twitter.get("twitter:image"), [expected_docs_img])
+            self.assertEqual(tut_parser.twitter.get("twitter:image:alt"), [docs_card.alt])
+
+            # Verify cross-origin canonicals and route-matched social cards on staged prototypes
             expected_protos = {
-                "prototypes/index.html": "https://ordinality.dev/workbench/",
-                "prototypes/Home.html": "https://ordinality.dev/workbench/",
-                "prototypes/HowItWorks.html": "https://ordinality.dev/how-it-works/",
-                "prototypes/TryIt.html": "https://ordinality.dev/try/",
+                "prototypes/index.html": ("https://ordinality.dev/workbench/", "/workbench/"),
+                "prototypes/Home.html": ("https://ordinality.dev/workbench/", None),
+                "prototypes/HowItWorks.html": ("https://ordinality.dev/how-it-works/", "/how-it-works/"),
+                "prototypes/TryIt.html": ("https://ordinality.dev/try/", "/try/"),
             }
-            for rel, expected_url in expected_protos.items():
+            for rel, (expected_url, card_route) in expected_protos.items():
                 parser = check_book_links._HeadSeoParser()
                 parser.feed((book_dir / rel).read_text(encoding="utf-8"))
                 parser.close()
                 self.assertEqual(parser.canonicals, [expected_url], f"{rel}: unexpected canonicals")
+                if card_route is not None:
+                    proto_card = cards[card_route]
+                    expected_proto_img = (
+                        f"https://ordinality-labs.github.io/ordinality/{proto_card.fingerprinted_rel}"
+                    )
+                    self.assertEqual(parser.og.get("og:locale"), ["en_US"])
+                    self.assertEqual(parser.og.get("og:image"), [expected_proto_img])
+                    self.assertEqual(parser.og.get("og:image:alt"), [proto_card.alt])
+                    self.assertEqual(parser.twitter.get("twitter:image"), [expected_proto_img])
+                    self.assertEqual(parser.twitter.get("twitter:image:alt"), [proto_card.alt])
 
             # Verify check_book_seo passes cleanly
             seo_errors = check_book_links.check_book_seo(
@@ -257,14 +311,27 @@ class PostprocessBookSeoTest(unittest.TestCase):
     def test_postprocess_is_idempotent_on_repeated_runs(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             book_dir = self._build_synthetic_book(Path(td), stage_prototypes=True)
-            postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
+            stale = book_dir / "assets" / "social-docs.0000000000000000.jpg"
+            stale.parent.mkdir(parents=True, exist_ok=True)
+            stale.write_bytes(b"stale-social-card")
+
+            postprocess_book_seo.postprocess_book_seo(
+                book_dir,
+                book_toml=BOOK_TOML,
+                env=_allow_shallow_env(),
+            )
+            self.assertFalse(stale.exists(), "stale social card must be removed on postprocess")
             first_snapshot = {
                 p.relative_to(book_dir).as_posix(): p.read_bytes()
                 for p in sorted(book_dir.rglob("*"))
                 if p.is_file()
             }
 
-            postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
+            postprocess_book_seo.postprocess_book_seo(
+                book_dir,
+                book_toml=BOOK_TOML,
+                env=_allow_shallow_env(),
+            )
             second_snapshot = {
                 p.relative_to(book_dir).as_posix(): p.read_bytes()
                 for p in sorted(book_dir.rglob("*"))
@@ -272,6 +339,42 @@ class PostprocessBookSeoTest(unittest.TestCase):
             }
 
             self.assertEqual(first_snapshot, second_snapshot)
+
+    def test_source_date_epoch_overrides_git_log_and_shallow_ci_guard_enforces(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            shallow_dir = Path(td) / "shallow"
+            subprocess.run(
+                ["git", "clone", "--depth=1", ROOT.as_uri(), str(shallow_dir)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            book_dir = self._build_synthetic_book(Path(td), stage_prototypes=False)
+            base_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in {"CI", "SOURCE_DATE_EPOCH", "ORD_ALLOW_SHALLOW_LASTMOD"}
+            }
+
+            with self.assertRaises(book_seo_support.ShallowCloneError):
+                postprocess_book_seo.postprocess_book_seo(
+                    book_dir,
+                    book_toml=shallow_dir / "book.toml",
+                    repo_root=shallow_dir,
+                    env={**base_env, "CI": "true"},
+                )
+
+            postprocess_book_seo.postprocess_book_seo(
+                book_dir,
+                book_toml=shallow_dir / "book.toml",
+                repo_root=shallow_dir,
+                env={**base_env, "CI": "true", "SOURCE_DATE_EPOCH": "1700000000"},
+            )
+            root_el = ET.fromstring((book_dir / "sitemap.xml").read_text(encoding="utf-8"))
+            ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+            lastmods = [el.text for el in root_el.findall(".//sm:url/sm:lastmod", ns)]
+            self.assertTrue(lastmods)
+            self.assertEqual(set(lastmods), {"2023-11-14"})
 
     def test_falls_back_to_book_toml_description_when_chapter_has_no_paragraphs(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -281,7 +384,11 @@ class PostprocessBookSeoTest(unittest.TestCase):
                 "<!DOCTYPE HTML><html><head><title>Empty</title></head><body><main><h1>Empty</h1></main></body></html>\n",
                 encoding="utf-8",
             )
-            postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
+            postprocess_book_seo.postprocess_book_seo(
+                book_dir,
+                book_toml=BOOK_TOML,
+                env=_allow_shallow_env(),
+            )
             parser = check_book_links._HeadSeoParser()
             parser.feed((book_dir / "index.html").read_text(encoding="utf-8"))
             parser.close()
@@ -291,6 +398,11 @@ class PostprocessBookSeoTest(unittest.TestCase):
     def test_pages_workflow_triggers_and_runs_postprocess_before_link_check(self) -> None:
         text = PAGES_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn('"scripts/automation/postprocess_book_seo.py"', text)
+        self.assertIn('"scripts/automation/book_seo_support.py"', text)
+        self.assertIn('"site/social-cards.json"', text)
+        self.assertIn('"site/social-*.jpg"', text)
+        self.assertIn("fetch-depth: 0", text)
+        self.assertIn("filter: blob:none", text)
         staging_pos = text.find("touch book/.nojekyll")
         postprocess_pos = text.find(
             "python3 scripts/automation/postprocess_book_seo.py --book-dir book --book-toml book.toml"
