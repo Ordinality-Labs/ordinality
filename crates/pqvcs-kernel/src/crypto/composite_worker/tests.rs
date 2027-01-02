@@ -3,8 +3,8 @@ use std::sync::Arc;
 use aws_lc_rs::signature::{ParsedPublicKey, ECDSA_P384_SHA384_ASN1};
 
 use super::{
-    thread, AtomicUsize, EcdsaDerSig, Ordering, WorkerJob, WorkerOutput, WorkerPool,
-    ECDSA_P384_PUBLIC_KEY_LEN,
+    thread, AtomicUsize, EcdsaDerSig, Ordering, TestPoolHook, WorkerJob, WorkerOutput, WorkerPool,
+    ECDSA_P384_PUBLIC_KEY_LEN, TEST_POOL_OVERRIDE, WORKER_WARMUP_INLINE_CALLS,
 };
 use crate::crypto::backend::{default_backend, MLDSA87_SIGNATURE_LEN};
 use crate::crypto::keys::{KeyPair, Profile};
@@ -15,7 +15,8 @@ use crate::crypto::sign::{
 use crate::error::SigError;
 
 #[test]
-fn first_call_runs_inline_without_spawning_worker_and_subsequent_calls_reuse_worker() {
+fn first_three_calls_run_inline_without_spawning_worker_and_subsequent_calls_reuse_worker() {
+    assert_eq!(WORKER_WARMUP_INLINE_CALLS, 3);
     let pool = WorkerPool::new();
     let probes = AtomicUsize::new(0);
     let probe_multi_core = || {
@@ -23,72 +24,87 @@ fn first_call_runs_inline_without_spawning_worker_and_subsequent_calls_reuse_wor
         2
     };
 
-    // 1st call: runs inline on calling thread, does not probe CPUs or spawn worker.
-    let (out1, caller1) =
-        pool.dispatch_or_inline_with_cpus(WorkerJob::GenerateEcdsa, || 1usize, probe_multi_core);
-    assert!(matches!(out1, WorkerOutput::Ecdsa(Ok(_))));
-    assert_eq!(caller1, 1);
-    assert_eq!(
-        probes.load(Ordering::Relaxed),
-        0,
-        "first composite call must not probe available_parallelism()"
-    );
-    assert!(
-        pool.worker.get().is_none(),
-        "first composite call must not initialize pqvcs-composite-key worker"
-    );
+    // Calls 1..=3: run inline on calling thread, never probing CPUs or spawning worker.
+    for call_num in 1..=WORKER_WARMUP_INLINE_CALLS {
+        let (out, caller) = pool.dispatch_or_inline_with_cpus(
+            WorkerJob::GenerateEcdsa,
+            || call_num,
+            probe_multi_core,
+        );
+        assert!(matches!(out, WorkerOutput::Ecdsa(Ok(_))));
+        assert_eq!(caller, call_num);
+        assert_eq!(
+            probes.load(Ordering::Relaxed),
+            0,
+            "warm-up call {call_num} must not probe available_parallelism()"
+        );
+        assert!(
+            pool.worker.get().is_none(),
+            "warm-up call {call_num} must not initialize pqvcs-composite-key worker"
+        );
+    }
 
-    // 2nd call: probes CPUs once and initializes the persistent worker.
-    let (out2, caller2) =
-        pool.dispatch_or_inline_with_cpus(WorkerJob::GenerateEcdsa, || 2usize, probe_multi_core);
-    assert!(matches!(out2, WorkerOutput::Ecdsa(Ok(_))));
-    assert_eq!(caller2, 2);
+    // 4th call: probes CPUs once and initializes the persistent worker.
+    let (out4, caller4) =
+        pool.dispatch_or_inline_with_cpus(WorkerJob::GenerateEcdsa, || 4usize, probe_multi_core);
+    assert!(matches!(out4, WorkerOutput::Ecdsa(Ok(_))));
+    assert_eq!(caller4, 4);
     assert_eq!(probes.load(Ordering::Relaxed), 1);
-    let worker2 = pool
+    let worker4 = pool
         .worker
         .get()
         .and_then(Option::as_ref)
-        .expect("second composite call must spawn worker on multi-core host");
-    let worker2_ptr = std::ptr::from_ref(worker2);
+        .expect("fourth composite call must spawn worker on multi-core host");
+    let worker4_ptr = std::ptr::from_ref(worker4);
 
-    // 3rd call: reuses the exact same worker without re-probing.
-    let (out3, caller3) =
-        pool.dispatch_or_inline_with_cpus(WorkerJob::GenerateEcdsa, || 3usize, probe_multi_core);
-    assert!(matches!(out3, WorkerOutput::Ecdsa(Ok(_))));
-    assert_eq!(caller3, 3);
+    // 5th call: reuses the exact same worker without re-probing.
+    let (out5, caller5) =
+        pool.dispatch_or_inline_with_cpus(WorkerJob::GenerateEcdsa, || 5usize, probe_multi_core);
+    assert!(matches!(out5, WorkerOutput::Ecdsa(Ok(_))));
+    assert_eq!(caller5, 5);
     assert_eq!(probes.load(Ordering::Relaxed), 1);
-    let worker3 = pool
+    let worker5 = pool
         .worker
         .get()
         .and_then(Option::as_ref)
-        .expect("third composite call must reuse worker");
-    assert!(std::ptr::eq(worker2_ptr, std::ptr::from_ref(worker3)));
+        .expect("fifth composite call must reuse worker");
+    assert!(std::ptr::eq(worker4_ptr, std::ptr::from_ref(worker5)));
 }
 
 #[test]
 fn single_core_host_falls_back_inline_without_spawning_worker() {
     let pool = WorkerPool::new();
-    let (out1, _) = pool.dispatch_or_inline_with_cpus(WorkerJob::GenerateEcdsa, || (), || 1);
-    assert!(matches!(out1, WorkerOutput::Ecdsa(Ok(_))));
-    assert!(pool.worker.get().is_none());
+    for call_num in 1..=WORKER_WARMUP_INLINE_CALLS {
+        let (out, _) = pool.dispatch_or_inline_with_cpus(WorkerJob::GenerateEcdsa, || (), || 1);
+        assert!(matches!(out, WorkerOutput::Ecdsa(Ok(_))));
+        assert!(
+            pool.worker.get().is_none(),
+            "warm-up call {call_num} must not probe CPUs"
+        );
+    }
 
-    let (out2, _) = pool.dispatch_or_inline_with_cpus(WorkerJob::GenerateEcdsa, || (), || 1);
-    assert!(matches!(out2, WorkerOutput::Ecdsa(Ok(_))));
+    let (out4, _) = pool.dispatch_or_inline_with_cpus(WorkerJob::GenerateEcdsa, || (), || 1);
+    assert!(matches!(out4, WorkerOutput::Ecdsa(Ok(_))));
     assert!(
         matches!(pool.worker.get(), Some(None)),
-        "single-core host must record None and stay inline"
+        "single-core host must record None on fourth call and stay inline"
     );
 }
 
 #[test]
-fn host_dispatch_gates_first_call_and_initializes_on_second_call() {
+fn host_dispatch_gates_first_three_calls_and_initializes_on_fourth_call() {
     let pool = WorkerPool::new();
-    let (out1, _) = pool.dispatch_or_inline(WorkerJob::GenerateEcdsa, || ());
-    assert!(matches!(out1, WorkerOutput::Ecdsa(Ok(_))));
-    assert!(pool.worker.get().is_none());
+    for call_num in 1..=WORKER_WARMUP_INLINE_CALLS {
+        let (out, _) = pool.dispatch_or_inline(WorkerJob::GenerateEcdsa, || ());
+        assert!(matches!(out, WorkerOutput::Ecdsa(Ok(_))));
+        assert!(
+            pool.worker.get().is_none(),
+            "warm-up call {call_num} must stay inline"
+        );
+    }
 
-    let (out2, _) = pool.dispatch_or_inline(WorkerJob::GenerateEcdsa, || ());
-    assert!(matches!(out2, WorkerOutput::Ecdsa(Ok(_))));
+    let (out4, _) = pool.dispatch_or_inline(WorkerJob::GenerateEcdsa, || ());
+    assert!(matches!(out4, WorkerOutput::Ecdsa(Ok(_))));
     let cpus = thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1);
@@ -111,24 +127,32 @@ fn overlapped_sign_and_verify_dispatch_on_multi_core_pool() {
     );
     let msg = composite_message_array(b"composite-worker-overlap-test");
 
-    // 1st call warms up inline.
-    let (out1, caller1) = pool.dispatch_or_inline_with_cpus(
-        WorkerJob::SignEcdsa {
-            key: ecdsa_sk.key_arc(),
-            msg,
-        },
-        || 10usize,
-        || 2,
-    );
-    assert_eq!(caller1, 10);
-    assert!(pool.worker.get().is_none());
-    let sig1 = match out1 {
-        WorkerOutput::EcdsaSign(Ok(sig)) => sig,
-        _ => panic!("expected EcdsaSign(Ok(_)) on warm-up call"),
-    };
+    // Calls 1..=3 warm up inline without initializing the worker.
+    let mut sig1 = None;
+    for call_num in 1..=WORKER_WARMUP_INLINE_CALLS {
+        let (out, caller) = pool.dispatch_or_inline_with_cpus(
+            WorkerJob::SignEcdsa {
+                key: ecdsa_sk.key_arc(),
+                msg,
+            },
+            || call_num,
+            || 2,
+        );
+        assert_eq!(caller, call_num);
+        assert!(
+            pool.worker.get().is_none(),
+            "warm-up sign call {call_num} must stay inline"
+        );
+        let sig = match out {
+            WorkerOutput::EcdsaSign(Ok(sig)) => sig,
+            _ => panic!("expected EcdsaSign(Ok(_)) on warm-up call {call_num}"),
+        };
+        sig1 = Some(sig);
+    }
+    let sig1 = sig1.expect("warm-up calls must produce a signature");
 
-    // 2nd call spawns the persistent worker and signs on it.
-    let (out2, caller2) = pool.dispatch_or_inline_with_cpus(
+    // 4th call spawns the persistent worker and signs on it.
+    let (out4, caller4) = pool.dispatch_or_inline_with_cpus(
         WorkerJob::SignEcdsa {
             key: ecdsa_sk.key_arc(),
             msg,
@@ -136,9 +160,9 @@ fn overlapped_sign_and_verify_dispatch_on_multi_core_pool() {
         || 20usize,
         || 2,
     );
-    assert_eq!(caller2, 20);
+    assert_eq!(caller4, 20);
     assert!(pool.worker.get().and_then(Option::as_ref).is_some());
-    let sig2 = match out2 {
+    let sig2 = match out4 {
         WorkerOutput::EcdsaSign(Ok(sig)) => sig,
         _ => panic!("expected EcdsaSign(Ok(_)) on worker"),
     };
@@ -227,6 +251,8 @@ fn single_core_and_contended_sign_verify_fall_back_inline() {
         WorkerOutput::EcdsaSign(Ok(sig)) => sig,
         _ => panic!("expected inline SignEcdsa(Ok(_)) on single-core warm-up"),
     };
+    assert!(single_core.worker.get().is_none());
+
     let (out2, _) = single_core.dispatch_or_inline_with_cpus(
         WorkerJob::VerifyUnparsedEcdsa {
             pk: ecdsa_pk_bytes,
@@ -237,7 +263,7 @@ fn single_core_and_contended_sign_verify_fall_back_inline() {
         || 1,
     );
     assert!(matches!(out2, WorkerOutput::EcdsaVerify(Ok(()))));
-    assert!(matches!(single_core.worker.get(), Some(None)));
+    assert!(single_core.worker.get().is_none());
 
     let (out3, _) = single_core.dispatch_or_inline_with_cpus(
         WorkerJob::VerifyParsedEcdsa {
@@ -249,12 +275,27 @@ fn single_core_and_contended_sign_verify_fall_back_inline() {
         || 1,
     );
     assert!(matches!(out3, WorkerOutput::EcdsaVerify(Ok(()))));
+    assert!(single_core.worker.get().is_none());
+
+    // 4th call passes warm-up gate, probes single-core, records None, and stays inline.
+    let (out4, _) = single_core.dispatch_or_inline_with_cpus(
+        WorkerJob::VerifyParsedEcdsa {
+            pk: Arc::clone(&parsed_ecdsa),
+            msg,
+            sig,
+        },
+        || (),
+        || 1,
+    );
+    assert!(matches!(out4, WorkerOutput::EcdsaVerify(Ok(()))));
+    assert!(matches!(single_core.worker.get(), Some(None)));
 
     // Contended multi-core pool: hold `worker.dispatch` and ensure try_lock falls back inline
     // without blocking or deadlocking.
     let contended = WorkerPool::new();
-    let _ = contended.dispatch_or_inline_with_cpus(WorkerJob::GenerateEcdsa, || (), || 2);
-    let _ = contended.dispatch_or_inline_with_cpus(WorkerJob::GenerateEcdsa, || (), || 2);
+    for _ in 0..=WORKER_WARMUP_INLINE_CALLS {
+        let _ = contended.dispatch_or_inline_with_cpus(WorkerJob::GenerateEcdsa, || (), || 2);
+    }
     let worker = contended
         .worker
         .get()
@@ -302,8 +343,11 @@ fn single_core_and_contended_sign_verify_fall_back_inline() {
 fn error_precedence_and_malformed_rejection_for_overlapped_verify() {
     let kp = KeyPair::generate(Profile::Default).unwrap();
     let payload = b"error-precedence-payload";
-    // Sign twice so global composite_worker is warmed up and exercised.
-    let _ = kp.sign(payload).unwrap();
+    // Sign enough times so global composite_worker is warmed up and exercised
+    // even when this test runs in isolation.
+    for _ in 0..WORKER_WARMUP_INLINE_CALLS {
+        let _ = kp.sign(payload).unwrap();
+    }
     let sig = kp.sign(payload).unwrap();
     let parsed = ParsedVerifyKey::from_public_key(kp.public());
     let mut scratch = VerifyScratch::new().unwrap();
@@ -382,4 +426,91 @@ fn error_precedence_and_malformed_rejection_for_overlapped_verify() {
 
     assert!(EcdsaDerSig::from_slice(&[0u8; MAX_ECDSA_P384_DER_LEN]).is_some());
     assert!(EcdsaDerSig::from_slice(&[0u8; MAX_ECDSA_P384_DER_LEN + 1]).is_none());
+}
+
+struct TestPoolOverrideGuard;
+
+impl Drop for TestPoolOverrideGuard {
+    fn drop(&mut self) {
+        TEST_POOL_OVERRIDE.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
+    }
+}
+
+#[test]
+fn single_shot_composite_sign_lifecycle_runs_inline_without_spawning_worker() {
+    // Generate the exportable composite secret key before installing the
+    // isolated pool hook, mirroring a single-shot CLI loading an existing key
+    // from disk.
+    let (_, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+
+    let pool = Arc::new(WorkerPool::new());
+    let cpu_probes = Arc::new(AtomicUsize::new(0));
+    TEST_POOL_OVERRIDE.with(|slot| {
+        *slot.borrow_mut() = Some(TestPoolHook {
+            pool: Arc::clone(&pool),
+            cpu_probes: Arc::clone(&cpu_probes),
+        });
+    });
+    let _guard = TestPoolOverrideGuard;
+
+    let payload = b"single-shot-composite-signing-lifecycle";
+
+    // Step 1: composite key expansion (SecretKey::key_pair) -> call 1 inline.
+    let kp = secret.key_pair().unwrap();
+    assert_eq!(pool.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        cpu_probes.load(Ordering::Relaxed),
+        0,
+        "key expansion must not probe available_parallelism()"
+    );
+    assert!(
+        pool.worker.get().is_none(),
+        "key expansion must not initialize pqvcs-composite-key worker"
+    );
+
+    // Step 2: composite signing (KeyPair::sign) -> call 2 inline.
+    let sig = kp.sign(payload).unwrap();
+    assert_eq!(pool.calls.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        cpu_probes.load(Ordering::Relaxed),
+        0,
+        "single-shot signing must not probe available_parallelism()"
+    );
+    assert!(
+        pool.worker.get().is_none(),
+        "single-shot signing must not initialize pqvcs-composite-key worker"
+    );
+
+    // Step 3: Requirement 8.6 self-verification (ParsedVerifyKey::verify_signature_bytes) -> call 3 inline.
+    let parsed = ParsedVerifyKey::from_public_key(kp.public());
+    let mut scratch = VerifyScratch::new().unwrap();
+    parsed
+        .verify_signature_bytes(&mut scratch, payload, sig.alg(), sig.bytes())
+        .unwrap();
+    assert_eq!(pool.calls.load(Ordering::Relaxed), 3);
+    assert_eq!(
+        cpu_probes.load(Ordering::Relaxed),
+        0,
+        "Requirement 8.6 self-verification must not probe available_parallelism()"
+    );
+    assert!(
+        pool.worker.get().is_none(),
+        "Requirement 8.6 self-verification must not initialize pqvcs-composite-key worker"
+    );
+
+    // Step 4: a 4th composite operation initializes and uses the persistent worker.
+    parsed
+        .verify_signature_bytes(&mut scratch, payload, sig.alg(), sig.bytes())
+        .unwrap();
+    assert_eq!(
+        cpu_probes.load(Ordering::Relaxed),
+        1,
+        "fourth composite operation must probe available_parallelism() once"
+    );
+    assert!(
+        pool.worker.get().and_then(Option::as_ref).is_some(),
+        "fourth composite operation must spawn pqvcs-composite-key worker on multi-core host"
+    );
 }
