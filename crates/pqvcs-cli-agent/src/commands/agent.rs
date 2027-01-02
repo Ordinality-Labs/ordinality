@@ -132,7 +132,7 @@ pub enum AgentCommand {
     Watch(AgentWatchArgs),
     /// Interactively review hunks from a finished agent run and optionally save.
     Review(AgentReviewArgs),
-    /// Create or list named checkpoints for an agent run.
+    /// Create, list, show, or diff named checkpoints for an agent run.
     Checkpoint(AgentCheckpointArgs),
     /// Roll back an agent run to a named checkpoint or run start.
     Rollback(AgentRollbackArgs),

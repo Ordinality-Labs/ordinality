@@ -292,6 +292,9 @@ without creating permanent DAG revisions, and roll back cleanly if a step fails:
 ```console
 $ ord agent checkpoint before-refactor -m "tests passing before refactor"
 $ ord agent checkpoint list
+$ ord agent checkpoint show before-refactor --stat
+$ ord agent checkpoint diff before-refactor --stat
+$ ord agent checkpoint diff before-refactor after-refactor -- src/
 $ ord agent rollback before-refactor --dry-run
 $ ord agent rollback before-refactor -y
 $ ord agent rollback --to-start -y
@@ -305,12 +308,14 @@ active agent runs, or `--json` mode, omitting `-y`/`--yes` fails closed with
 `NeedsYes` (`confirmation_required`), so automated sessions must pass `-y` or
 `--yes`.
 
-Supervisors can also inspect checkpoints via `ord agent show <run>` or
-`ord agent checkpoint list` (passing `--run` with a run prefix), and restore a
-checkpoint interactively with `ord agent rollback <name> --run <run>` (or pass
-`-y`/`--yes` in scripts and `--json` mode). Inside an active agent run,
-`ord undo` and `ord undo --op` stop at the run's `run start` boundary so
-pre-run human operations cannot be undone by an agent.
+Supervisors can also inspect checkpoints read-only via `ord agent show <run>`,
+`ord agent checkpoint list --run <run>`, `ord agent checkpoint show <name>
+--run <run> --stat --patch`, or `ord agent checkpoint diff <from> [<to>] --run
+<run> [--stat] [-- <path>...]`, and restore a checkpoint interactively with
+`ord agent rollback <name> --run <run>` (or pass `-y`/`--yes` in scripts and
+`--json` mode). Inside an active agent run, `ord undo` and `ord undo --op` stop
+at the run's `run start` boundary so pre-run human operations cannot be undone
+by an agent.
 
 To clear inherited deny rules for a single exceptional run while keeping an
 explicit CLI deny rule, combine `--profile`, `--no-default-deny`, and
@@ -553,6 +558,18 @@ flags when launching `ord-mcp`:
   profiles such as `--toolset core,inspect,pr`. Policy-blocked tool calls return
   structured JSON-RPC recovery hints naming the blocking flags, the enabling
   `--toolset` profile, and any read-only MCP resource alternative.
+- **Agent supervision & checkpoint inspection (`--toolset agent`)**: Exposes
+  all 12 delegated-agent tools over MCP without shelling out — read-only
+  inspection tools (`ord_agent_list`, `ord_agent_show`, `ord_agent_policy`,
+  `ord_agent_checkpoint_list`, `ord_agent_checkpoint_show`,
+  `ord_agent_checkpoint_diff`, `ord_agent_diff`, `ord_agent_compare`, all
+  available under `--read-only`) and mutating lifecycle tools
+  (`ord_agent_checkpoint`, `ord_agent_rollback`, `ord_agent_promote`,
+  `ord_agent_close`). For example, to inspect or compare checkpoints read-only
+  before rolling back, call `ord_agent_checkpoint_show` with
+  `{"name": "before-refactor", "run": "<run-prefix>", "stat": true, "patch": true}`
+  or `ord_agent_checkpoint_diff` with
+  `{"from": "before-refactor", "to": "after-refactor", "run": "<run-prefix>", "stat": true, "paths": ["src/"]}`.
 - **Rehearsal & dry-run parity**: Under `--toolset inspect`, `ord_rehearse_inventory`,
   `ord_rehearse_pairs`, `ord_rehearse_plan` (with `out` and planning knobs
   `overlay_cap_mib`, `group_size`, `orders`, `max_groups`), and
