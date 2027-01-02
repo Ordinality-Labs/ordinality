@@ -769,14 +769,12 @@ mod tests {
         );
         assert!(!ord.work().join(".git/refs/heads/loose-tmp").exists());
 
-        // Deleting a packed branch must fall back to `git update-ref`.
+        // Exact-spelling packed branch deletion applies in process without spawning git.
         probe.clear();
         probe.ok_in_process(&ord, &["branch", "delete", "old-packed"]);
-        assert!(
-            probe.starts().lines().any(|verb| verb == "update-ref"),
-            "deleting a packed branch must fall back to git update-ref: {}",
-            probe.starts()
-        );
+        assert_eq!(probe.starts(), "", "packed delete spawned git");
+        let packed = fs::read_to_string(ord.work().join(".git/packed-refs")).unwrap();
+        assert!(!packed.contains("refs/heads/old-packed"));
 
         // 3. `ord save` inside a linked worktree with `core.ignorecase = true`.
         ok_ord_in_process(&ord, &["branch", "create", "wt-branch"]);

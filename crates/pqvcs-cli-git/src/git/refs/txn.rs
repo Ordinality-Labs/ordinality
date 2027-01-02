@@ -42,6 +42,13 @@ pub fn fold_ref_key(folding: NameFolding, name: &[u8]) -> Vec<u8> {
     folding.key(name)
 }
 
+/// Writes the folded comparison key for a Git ref name or component into `out`,
+/// clearing any previous contents so callers can reuse one buffer without extra
+/// heap allocations on ASCII names.
+pub(crate) fn fold_ref_key_into(folding: NameFolding, name: &[u8], out: &mut Vec<u8>) {
+    folding.key_into(name, out);
+}
+
 pub(super) fn find_folded_ref<'a>(
     refs: &'a BTreeMap<Vec<u8>, GitId>,
     target: &[u8],
