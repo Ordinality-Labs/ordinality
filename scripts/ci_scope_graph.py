@@ -140,7 +140,7 @@ E5_BINARY_REPLAY_PATTERNS = (
 NON_RUST_ALLOWLIST_PATTERNS = (
     ".github/workflows/*", "book.toml", "docs/*", "site/*", "*.md",
     ".kiro/*", ".agents/*", ".claude/*", ".codex/*", ".cursor/*", ".factory/*", ".opencode/*", ".pi/*", ".entire/*",
-    "scripts/automation/*", "scripts/ci-scope.sh", "scripts/ci_scope_helper.py", "scripts/ci_scope_lock_diff.py", "scripts/ci_scope_workflow_*.py",
+    "scripts/automation/*", "scripts/ci-scope.sh", "scripts/ci_scope_automation_head.py", "scripts/ci_scope_helper.py", "scripts/ci_scope_lock_diff.py", "scripts/ci_scope_workflow_*.py",
     "scripts/ci-runner/*", "scripts/ci_runner_staleness.py", "scripts/m8_lab/*",
     "LICENSE*", "NOTICE", ".gitignore", ".gitattributes", ".ignore", "crates/.ignore", "scripts/.ignore",
     ".spannercgignore", "spannercg.json", ".mergify.yml", ".githooks/*", "scripts/staged_rustfmt.py",
