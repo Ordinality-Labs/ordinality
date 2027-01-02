@@ -36,8 +36,8 @@ use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
 use self::probed::{
-    apply_child_commit, decode_probed_children, encode_probed_children, write_child_drop_files,
-    ProbedChild, ProbedChildren,
+    apply_child_commit, decode_probed_children, encode_probed_children,
+    repack_with_probed_children, write_child_drop_files, ProbedChild, ProbedChildren,
 };
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::git::{git_executable, rebase_config_cache_paths, RepoTemplate};
@@ -475,6 +475,9 @@ fn make_fixture() -> FixtureTemplate {
                 &signer,
                 DropMode::Change,
             );
+            repack_with_probed_children(&clean, &remove.commit_hex, &change.commit_hex, |w, a| {
+                git(w, a);
+            });
             ProbedChildren { remove, change }
         },
         encode_probed_children,
