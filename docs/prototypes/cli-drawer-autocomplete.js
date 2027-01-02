@@ -15,7 +15,7 @@
     ],
     'conflict-resolver': [
       'ord resolve --show',
-      'ord resolve --take ours --hunk 1',
+      'ord resolve --take ours --hunk 1 src/auth/token.rs',
       'ord status',
       'ord agent list',
       'ord key list',
@@ -26,10 +26,10 @@
       'ord undo --dry-run',
       'ord op log --json',
       'ord status',
-      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330'
+      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330000'
     ],
     'offline-proofs': [
-      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330',
+      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330000',
       'ord status',
       'ord key list',
       'ord agent list',
