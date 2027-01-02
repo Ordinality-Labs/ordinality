@@ -110,6 +110,17 @@ function routeCliFx(html, attr, fx, label) {
   return `window.__ORD_CLI_FIXTURES__=${JSON.stringify(sub)};`;
 }
 
+const TRY_RUNTIME_CLI_FIXTURE_KEYS = 'init status save restore who verify agent agent-list agent-show undo resolve proof-verify proof-warrant proof-create proof-show proof-protect init-no-git config version git-colocate git-sync'.split(' ');
+
+function extractTryCliFixtures(fx) {
+  const sub = {};
+  for (const k of TRY_RUNTIME_CLI_FIXTURE_KEYS) {
+    if (!Object.hasOwn(fx, k)) throw new Error(`site/try-fixtures.generated.json is missing required /try/ fixture key "${k}".`);
+    sub[k] = fx[k];
+  }
+  return `window.__ORD_CLI_FIXTURES__=${JSON.stringify(sub)};`;
+}
+
 export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtures }) {
   const [site, widgets, tryEng, tryJs, pages, billing] = JS_FILES.map(n => read(`${n}.js`));
   const fm = '/*__TRY_CLI_FIXTURES__*/ {}', wm = '/*__WORKFLOW_PROOF_FIXTURES__*/ {}';
@@ -126,7 +137,7 @@ export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtur
     ['site-try', minifyJs(`${tryEng}\n${tryJs}`, 'site-try.js')],
     ['site-docs', `${docsFx}${minifyJs(stripTagged(pages, 'status-only'), 'site-docs.js')}`],
     ['site-status', `${statusFx}${minifyJs(stripTagged(pages, 'docs-only'), 'site-status.js')}`],
-    ['site-cli-fixtures', `window.__ORD_CLI_FIXTURES__=${JSON.stringify(tryFixtures)};`],
+    ['site-cli-fixtures', extractTryCliFixtures(tryFixtures)],
     ['site-billing', minifyJs(billing, 'site-billing.js')]
   ].map(([n, code]) => [`/assets/${n}.js`, code]);
   return { assets, siteJsWithoutEnvelope };
@@ -134,7 +145,7 @@ export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtur
 
 const ROUTE_SCRIPTS = {
   '/how-it-works/': ['site', 'site-workflow'],
-  '/try/': ['site-cli-fixtures', 'site', 'site-try'],
+  '/try/': ['site'],
   '/docs/': ['site', 'site-docs'],
   '/status/': ['site', 'site-status']
 };
