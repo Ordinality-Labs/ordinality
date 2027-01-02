@@ -394,19 +394,19 @@ button.badge.badge-danger { border-color: var(--danger-border); }
 .settings-popover {
   display: none;
   position: fixed;
-  top: 52px;
+  top: var(--settings-popover-top, 52px);
   right: 16px;
   z-index: 45;
   width: 300px;
+  max-height: calc(100vh - var(--settings-popover-top, 52px) - var(--space-4));
+  overflow-y: auto;
   background: var(--panel);
   border: 1px solid var(--control-border);
   border-radius: var(--radius-md);
   padding: var(--space-3);
 }
 
-.settings-popover.is-open {
-  display: block;
-}
+.settings-popover.is-open { display: block; }
 
 .text-right {
   text-align: right;

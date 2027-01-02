@@ -162,6 +162,82 @@ def _assert_zero_overflow_across_views(
         page.close()
 
 
+def _assert_workbench_settings_popover_clearance(browser: Browser, workbench_url: str) -> None:
+    """Assert #settings-popover clears sticky masthead on desktop/mobile and stays scrollable on short viewports."""
+    for width, height, expect_sticky in ((1280, 800, True), (375, 812, True), (1280, 360, False)):
+        page = browser.new_page(viewport={"width": width, "height": height})
+        page.goto(f"{workbench_url}#working-copy", wait_until="load")
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        page.locator("#toggle-settings-btn").click()
+        page.wait_for_selector("#settings-popover.is-open", state="visible", timeout=5000)
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+        geom = page.evaluate(
+            """() => {
+                const masthead = document.querySelector('header.masthead.sticky');
+                const popover = document.getElementById('settings-popover');
+                const heading = popover ? popover.querySelector('h2.section-label') : null;
+                if (!masthead || !popover || !heading) {
+                    return { error: 'missing masthead, settings-popover, or scope heading' };
+                }
+                const mr = masthead.getBoundingClientRect();
+                const pr = popover.getBoundingClientRect();
+                const hr = heading.getBoundingClientRect();
+                const ms = window.getComputedStyle(masthead);
+                const ps = window.getComputedStyle(popover);
+                const cx = hr.left + hr.width / 2;
+                const cy = hr.top + hr.height / 2;
+                const hit = document.elementFromPoint(cx, cy);
+                return {
+                    mastheadPosition: ms.position,
+                    mastheadZ: Number.parseInt(ms.zIndex || '0', 10),
+                    popoverZ: Number.parseInt(ps.zIndex || '0', 10),
+                    popoverOverflowY: ps.overflowY,
+                    mastheadBottom: Math.round(mr.bottom * 10) / 10,
+                    popoverTop: Math.round(pr.top * 10) / 10,
+                    popoverBottom: Math.round(pr.bottom * 10) / 10,
+                    popoverLeft: Math.round(pr.left * 10) / 10,
+                    popoverRight: Math.round(pr.right * 10) / 10,
+                    overlapPx: Math.max(0, Math.round((mr.bottom - pr.top) * 10) / 10),
+                    headingHitPasses: Boolean(hit && (hit === heading || heading.contains(hit))),
+                    hitTag: hit ? hit.tagName.toLowerCase() : null,
+                    hitClass: hit ? String(hit.className || '') : null,
+                    innerWidth: window.innerWidth,
+                    innerHeight: window.innerHeight,
+                };
+            }"""
+        )
+        assert "error" not in geom, f"worker-bundle {width}x{height} settings-popover: {geom}"
+        assert geom["popoverZ"] > geom["mastheadZ"], (
+            f"worker-bundle {width}x{height}: #settings-popover z-index ({geom['popoverZ']}) "
+            f"must exceed masthead z-index ({geom['mastheadZ']}): {geom}"
+        )
+        assert geom["popoverLeft"] >= 0 and geom["popoverRight"] <= geom["innerWidth"] + 1, (
+            f"worker-bundle {width}x{height}: #settings-popover overflows horizontally: {geom}"
+        )
+        assert geom["popoverBottom"] <= geom["innerHeight"] + 1, (
+            f"worker-bundle {width}x{height}: #settings-popover clips below viewport: {geom}"
+        )
+        assert geom["headingHitPasses"], (
+            f"worker-bundle {width}x{height}: scope heading hit test failed: {geom}"
+        )
+        if expect_sticky:
+            assert geom["mastheadPosition"] == "sticky", (
+                f"worker-bundle {width}x{height}: expected sticky masthead: {geom}"
+            )
+            assert geom["overlapPx"] == 0, (
+                f"worker-bundle {width}x{height}: #settings-popover overlaps sticky masthead by {geom['overlapPx']}px: {geom}"
+            )
+        else:
+            assert geom["mastheadPosition"] == "static", (
+                f"worker-bundle {width}x{height}: expected static masthead on short viewport: {geom}"
+            )
+            assert geom["popoverOverflowY"] == "auto", (
+                f"worker-bundle {width}x{height}: expected scrollable #settings-popover: {geom}"
+            )
+        page.close()
+
+
 def run_suite() -> None:
     with serve_prototypes() as port:
         base_url = f"http://127.0.0.1:{port}/index.html"
@@ -430,6 +506,7 @@ def run_suite() -> None:
                 _assert_zero_overflow_across_views(
                     browser, worker_workbench_url, "worker-bundle", responsive_viewports
                 )
+                _assert_workbench_settings_popover_clearance(browser, worker_workbench_url)
 
             browser.close()
 

@@ -81,4 +81,5 @@ mod pipeline_tests;
 mod reader_tests;
 mod slice_overlap_tests;
 mod small_blob_tests;
+mod window_batch_probe_tests;
 mod window_tests;

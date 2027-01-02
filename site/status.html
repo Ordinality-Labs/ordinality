@@ -265,14 +265,14 @@
         <td>
           <div>Browse the <a href="{{docs}}/index.md">repository documentation &#8599;</a> or launch the <a href="{{walkthrough}}">built-in browser walkthrough &#8594;</a></div>
           <div class="capability-actions">
-            <button type="button" class="pill-control capability-probe" data-probe-cmd="docs-prototypes" data-probe-cli="open /workbench/#working-copy" aria-expanded="false" aria-controls="probe-panel-prototypes">Try probe</button>
+            <button type="button" class="pill-control capability-probe" data-probe-cmd="docs-prototypes" data-probe-cli="/workbench/#working-copy" aria-expanded="false" aria-controls="probe-panel-prototypes">Try probe</button>
             <a class="inline capability-wb-link" href="/workbench/#working-copy">Open Workbench <span aria-hidden="true">&#8599;</span></a>
           </div>
           <div class="probe-readout" id="probe-panel-prototypes" hidden>
             <div class="probe-head">
-              <code class="probe-cmd" id="probe-cmd-prototypes">open /workbench/#working-copy</code>
+              <code class="probe-cmd probe-cmd-route" id="probe-cmd-prototypes">/workbench/#working-copy</code>
               <div class="probe-head-right">
-                <button type="button" class="copy pill-control fixture-action" data-copy-target="probe-cmd-prototypes" hidden aria-label="Copy workbench route command">Copy</button>
+                <button type="button" class="copy pill-control fixture-action" data-copy-target="probe-cmd-prototypes" hidden aria-label="Copy workbench route">Copy</button>
                 <span class="fixture-status" data-probe-status></span>
                 <div class="fixture-format-group" role="group" aria-label="Output format for Repository docs and walkthrough probe">
                   <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="true">Text</button>

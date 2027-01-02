@@ -14,7 +14,7 @@
   }
 
   function flashCopyButton(btn, nextLabel, durationMs) {
-    if (!btn) return;
+    if (!btn || !btn.isConnected) return;
     if (!btn.hasAttribute('data-copy-orig-label')) {
       btn.setAttribute('data-copy-orig-label', btn.textContent || '');
     }
