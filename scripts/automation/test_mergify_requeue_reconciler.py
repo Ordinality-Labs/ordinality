@@ -308,37 +308,48 @@ class MergifyRequeueReconcilerLogicTest(unittest.TestCase):
         self.assertEqual(status_posts, [103, 102, 101])
 
     def test_enforces_cooldown_window_after_left_at(self) -> None:
-        pr_too_recent = _make_pr(201)
-        pr_ready = _make_pr(202)
-        pr_missing_left_at = _make_pr(203)
+        pr_unproven_too_recent = _make_pr(201)
+        pr_unproven_ready = _make_pr(202)
+        pr_other_too_recent = _make_pr(203)
+        pr_other_ready = _make_pr(204)
+        pr_missing_left_at = _make_pr(205)
 
         client = FakeGitHubClient(
-            open_prs=[pr_too_recent, pr_ready, pr_missing_left_at],
+            open_prs=[pr_unproven_too_recent, pr_unproven_ready, pr_other_too_recent, pr_other_ready, pr_missing_left_at],
             check_runs_by_sha={
-                pr_too_recent["head"]["sha"]: _green_check_runs(201),
-                pr_ready["head"]["sha"]: _green_check_runs(202),
-                pr_missing_left_at["head"]["sha"]: _green_check_runs(203),
+                p["head"]["sha"]: _green_check_runs(p["number"])
+                for p in (pr_unproven_too_recent, pr_unproven_ready, pr_other_too_recent, pr_other_ready, pr_missing_left_at)
             },
             comments_by_pr={
-                201: [
-                    _make_mergify_comment(11, left_at="2026-12-31T13:54:00+00:00", unproven=True)
-                ],
-                202: [
-                    _make_mergify_comment(12, left_at="2026-12-31T13:50:00+00:00", unproven=True)
-                ],
-                203: [_make_mergify_comment(13, left_at=None, unproven=True)],
+                201: [_make_mergify_comment(11, left_at="2026-12-31T13:59:00+00:00", unproven=True)],
+                202: [_make_mergify_comment(12, left_at="2026-12-31T13:57:00+00:00", unproven=True)],
+                203: [_make_mergify_comment(13, left_at="2026-12-31T13:54:00+00:00", unproven=False)],
+                204: [_make_mergify_comment(14, left_at="2026-12-31T13:50:00+00:00", unproven=False)],
+                205: [_make_mergify_comment(15, left_at=None, unproven=True)],
             },
         )
 
-        result = reconciler.reconcile_mergify_requeues(
-            client, cooldown_minutes=10, now_utc=NOW
-        )
+        result = reconciler.reconcile_mergify_requeues(client, now_utc=NOW)
 
-        self.assertEqual(result.requeued_prs, [202])
+        self.assertEqual(result.requeued_prs, [202, 204])
+        self.assertEqual(result.unproven_cooldown_minutes, 2)
+        self.assertEqual(result.cooldown_minutes, 10)
         actions = {d.number: d.action for d in result.decisions}
+        reasons = {d.number: d.reason for d in result.decisions}
         self.assertEqual(actions[201], "cooldown")
+        self.assertIn("2m cooldown", reasons[201])
         self.assertEqual(actions[202], "requeued")
-        self.assertEqual(actions[203], "skipped")
+        self.assertEqual(actions[203], "cooldown")
+        self.assertIn("10m cooldown", reasons[203])
+        self.assertEqual(actions[204], "requeued")
+        self.assertEqual(actions[205], "skipped")
+        self.assertIn("2m unproven / 10m other", reconciler.format_step_summary(result))
+
+    def test_cli_rejects_negative_unproven_cooldown_minutes(self) -> None:
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            self.assertEqual(reconciler.main(["--unproven-cooldown-minutes", "-1"]), 2)
+        self.assertIn("invalid cap or cooldown arguments", stderr.getvalue())
 
     def test_enforces_per_sha_caps_and_resets_on_new_commit_sha(self) -> None:
         pr_unproven_at_cap = _make_pr(301)
@@ -453,6 +464,42 @@ class MergifyRequeueReconcilerLogicTest(unittest.TestCase):
         self.assertIn("full-ci guard failed", reasons[408])
         self.assertIn("not dequeued", reasons[409])
 
+    def test_allows_unstable_when_required_checks_pass_and_rejects_other_states(self) -> None:
+        pr_unstable_ok = _make_pr(411, merge_state_status="UNSTABLE")
+        pr_unstable_req_fail = _make_pr(412, merge_state_status="UNSTABLE")
+        pr_unstable_full_ci_fail = _make_pr(413, merge_state_status="UNSTABLE")
+        pr_behind = _make_pr(414, merge_state_status="BEHIND")
+        pr_conflicting = _make_pr(415, merge_state_status="CONFLICTING")
+        pr_dirty = _make_pr(416, merge_state_status="DIRTY")
+
+        optional_fail = _green_check_runs(411) + [
+            {"id": 9101, "name": "optional-lint", "status": "completed", "conclusion": "failure", "completed_at": "2026-12-31T13:10:00Z"}
+        ]
+        full_ci_fail = _green_check_runs(413) + [
+            {"id": 9103, "name": "full-ci / check (windows)", "status": "completed", "conclusion": "failure", "completed_at": "2026-12-31T13:10:00Z"}
+        ]
+        client = FakeGitHubClient(
+            open_prs=[pr_unstable_ok, pr_unstable_req_fail, pr_unstable_full_ci_fail, pr_behind, pr_conflicting, pr_dirty],
+            check_runs_by_sha={
+                pr_unstable_ok["head"]["sha"]: optional_fail,
+                pr_unstable_req_fail["head"]["sha"]: _green_check_runs(412)[:-1],
+                pr_unstable_full_ci_fail["head"]["sha"]: full_ci_fail,
+            },
+            comments_by_pr={411: [_make_mergify_comment(35, unproven=True)]},
+        )
+
+        result = reconciler.reconcile_mergify_requeues(client, now_utc=NOW)
+        self.assertEqual(result.requeued_prs, [411])
+        status_comments = [body for pr_num, body, used_rq in client.created_comments if pr_num == 411 and not used_rq]
+        self.assertEqual(len(status_comments), 1)
+        self.assertIn("This PR is `UNSTABLE`", status_comments[0])
+        reasons = {d.number: d.reason for d in result.decisions}
+        self.assertIn("required checks not green", reasons[412])
+        self.assertIn("full-ci guard failed", reasons[413])
+        for num, state in ((414, "BEHIND"), (415, "CONFLICTING"), (416, "DIRTY")):
+            self.assertIn(state, reasons[num])
+            self.assertIn("CLEAN or UNSTABLE", reasons[num])
+
     def test_dry_run_mode_reports_summary_without_mutating_prs(self) -> None:
         pr = _make_pr(501)
         client = FakeGitHubClient(
@@ -519,7 +566,10 @@ class MergifyRequeueReconcilerLogicTest(unittest.TestCase):
                 self.assertEqual(exit_code, 0)
                 client_cls.assert_not_called()
                 summary = summary_path.read_text(encoding="utf-8")
-                self.assertEqual(stdout.getvalue(), summary)
+                output = stdout.getvalue()
+                self.assertIn("::warning title=Mergify requeue unconfigured::", output)
+                self.assertIn("MERGIFY_REQUEUE_TOKEN", output)
+                self.assertTrue(output.endswith(summary))
                 self.assertIn("SKIPPED_UNCONFIGURED", summary)
                 self.assertIn("MERGIFY_REQUEUE_APP_ID", summary)
                 self.assertIn("MERGIFY_REQUEUE_APP_PRIVATE_KEY", summary)
@@ -654,7 +704,7 @@ class MergifyRequeueWorkflowContractTest(unittest.TestCase):
 
         triggers = wf_concurrency.extract_on_triggers(text)
         self.assertEqual(set(triggers.keys()), {"schedule", "workflow_dispatch"})
-        self.assertIn("*/10 * * * *", "\n".join(triggers["schedule"]))
+        self.assertIn("*/5 * * * *", "\n".join(triggers["schedule"]))
 
         dispatch_text = "\n".join(triggers["workflow_dispatch"])
         for input_name in ("dry_run", "max_requeues_per_run", "max_attempts_per_sha"):
@@ -673,14 +723,14 @@ class MergifyRequeueWorkflowContractTest(unittest.TestCase):
             [],
         )
 
-        wf_configs = [
-            cfg
-            for cfg in wf_concurrency.extract_concurrency_configs(text)
-            if cfg.scope == "workflow"
-        ]
-        self.assertEqual(len(wf_configs), 1)
-        self.assertEqual(wf_configs[0].group, "mergify-requeue")
-        self.assertEqual(wf_configs[0].cancel_in_progress, "false")
+        all_configs = wf_concurrency.extract_concurrency_configs(text)
+        self.assertEqual([cfg for cfg in all_configs if cfg.scope == "workflow"], [])
+        job_configs = [cfg for cfg in all_configs if cfg.scope == "job:requeue-stranded-prs"]
+        self.assertEqual(len(job_configs), 1)
+        self.assertIn("mergify-requeue-dispatch-", job_configs[0].group or "")
+        self.assertIn("github.run_id", job_configs[0].group or "")
+        self.assertIn("mergify-requeue-live", job_configs[0].group or "")
+        self.assertEqual(job_configs[0].cancel_in_progress, "false")
 
         self.assertEqual(extract_workflow_job_ids(text), ["requeue-stranded-prs"])
         self.assertEqual(
@@ -702,13 +752,19 @@ class MergifyRequeueWorkflowContractTest(unittest.TestCase):
         job_text = "\n".join(job_block)
         self.assertIn("scripts/automation/mergify_requeue_reconciler.py", job_text)
         self.assertIn("--dry-run", job_text)
-        self.assertNotIn("--skip-if-unconfigured", job_text)
+        self.assertIn("--skip-if-unconfigured", job_text)
         self.assertNotIn("workflow_run", job_text)
         self.assertIn("MERGIFY_REQUEUE_TOKEN", job_text)
         self.assertIn("GITHUB_STEP_SUMMARY", job_text)
 
         dispatch_marker = 'if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then'
+        schedule_marker = 'elif [ "${EVENT_NAME}" = "schedule" ]; then'
         self.assertIn(dispatch_marker, job_text)
+        self.assertIn(schedule_marker, job_text)
+        dispatch_branch, schedule_tail = job_text.split(dispatch_marker, 1)[1].split(schedule_marker, 1)
+        schedule_branch = schedule_tail.split("python3 scripts/automation/mergify_requeue_reconciler.py", 1)[0]
+        self.assertNotIn("--skip-if-unconfigured", dispatch_branch)
+        self.assertIn("--skip-if-unconfigured", schedule_branch)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@ name: Mergify Requeue Reconciler
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -24,14 +24,13 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: mergify-requeue
-  cancel-in-progress: false
-
 jobs:
   requeue-stranded-prs:
     name: Reconcile stranded clean Mergify PRs
     if: github.event_name == 'workflow_dispatch' || vars.MERGIFY_REQUEUE_ENABLED == 'true'
+    concurrency:
+      group: ${{ github.event_name == 'workflow_dispatch' && format('mergify-requeue-dispatch-{0}', github.run_id) || 'mergify-requeue-live' }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -97,5 +96,7 @@ jobs:
             if [ -n "${INPUT_MAX_ATTEMPTS_PER_SHA}" ]; then
               args+=(--max-attempts-per-sha "${INPUT_MAX_ATTEMPTS_PER_SHA}")
             fi
+          elif [ "${EVENT_NAME}" = "schedule" ]; then
+            args+=(--skip-if-unconfigured)
           fi
           python3 scripts/automation/mergify_requeue_reconciler.py "${args[@]}"
