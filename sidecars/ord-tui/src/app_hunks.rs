@@ -9,7 +9,7 @@ use crate::config::ConfigLoadResult;
 use crate::keymap::Action;
 use crate::modal::{ActiveModal, ConfirmAction, ConfirmModal, PromptAction, TextPromptModal};
 use crate::model::{short_id, RestoreData, SquashData};
-use crate::ui_diff::{hunk_line_offsets, project_selected_diff_patch};
+use crate::ui_diff::{hunk_line_offsets, project_selected_diff_geometry};
 use crate::ui_modals::wrapped_lines_rows;
 use crate::worker::RequestKind;
 
@@ -88,7 +88,7 @@ impl App {
     /// in the active diff layout.
     pub(crate) fn diff_rendered_line_count(&self) -> usize {
         let projected =
-            project_selected_diff_patch(self, &self.theme, self.diff_right_pane_inner_width());
+            project_selected_diff_geometry(self, &self.theme, self.diff_right_pane_inner_width());
         projected.lines.len().max(1)
     }
 
@@ -96,8 +96,8 @@ impl App {
     /// for the active layout (unified or side-by-side) and wrap mode.
     pub(crate) fn diff_hunk_row_offsets(&self) -> Vec<u16> {
         let projected =
-            project_selected_diff_patch(self, &self.theme, self.diff_right_pane_inner_width());
-        projected.hunk_row_offsets
+            project_selected_diff_geometry(self, &self.theme, self.diff_right_pane_inner_width());
+        projected.hunk_row_offsets.clone()
     }
 
     /// Computes the vertical scroll ceiling for the selected diff file in the
@@ -109,7 +109,7 @@ impl App {
             return cached;
         }
         let width = self.diff_right_pane_inner_width();
-        let projected = project_selected_diff_patch(self, &self.theme, width);
+        let projected = project_selected_diff_geometry(self, &self.theme, width);
         let total_rows = if projected.paragraph_wrap {
             wrapped_lines_rows(&projected.lines, width)
         } else {
