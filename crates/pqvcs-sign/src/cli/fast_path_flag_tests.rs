@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use pqvcs_sign_cli_schema::{parse_digest, parse_key_id};
+use pqvcs_sign_cli_schema::{parse_digest, parse_key_id, SignerBackendArg};
 
 use super::fast_path::{match_fast_path_with_env_and_tty, FastPath};
 use super::{parse_cli_from, Command};
@@ -438,11 +438,332 @@ fn fast_path_rejects_git_signer_duplicates_and_invalid_values() {
         &["git-signer", "--format=PQ"],
         &["git-signer", "--format="],
         &["git-signer", "--format"],
-        // Unsupported flags must continue falling back to clap
-        &["git-signer", "--signer-backend", "software"],
-        &["git-signer", "--key-uri", "file:///tmp/k"],
-        &["git-signer", "--ssh-key", "id_ed25519"],
-        &["git-signer", "--pqsig-dir", "sigs"],
+    ] {
+        assert_eq!(
+            match_fast_path(&os_args(fallthrough)),
+            None,
+            "args={fallthrough:?}"
+        );
+    }
+}
+
+#[test]
+fn fast_path_matches_verify_oidc_tlog_tsa_and_separator_with_clap_parity() {
+    let key_hex = "0".repeat(96);
+    let tlog_key_hex = "d".repeat(96);
+    let tlog_key = parse_key_id(&tlog_key_hex).unwrap();
+
+    let assert_verify_parity = |args: &[&str]| {
+        let matched = match_fast_path(&os_args(args))
+            .unwrap_or_else(|| panic!("expected FastPath::Verify for {args:?}"));
+        let FastPath::Verify {
+            mode: fast_mode,
+            args: fast_args,
+        } = matched
+        else {
+            panic!("unexpected variant: {matched:?}");
+        };
+        let cli = parse_cli_from(&clap_argv(args))
+            .unwrap_or_else(|e| panic!("clap failed for {args:?}: {e}"));
+        let clap_mode = OutputMode::resolve_with_env_and_tty(
+            cli.global.json,
+            cli.global.quiet,
+            cli.global.color,
+            |_| None,
+            || false,
+            || false,
+        );
+        assert_eq!(fast_mode, clap_mode, "mode mismatch for {args:?}");
+        match cli.command {
+            Some(Command::Verify(clap_args)) => {
+                assert_eq!(*fast_args, *clap_args, "args={args:?}");
+            }
+            other => panic!("unexpected clap command: {other:?}"),
+        }
+    };
+
+    // Space-separated OIDC + tlog + TSA + ca-bundle + `--` with hyphen-prefixed paths.
+    let spaced = vec![
+        "verify",
+        "--oidc-issuer",
+        "https://token.actions.githubusercontent.com",
+        "--oidc-repo",
+        "Ordinality-Labs/ordinality",
+        "--oidc-subject",
+        "repo:Ordinality-Labs/ordinality:ref:refs/tags/v1.0.0",
+        "--oidc-jwks",
+        "jwks.json",
+        "--oidc-attestation",
+        "att.json",
+        "--ca-bundle",
+        "ca.pem",
+        "--tlog-proof",
+        "proof.tlog.json",
+        "--tlog-key",
+        &tlog_key_hex,
+        "--tlog-root",
+        "deadbeef",
+        "--tsa-cert",
+        "tsa.pem",
+        "--offline",
+        "--",
+        "-weird.bin",
+        "--json",
+    ];
+    assert_verify_parity(&spaced);
+    match match_fast_path(&os_args(&spaced)).unwrap() {
+        FastPath::Verify { mode, args } => {
+            assert_eq!(mode, OutputMode::HUMAN);
+            assert_eq!(args.tlog_key, Some(tlog_key));
+            assert_eq!(
+                args.files,
+                vec![PathBuf::from("-weird.bin"), PathBuf::from("--json")]
+            );
+        }
+        other => panic!("unexpected variant: {other:?}"),
+    }
+
+    // Inline `=` form.
+    let tlog_key_eq = format!("--tlog-key={tlog_key_hex}");
+    let equals_form = vec![
+        "--json",
+        "verify",
+        "--oidc-issuer=https://issuer.example/v1?a=b",
+        "--oidc-repo=org/repo",
+        "--oidc-subject=sub=user@example.com",
+        "--oidc-jwks=jwks.json",
+        "--oidc-attestation=att.json",
+        "--ca-bundle=ca.pem",
+        "--tlog-proof=proof.json",
+        &tlog_key_eq,
+        "--tlog-root=abcd1234",
+        "--tsa-cert=tsa.der",
+        "a.bin",
+        "--",
+    ];
+    assert_verify_parity(&equals_form);
+
+    // Each OIDC anchor satisfies required_unless_present_any without --key / --key-file.
+    for oidc_only in [
+        &["verify", "--oidc-repo", "org/repo", "a.bin"][..],
+        &["verify", "--oidc-issuer", "https://issuer.example", "a.bin"],
+        &["verify", "--oidc-subject", "alice@example.com", "a.bin"],
+    ] {
+        assert_verify_parity(oidc_only);
+    }
+
+    for fallthrough in [
+        // Missing anchor or missing/empty files after `--`.
+        vec!["verify", "--oidc-jwks", "jwks.json", "a.bin"],
+        vec!["verify", "--tlog-key", &tlog_key_hex, "a.bin"],
+        vec!["verify", "--key", &key_hex, "--"],
+        vec!["verify", "--key", &key_hex, "--", ""],
+        vec!["verify", "--key", &key_hex, "--", "a.bin", ""],
+        // Duplicate single-value flags.
+        vec![
+            "verify",
+            "--oidc-issuer",
+            "https://a",
+            "--oidc-issuer=https://b",
+            "a.bin",
+        ],
+        vec!["verify", "--oidc-repo", "a/b", "--oidc-repo=c/d", "a.bin"],
+        vec!["verify", "--oidc-subject", "a", "--oidc-subject=b", "a.bin"],
+        vec![
+            "verify",
+            "--key",
+            &key_hex,
+            "--oidc-jwks",
+            "a",
+            "--oidc-jwks=b",
+            "a.bin",
+        ],
+        vec![
+            "verify",
+            "--key",
+            &key_hex,
+            "--oidc-attestation",
+            "a",
+            "--oidc-attestation=b",
+            "a.bin",
+        ],
+        vec![
+            "verify",
+            "--key",
+            &key_hex,
+            "--ca-bundle",
+            "a",
+            "--ca-bundle=b",
+            "a.bin",
+        ],
+        vec![
+            "verify",
+            "--key",
+            &key_hex,
+            "--tlog-proof",
+            "a",
+            "--tlog-proof=b",
+            "a.bin",
+        ],
+        vec![
+            "verify",
+            "--key",
+            &key_hex,
+            "--tlog-key",
+            &tlog_key_hex,
+            "--tlog-key",
+            &tlog_key_hex,
+            "a.bin",
+        ],
+        vec![
+            "verify",
+            "--key",
+            &key_hex,
+            "--tlog-root",
+            "a",
+            "--tlog-root=b",
+            "a.bin",
+        ],
+        vec![
+            "verify",
+            "--key",
+            &key_hex,
+            "--tsa-cert",
+            "a",
+            "--tsa-cert=b",
+            "a.bin",
+        ],
+        // Invalid --tlog-key.
+        vec![
+            "verify",
+            "--key",
+            &key_hex,
+            "--tlog-key",
+            "not-hex",
+            "a.bin",
+        ],
+        vec!["verify", "--key", &key_hex, "--tlog-key=", "a.bin"],
+    ] {
+        assert_eq!(
+            match_fast_path(&os_args(&fallthrough)),
+            None,
+            "args={fallthrough:?}"
+        );
+    }
+}
+
+#[test]
+fn fast_path_matches_git_signer_backend_dual_mode_and_separator_with_clap_parity() {
+    let assert_git_signer_parity = |args: &[&str]| {
+        let matched = match_fast_path(&os_args(args))
+            .unwrap_or_else(|| panic!("expected FastPath::GitSigner for {args:?}"));
+        let FastPath::GitSigner {
+            mode: fast_mode,
+            args: fast_args,
+        } = matched
+        else {
+            panic!("unexpected variant: {matched:?}");
+        };
+        let cli = parse_cli_from(&clap_argv(args))
+            .unwrap_or_else(|e| panic!("clap failed for {args:?}: {e}"));
+        let clap_mode = OutputMode::resolve_with_env_and_tty(
+            cli.global.json,
+            cli.global.quiet,
+            cli.global.color,
+            |_| None,
+            || false,
+            || false,
+        );
+        assert_eq!(fast_mode, clap_mode, "mode mismatch for {args:?}");
+        match cli.command {
+            Some(Command::GitSigner(clap_args)) => {
+                assert_eq!(*fast_args, clap_args, "args={args:?}");
+            }
+            other => panic!("unexpected clap command: {other:?}"),
+        }
+    };
+
+    for (raw, expected) in [
+        ("software", SignerBackendArg::Software),
+        ("os-keychain", SignerBackendArg::OsKeychain),
+        ("pkcs11", SignerBackendArg::Pkcs11),
+        ("cloud-kms", SignerBackendArg::CloudKms),
+    ] {
+        let eq = format!("--signer-backend={raw}");
+        for args in [
+            vec!["git-signer", "-bsa", "--signer-backend", raw],
+            vec!["git-signer", "-bsa", &eq],
+        ] {
+            assert_git_signer_parity(&args);
+            match match_fast_path(&os_args(&args)).unwrap() {
+                FastPath::GitSigner { args: parsed, .. } => {
+                    assert_eq!(parsed.signer_backend, Some(expected), "args={args:?}");
+                }
+                other => panic!("unexpected variant: {other:?}"),
+            }
+        }
+    }
+
+    for args in [
+        &[
+            "git-signer",
+            "-bsa",
+            "--signer-backend",
+            "cloud-kms",
+            "--key-uri",
+            "awskms://arn:aws:kms:us-east-1:123:key/abc",
+            "--ca-bundle",
+            "/tmp/ca.pem",
+            "--format",
+            "dual",
+            "--ssh-key",
+            "id_ed25519",
+            "--pqsig-dir",
+            "sigs",
+            "--",
+            "-weird.asc",
+            "--json",
+            "-",
+        ][..],
+        &[
+            "git-signer",
+            "--verify",
+            "--signer-backend=pkcs11",
+            "--key-uri=pkcs11:token=dev;object=git",
+            "--ca-bundle=ca.pem",
+            "--ssh-key=id_ed25519",
+            "--pqsig-dir=sigs",
+            "--",
+            "sig.asc",
+        ],
+        &["git-signer", "-bsa", "--"],
+    ] {
+        assert_git_signer_parity(args);
+    }
+
+    for fallthrough in [
+        &["git-signer", "--", ""][..],
+        &["git-signer", "--", "sig.asc", ""],
+        &["git-signer", "--signer-backend", "invalid"],
+        &["git-signer", "--signer-backend=CLOUD-KMS"],
+        &["git-signer", "--signer-backend="],
+        &[
+            "git-signer",
+            "--signer-backend",
+            "software",
+            "--signer-backend=pkcs11",
+        ],
+        &["git-signer", "--key-uri", ""],
+        &["git-signer", "--key-uri="],
+        &["git-signer", "--key-uri", "-h"],
+        &["git-signer", "--key-uri", "a", "--key-uri=b"],
+        &["git-signer", "--ca-bundle="],
+        &["git-signer", "--ca-bundle", "a", "--ca-bundle=b"],
+        &["git-signer", "--ssh-key="],
+        &["git-signer", "--ssh-key", "-x"],
+        &["git-signer", "--ssh-key", "a", "--ssh-key=b"],
+        &["git-signer", "--pqsig-dir="],
+        &["git-signer", "--pqsig-dir", "a", "--pqsig-dir=b"],
     ] {
         assert_eq!(
             match_fast_path(&os_args(fallthrough)),
