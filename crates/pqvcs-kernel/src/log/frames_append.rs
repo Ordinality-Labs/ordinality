@@ -57,7 +57,7 @@ impl AppendIo for File {
     }
 
     fn sync_data(&mut self) -> io::Result<()> {
-        File::sync_data(self)
+        crate::sync_policy::sync_file_data(self)
     }
 
     fn truncate(&mut self, len: u64) -> io::Result<()> {
@@ -75,7 +75,7 @@ impl AppendIo for &File {
     }
 
     fn sync_data(&mut self) -> io::Result<()> {
-        File::sync_data(self)
+        crate::sync_policy::sync_file_data(self)
     }
 
     fn truncate(&mut self, len: u64) -> io::Result<()> {

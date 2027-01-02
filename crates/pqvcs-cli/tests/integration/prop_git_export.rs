@@ -21,7 +21,7 @@ use pqvcs_kernel::git::{
     git_object_id, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType, GitSyncRecord,
     HeadState, ObjectFormat, Origin,
 };
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{
     Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, TreeEntry, View,
 };
@@ -50,18 +50,12 @@ const FOREIGN_PATH: &str = "ORD~17";
 type Refs = BTreeMap<String, GitId>;
 type GitEntries = BTreeMap<String, (u32, GitId)>;
 
-fn put(repo: &Repo, object: &impl Canonical) -> ObjectId {
-    repo.store().put(&object.encode().unwrap()).unwrap()
+fn put_in(store: &dyn ObjectStore, object: &impl Canonical) -> ObjectId {
+    store.put(&object.encode().unwrap()).unwrap()
 }
 
-fn file(repo: &Repo, bytes: &[u8]) -> ObjectId {
-    store_file(
-        repo.store(),
-        repo.config().hash,
-        bytes,
-        &ChunkerParams::default(),
-    )
-    .unwrap()
+fn file_in(store: &dyn ObjectStore, hash: HashAlgorithm, bytes: &[u8]) -> ObjectId {
+    store_file(store, hash, bytes, &ChunkerParams::default()).unwrap()
 }
 
 fn oid(text: &str) -> GitId {
@@ -89,31 +83,36 @@ fn fixture_revision(tag: u8, tree: ObjectId) -> Change {
     }
 }
 
-fn mode_fixture(repo: &Repo, include_chunked: bool) -> ObjectId {
-    let conflict = put(
-        repo,
+fn mode_fixture(store: &dyn ObjectStore, hash: HashAlgorithm, include_chunked: bool) -> ObjectId {
+    let conflict = put_in(
+        store,
         &Conflict {
             origin: ConflictOrigin::UndoRun,
-            current: ConflictSide::entry(EntryKind::File, file(repo, b"mine\n")),
-            base: ConflictSide::entry(EntryKind::File, file(repo, b"base\n")),
+            current: ConflictSide::entry(EntryKind::File, file_in(store, hash, b"mine\n")),
+            base: ConflictSide::entry(EntryKind::File, file_in(store, hash, b"base\n")),
             other: ConflictSide::absent(),
         },
     );
-    let module = put(
-        repo,
+    let module = put_in(
+        store,
         &GitLink {
             id: GitId::new(FORMAT, &[7; 20]).unwrap(),
         },
     );
     let mut entries = vec![
-        ("script", EntryKind::Executable, file(repo, b"echo hi\n")),
-        ("link", EntryKind::Symlink, file(repo, b"script")),
+        (
+            "script",
+            EntryKind::Executable,
+            file_in(store, hash, b"echo hi\n"),
+        ),
+        ("link", EntryKind::Symlink, file_in(store, hash, b"script")),
         ("conflict", EntryKind::Conflict, conflict),
         ("submodule", EntryKind::Submodule, module),
     ];
     if include_chunked {
-        let manifest = file(
-            repo,
+        let manifest = file_in(
+            store,
+            hash,
             &vec![b'x'; usize::try_from(CHUNK_THRESHOLD).unwrap() + 17],
         );
         entries.push(("chunked", EntryKind::File, manifest));
@@ -126,8 +125,8 @@ fn mode_fixture(repo: &Repo, include_chunked: bool) -> ObjectId {
             target,
         })
         .collect();
-    let tree = put(repo, &Tree::new(entries).unwrap());
-    put(repo, &fixture_revision(3, tree))
+    let tree = put_in(store, &Tree::new(entries).unwrap());
+    put_in(store, &fixture_revision(3, tree))
 }
 
 #[derive(Clone)]
@@ -144,11 +143,12 @@ fn seed_history(ord: &OrdHarness, writer: &LooseWriter, include_chunked: bool) -
     let (mut index, _) = OpIndex::open(&repo).unwrap();
     let view: View = load(&repo, index.current_view().unwrap());
     let initial: Change = load(&repo, &view.working_copy);
+    let hash = repo.config().hash;
+    let batch = repo.store().batch();
     let first = fixture_revision(1, initial.tree.clone());
-    let revision = put(&repo, &first);
-    let second = put(&repo, &fixture_revision(2, initial.tree.clone()));
-    let branch_only = mode_fixture(&repo, include_chunked);
-
+    let revision = put_in(&batch, &first);
+    let second = put_in(&batch, &fixture_revision(2, initial.tree.clone()));
+    let branch_only = mode_fixture(&batch, hash, include_chunked);
     let bytes = b"foreign bytes not representable in an ord Tree\n";
     fs::write(ord.work().join(FOREIGN_PATH), bytes).unwrap();
     let foreign = ForeignEntry {
@@ -177,7 +177,6 @@ fn seed_history(ord: &OrdHarness, writer: &LooseWriter, include_chunked: bool) -
         fixture_ref(ord, name, &commit);
     }
     git_ok(ord, &["read-tree", &git_hex(&commit)]);
-
     let observed = GitCommitRecord::new(
         commit.clone(),
         body,
@@ -193,17 +192,19 @@ fn seed_history(ord: &OrdHarness, writer: &LooseWriter, include_chunked: bool) -
             (MAIN.as_bytes().to_vec(), commit.clone()),
             (TOPIC.as_bytes().to_vec(), commit),
         ],
-        vec![put(&repo, &observed)],
+        vec![put_in(&batch, &observed)],
         vec![revision.clone()],
     )
     .unwrap();
-    let working = put(
-        &repo,
+    let working = put_in(
+        &batch,
         &Change {
             parents: vec![revision.clone(), second],
             ..initial
         },
     );
+    let sync_id = put_in(&batch, &sync);
+    batch.finish().unwrap();
     let next = View::new(
         working,
         vec![
@@ -220,7 +221,7 @@ fn seed_history(ord: &OrdHarness, writer: &LooseWriter, include_chunked: bool) -
         &signer,
         op_type::GIT_IMPORT,
         &next,
-        &[put(&repo, &sync)],
+        &[sync_id],
         None,
     )
     .unwrap();
@@ -253,7 +254,6 @@ fn setup(ord: &OrdHarness, seeded: bool, include_chunked: bool) -> (Refs, Option
         )
         .unwrap();
     ok_ord_in_process(ord, &["init", "--no-git"]);
-
     let writer = LooseWriter::new(dot_git.join("objects"), FORMAT);
     let sentinel = writer
         .write(GitObjectType::Blob, b"keep this ref\n")
@@ -736,8 +736,8 @@ fn move_branches(ord: &OrdHarness, anchor: &ObjectId, remove_main: bool) {
     let (mut index, _) = OpIndex::open(&repo).unwrap();
     let view: View = load(&repo, index.current_view().unwrap());
     let working: Change = load(&repo, &view.working_copy);
-    let revision = put(
-        &repo,
+    let revision = put_in(
+        repo.store(),
         &Change {
             predecessors: vec![view.working_copy.clone()],
             ..working

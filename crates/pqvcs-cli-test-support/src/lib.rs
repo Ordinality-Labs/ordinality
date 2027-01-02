@@ -269,6 +269,11 @@ impl OrdHarness {
             .env("ORD_CONFIG_HOME", self.dir().join("config-home"))
             .env_remove("ORD_AGENT_RUN")
             .env_remove("ORD_AGENT_KEY");
+        if pqvcs_kernel::sync_policy::is_force_real_fsync_active() {
+            cmd.env_remove(pqvcs_kernel::sync_policy::TEST_NO_FSYNC_ENV);
+        } else if let Some(val) = std::env::var_os(pqvcs_kernel::sync_policy::TEST_NO_FSYNC_ENV) {
+            cmd.env(pqvcs_kernel::sync_policy::TEST_NO_FSYNC_ENV, val);
+        }
         cmd
     }
 

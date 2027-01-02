@@ -519,7 +519,7 @@ impl StreamingPackWriter {
             pack_file.seek(SeekFrom::Start(0))?;
             pack_file.write_all(&final_header)?;
             if sync_pack {
-                pack_file.sync_data()?;
+                pqvcs_kernel::sync_policy::sync_file_data(&pack_file)?;
             }
             drop(pack_file);
             Ok(())

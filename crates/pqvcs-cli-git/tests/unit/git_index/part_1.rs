@@ -345,6 +345,7 @@ fn bridge_owned_lock_is_unique_and_explicitly_removable() {
 
 #[test]
 fn crashed_bridge_lock_and_temp_files_are_recovered_before_reset() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let Some(scratch) = init_scratch("recover-owned-index-artifacts") else {
         return;
     };
@@ -354,7 +355,6 @@ fn crashed_bridge_lock_and_temp_files_are_recovered_before_reset() {
     commit_file(&scratch, "a.txt", "one\n");
     let target = ResetTarget::Commit(head_id(&scratch));
     let expected = snapshot_index(&scratch.git_dir()).unwrap();
-
     // Forgetting the guard reproduces the artifacts a process exit leaves:
     // the owned lock remains, and no destructor removes temporary files.
     let crashed = OwnedIndexLock::acquire(&scratch.git_dir())
