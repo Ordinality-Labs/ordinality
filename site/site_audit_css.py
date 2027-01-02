@@ -392,7 +392,7 @@ LAYERED_SITE_CSS_FILES: tuple[str, ...] = (
     "site-chart.css",
     "site-portal.css",
 )
-EXPECTED_LAYER_ORDER = "@layer site-base, control-states, site-overrides;"
+EXPECTED_LAYER_ORDER = "@layer control-primitives, site-base, control-states, site-overrides;"
 _ALLOWED_TOP_LEVEL_LAYERS = frozenset({"site-base", "site-overrides"})
 
 
@@ -468,7 +468,7 @@ def _find_unlayered_top_level_headers(css_text: str) -> tuple[set[str], list[str
 def audit_css_layer_order(site_dir: Path) -> list[str]:
     """Verify explicit @layer ordering so @layer control-states beats site-base rules."""
     errors: list[str] = []
-    for builder_name in ("build_bundles.mjs", "build.mjs"):
+    for builder_name in ("build_bundles.mjs", "build.mjs", "build_standalone.mjs"):
         builder_path = site_dir / builder_name
         if not builder_path.is_file():
             errors.append(f"missing site/{builder_name}")
