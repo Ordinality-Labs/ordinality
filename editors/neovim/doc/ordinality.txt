@@ -103,6 +103,14 @@ Inspection & Navigation ~
 :OrdLog [rev]           Open the revision log graph browser.
                                                                   *:OrdEvolog*
 :OrdEvolog [rev]        Open the evolution log browser (`ord evolog`).
+                        Defaults to predecessor interdiff mode: press `<CR>`
+                        to open the interdiff against the first predecessor
+                        (`ord diff --from <pred> --to <rev> --stat`, falling
+                        back to `ord show` when no predecessor exists), `m` to
+                        toggle between predecessor interdiff and parent diff
+                        modes, `<CR>` on a file to open a side-by-side diff,
+                        `r` to refresh, `y` to yank, `?` for help, `q` to
+                        close.
                                                                  *:OrdHistory*
 :OrdHistory [path]      Show rename-following file history (`ord log --follow`).
                                                                    *:OrdBlame*
@@ -111,6 +119,14 @@ Inspection & Navigation ~
 :OrdBlameHover          Show floating blame revision card for the cursor line.
                                                                      *:OrdOps*
 :OrdOps [limit]         Open the operation log browser (`ord op log`).
+                        Press `<CR>` to open Operation Details (`ord op show
+                        --stat`), `d` to diff against `@` (`ord op diff`), `D`
+                        to mark a source operation and diff against a second
+                        operation, `u` to preview and undo (`ord undo --op`),
+                        `R` to preview and restore (`ord op restore`), `r` to
+                        refresh, `y` to yank, `?` for help, `q` to close.
+                        Press `<CR>` on a changed file in Operation Details or
+                        Operation Diff to open a side-by-side diff.
                                                                     *:OrdPick*
 :OrdPick                Pick a revision via Telescope, fzf-lua, Snacks.picker,
                         or `vim.ui.select` (with live async previews and
