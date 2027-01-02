@@ -1,8 +1,9 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::rebuild_pack_index_inner;
+use super::{rebuild_pack_index_inner, PositionalReader};
 use crate::pack::{write_pack, write_v1_pack};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -128,4 +129,34 @@ fn delta_pack_rebuild_caches_only_referenced_bases_and_matches_serial_and_parall
             total_objects
         );
     }
+}
+
+#[test]
+fn positional_reader_ignores_external_file_cursor_seeks() {
+    let dir = TempPacksDir::new("positional-reader-seek");
+    let path = dir.path.join("sample.bin");
+    let expected: Vec<u8> = (0..24_576u32)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    fs::write(&path, &expected).unwrap();
+
+    let file = File::open(&path).unwrap();
+    let mut reader = BufReader::with_capacity(4096, PositionalReader::new(&file));
+    let mut actual = Vec::with_capacity(expected.len());
+    let mut chunk = [0u8; 1024];
+
+    for step in 0..(expected.len() / chunk.len()) {
+        // Simulate Windows FileExt::seek_read mutating the OS kernel file cursor
+        // between buffered sequential reads.
+        let mut cursor_handle = &file;
+        let seek_target = u64::try_from((step * 137) % 1024).unwrap();
+        cursor_handle.seek(SeekFrom::Start(seek_target)).unwrap();
+
+        reader.read_exact(&mut chunk).unwrap();
+        actual.extend_from_slice(&chunk);
+    }
+
+    assert_eq!(actual, expected);
+    let mut eof_probe = [0u8; 1];
+    assert_eq!(reader.read(&mut eof_probe).unwrap(), 0);
 }

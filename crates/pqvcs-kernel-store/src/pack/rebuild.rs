@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::base_cache::{DeltaBaseCache, DEFAULT_DELTA_CACHE_BYTES};
 use super::delta;
-use super::frame::read_exact_at;
+use super::frame::{read_at, read_exact_at};
 use super::writer::publish_index_file;
 use super::{
     byte_to_alg, list_index_files, list_orphaned_packs, load_index, read_u32_be, read_u64_be,
@@ -49,6 +49,42 @@ pub struct PackIndexIssue {
     pub idx_path: PathBuf,
     /// Whether the `.idx` file is corrupt or missing.
     pub kind: PackIndexIssueKind,
+}
+
+/// Sequential [`Read`] adapter backed by explicit positional reads (`read_at`).
+///
+/// Unlike `BufReader::new(file.try_clone()?)`, this never relies on the OS
+/// kernel file cursor, which is shared across duplicated handles and mutated by
+/// `FileExt::seek_read` on Windows whenever `reconstruct_base_at` reads an
+/// ancestor frame.
+struct PositionalReader<'a> {
+    file: &'a File,
+    pos: u64,
+}
+
+impl<'a> PositionalReader<'a> {
+    fn new(file: &'a File) -> Self {
+        Self { file, pos: 0 }
+    }
+}
+
+impl Read for PositionalReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = read_at(self.file, buf, self.pos)?;
+        let n_u64 = u64::try_from(n).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "positional read length overflow",
+            )
+        })?;
+        self.pos = self.pos.checked_add(n_u64).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "positional read offset overflow",
+            )
+        })?;
+        Ok(n)
+    }
 }
 
 fn pack_file_err(pack_path: &Path, reason: impl Into<String>) -> KernelError {
@@ -128,7 +164,7 @@ fn rebuild_pack_index_inner(
         .checked_sub(trailer_len_u64)
         .ok_or_else(|| pack_file_err(pack_path, "pack file trailer underflow"))?;
 
-    let mut reader = BufReader::new(file.try_clone()?);
+    let mut reader = BufReader::new(PositionalReader::new(&file));
     let mut header = [0u8; HEADER_LEN];
     reader
         .read_exact(&mut header)
