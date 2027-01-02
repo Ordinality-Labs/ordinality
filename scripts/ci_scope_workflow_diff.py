@@ -476,7 +476,15 @@ def _run_git(
     repo_root: Path, args: Iterable[str], *, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", *args], cwd=repo_root, env=env, capture_output=True, text=True, encoding="utf-8", errors="strict", check=False,
+        ["git", *args],
+        cwd=repo_root,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="strict",
+        check=False,
     )
 
 
