@@ -11,7 +11,8 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use pqvcs_cli_engine::commands::integrate::{
-    children_above_min_generation_in_repo_cached, descendants_of,
+    ancestors_excluding_in_repo_cached, children_above_min_generation_in_repo_cached,
+    descendants_of,
 };
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
@@ -25,7 +26,6 @@ use super::{build_rebase_plan, replay_revision_with_cache, RebaseArgs, RebasePla
 use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
-use crate::revset;
 use crate::wc::tree::TreeCache;
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
@@ -126,16 +126,13 @@ pub(super) fn compute_splice_rebase(
             SplicePlacement::After(a) => vec![a.clone()],
             SplicePlacement::Before(_) => anchor_change.parents.clone(),
         };
-        let dest_ancestors = if dest_parents.is_empty() {
-            HashSet::new()
-        } else {
-            revset::ancestors_of_with(store, dest_parents)?
-        };
-        let branch_ancestors = revset::ancestors_of_with(store, [branch_rev.clone()])?;
-        let branch_only: HashSet<ObjectId> = branch_ancestors
-            .difference(&dest_ancestors)
-            .cloned()
-            .collect();
+        let branch_only = ancestors_excluding_in_repo_cached(
+            repo,
+            store,
+            [&branch_rev],
+            &dest_parents,
+            &mut changes,
+        )?;
         if branch_only.is_empty() {
             return Ok(None);
         }

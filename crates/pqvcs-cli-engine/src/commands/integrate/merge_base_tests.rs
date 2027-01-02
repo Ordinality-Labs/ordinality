@@ -294,3 +294,113 @@ fn benchmark_merge_base_lca_10000_commits_20_branches() {
          cold=({cold_gets} gets, {cold_time:?})"
     );
 }
+
+#[test]
+fn repo_ancestry_helpers_stay_bounded_on_warm_cache_and_preserve_cold_and_overlay() {
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use pqvcs_cli_core::repo::Repo;
+    use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
+    use pqvcs_kernel::crypto::keys::Profile;
+    use pqvcs_kernel::history::View;
+
+    use super::{ancestors_excluding_in_repo_cached, is_ancestor_in_repo};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let tmp = pqvcs_cli_core::test_tmp::temp_root().join(format!(
+        "ord-engine-ancestry-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&tmp).unwrap();
+    let repo = Repo::init(&tmp, HashAlgorithm::Sha384, Profile::Default).unwrap();
+
+    let batch = repo.store().batch();
+    let empty = empty_tree_id(&batch).unwrap();
+    let mut base = put_change(&batch, &empty, vec![], 1);
+    for seq in 2..=500u64 {
+        base = put_change(&batch, &empty, vec![base], seq);
+    }
+    let fork_point = base.clone();
+    for seq in 501..=505u64 {
+        base = put_change(&batch, &empty, vec![base], seq);
+    }
+    let mut feat = fork_point.clone();
+    let mut expected_feat = HashSet::new();
+    for seq in 1..=5u64 {
+        feat = put_change(&batch, &empty, vec![feat], 2_000 + seq);
+        expected_feat.insert(feat.clone());
+    }
+    batch.finish().unwrap();
+
+    let view = View::new(
+        feat.clone(),
+        vec![
+            (b"main".to_vec(), base.clone()),
+            (b"feat".to_vec(), feat.clone()),
+        ],
+    )
+    .unwrap();
+    CommitGraphCache::persist_view(&repo, repo.store(), &view);
+    let cache_path = CommitGraphCache::path(&repo);
+    let before_cache_bytes = fs::read(&cache_path).unwrap();
+
+    // 1. Warm cache: 0 store reads for indexed revisions.
+    let counting = CountingStore::new(repo.store());
+    let mut changes = HashMap::new();
+    assert!(is_ancestor_in_repo(&repo, &counting, &fork_point, [&base]).unwrap());
+    assert!(!is_ancestor_in_repo(&repo, &counting, &base, [&feat]).unwrap());
+    let warm_diff =
+        ancestors_excluding_in_repo_cached(&repo, &counting, [&feat], [&base], &mut changes)
+            .unwrap();
+    assert_eq!(warm_diff, expected_feat);
+    assert_eq!(
+        counting.get_count(),
+        0,
+        "warm commit-graph repo ancestry helpers must perform 0 store reads"
+    );
+
+    // 2. Overlay store with unpersisted commit: 0 backing store reads & read-only cache.
+    counting.reset();
+    let overlay = ScanOverlayStore::new(&counting, HashAlgorithm::Sha384);
+    let overlay_tip = put_change(&overlay, &empty, vec![feat.clone()], 9_001);
+    let mut expected_with_overlay = expected_feat.clone();
+    expected_with_overlay.insert(overlay_tip.clone());
+    assert!(is_ancestor_in_repo(&repo, &overlay, &fork_point, [&overlay_tip]).unwrap());
+    let overlay_diff =
+        ancestors_excluding_in_repo_cached(&repo, &overlay, [&overlay_tip], [&base], &mut changes)
+            .unwrap();
+    assert_eq!(overlay_diff, expected_with_overlay);
+    assert_eq!(
+        counting.get_count(),
+        0,
+        "overlay query above indexed tip must perform 0 backing store reads"
+    );
+    assert_eq!(
+        fs::read(&cache_path).unwrap(),
+        before_cache_bytes,
+        "overlay query must never mutate .ord/commit-graph.cache"
+    );
+
+    // 3. Cold cache (deleted .ord/commit-graph.cache): identical results.
+    fs::remove_file(&cache_path).unwrap();
+    let mut cold_changes = HashMap::new();
+    assert!(is_ancestor_in_repo(&repo, repo.store(), &fork_point, [&base]).unwrap());
+    assert!(!is_ancestor_in_repo(&repo, repo.store(), &base, [&feat]).unwrap());
+    let cold_diff = ancestors_excluding_in_repo_cached(
+        &repo,
+        repo.store(),
+        [&feat],
+        [&base],
+        &mut cold_changes,
+    )
+    .unwrap();
+    assert_eq!(cold_diff, expected_feat);
+    assert!(
+        !cache_path.exists(),
+        "cold-cache query must not create .ord/commit-graph.cache"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

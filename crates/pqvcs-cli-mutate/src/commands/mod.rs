@@ -39,6 +39,9 @@ pub(crate) mod workspace_lifecycle;
 pub(crate) mod workspace_resolve;
 pub(crate) mod workspace_status;
 
+#[cfg(test)]
+mod ancestry_cache_tests;
+
 pub(crate) use pqvcs_cli_engine::commands::agent_scope as agent;
 pub(crate) use pqvcs_cli_engine::commands::diff_core as diff;
 pub(crate) use pqvcs_cli_engine::commands::log_helpers as log;
