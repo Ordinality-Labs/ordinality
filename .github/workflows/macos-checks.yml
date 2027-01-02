@@ -1,0 +1,1416 @@
+name: macos-checks
+
+on:
+  workflow_call:
+    inputs:
+      skip:
+        required: true
+        type: string
+      cache_bucket:
+        required: true
+        type: string
+      cache_pruning:
+        required: true
+        type: string
+      macos_rust:
+        required: true
+        type: string
+      macos_pr_core:
+        required: true
+        type: string
+      macos_pr_core_packages:
+        required: true
+        type: string
+      macos_pr_core_shard_count:
+        required: true
+        type: string
+      macos_pr_core_shard_matrix:
+        required: true
+        type: string
+      macos_clippy:
+        required: true
+        type: string
+      macos_specific:
+        required: true
+        type: string
+      fault:
+        required: true
+        type: string
+      no_default:
+        required: true
+        type: string
+      macos_fault:
+        required: true
+        type: string
+      macos_no_default:
+        required: true
+        type: string
+      macos_secondary_lanes:
+        required: true
+        type: string
+      static_clippy_packages:
+        required: true
+        type: string
+      sign_https_clippy:
+        required: true
+        type: string
+      ord_tui:
+        required: true
+        type: string
+      vscode_extension:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  # Shared Apple Silicon macOS package list: all 37 Cargo.toml default-members
+  # plus pqvcs-test-git-shim (helper binaries required by CLI archive shards).
+  MACOS_TESTED_PACKAGES: >-
+    -p pqvcs-path-guard
+    -p pqvcs-kernel
+    -p pqvcs-kernel-store
+    -p pqvcs-sign-cli-schema
+    -p pqvcs-sign
+    -p pqvcs-cli-core
+    -p pqvcs-cli-bridge-api
+    -p pqvcs-cli-wc
+    -p pqvcs-cli-git
+    -p pqvcs-cli-runtime
+    -p pqvcs-cli-hosted
+    -p pqvcs-cli-engine
+    -p pqvcs-cli-proof
+    -p pqvcs-cli-rehearse
+    -p pqvcs-cli-agent
+    -p pqvcs-cli-inspect
+    -p pqvcs-cli-mutate
+    -p pqvcs-cli
+    -p pqvcs-hosted-client
+    -p pqvcs-platform-signers
+    -p pqvcs-keystore
+    -p pqvcs-server-error
+    -p pqvcs-wire
+    -p pqvcs-wire-proofs
+    -p pqvcs-proof-verifier
+    -p pqvcs-server-foundation
+    -p pqvcs-server-hosted-ops
+    -p pqvcs-server-hosted-runtime
+    -p pqvcs-server-identity
+    -p pqvcs-server-ops-core
+    -p pqvcs-server-proofs-change
+    -p pqvcs-server-proofs-core
+    -p pqvcs-server-proofs-custody
+    -p pqvcs-server-proofs-witness
+    -p pqvcs-hosted-store
+    -p pqvcs-hosted-net
+    -p pqvcs-hosted-service
+    -p pqvcs-test-git-shim
+  # Core package subset executed on standard non-full-ci pull requests.
+  MACOS_PR_CORE_PACKAGES: >-
+    -p pqvcs-path-guard
+    -p pqvcs-kernel
+    -p pqvcs-kernel-store
+    -p pqvcs-keystore
+    -p pqvcs-sign
+    -p pqvcs-cli-core
+    -p pqvcs-cli-bridge-api
+    -p pqvcs-cli-wc
+    -p pqvcs-cli-git
+    -p pqvcs-cli
+    -p pqvcs-wire
+    -p pqvcs-wire-proofs
+    -p pqvcs-proof-verifier
+    -p pqvcs-platform-signers
+    -p pqvcs-test-git-shim
+
+
+jobs:
+  macos_build:
+    name: check (macos build)
+    if: inputs.skip != 'true' && inputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || inputs.macos_specific == 'true')
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+      ORD_BUILD_COMMIT: ci-build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+        with:
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+        with:
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
+        with:
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+      - name: Restore Zstd static prefix
+        id: zstd_prefix
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-zstd-prefix
+      - name: Restore target cache
+        id: target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-r${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == ''
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Restore source mtimes from target cache
+        id: restore_mtimes
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target --refresh-threshold 40
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true'))
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          : > "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
+      - name: Package macOS default-feature nextest archive
+        id: build_archive
+        run: |
+          read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
+          macos_target_args=(--tests)
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            mkdir -p "$(dirname "$CARGO_ACTIVE_UNITS_FILE")"
+            tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"
+            real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"
+            if [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]]; then
+              real_cargo="$(command -v cargo)"
+            fi
+            env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$CARGO_ACTIVE_UNITS_FILE" \
+              cargo-nextest nextest list --list-type binaries-only --message-format json --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" > "${RUNNER_TEMP}/macos-binaries-metadata.json"
+          else
+            cargo nextest list --list-type binaries-only --message-format json --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" > "${RUNNER_TEMP}/macos-binaries-metadata.json"
+          fi
+          cargo metadata --format-version 1 --locked > "${RUNNER_TEMP}/macos-cargo-metadata.json"
+          cargo nextest list --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
+          nextest_bin="$(command -v cargo-nextest)"
+          cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
+          python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/target-cache-marker.json" --min-duration-seconds 180
+      - name: Partition macOS nextest archives per shard
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || inputs.macos_specific == 'true'
+        run: |
+          python3 scripts/partition-nextest-archive.py \
+            --target-dir target \
+            --cargo-metadata "${RUNNER_TEMP}/macos-cargo-metadata.json" \
+            --binaries-metadata "${RUNNER_TEMP}/macos-binaries-metadata.json" \
+            --macos-weighted \
+            --test-list-json "${RUNNER_TEMP}/macos-nextest-list.json" \
+            --weights-file .config/macos-shard-weights.json \
+            --shard-count 4 \
+            --runner-concurrency 3 \
+            --base-config .config/nextest.toml \
+            --extra-shard-bin 4=pqvcs-sign \
+            --extra-shard-bin 4=ord \
+            --output-dir "${RUNNER_TEMP}/partitioned-archives" \
+            --archive-prefix macos-nextest-archive \
+            --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" \
+            --manifest-output "${RUNNER_TEMP}/macos-shard-manifest.json"
+      - name: Upload macOS build artifacts
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || inputs.macos_specific == 'true'
+        uses: ./actions/batch-upload-artifacts
+        with:
+          concurrency: 4
+          manifest: |
+            [
+              {
+                "name": "macos-nextest-helpers",
+                "paths": [
+                  ${{ toJSON(format('{0}/macos-nextest-list.json', runner.temp)) }},
+                  ${{ toJSON(format('{0}/cargo-nextest', runner.temp)) }}
+                ],
+                "retentionDays": 1
+              },
+              {
+                "name": "macos-nextest-archive-shard-1",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/macos-nextest-archive-shard-1.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "macos-nextest-archive-shard-2",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/macos-nextest-archive-shard-2.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "macos-nextest-archive-shard-3",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/macos-nextest-archive-shard-3.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "macos-nextest-archive-shard-4",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/macos-nextest-archive-shard-4.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "macos-ord-binary",
+                "enabled": ${{ inputs.ord_tui == 'true' || inputs.vscode_extension == 'true' }},
+                "paths": ["target/debug/ord"],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              }
+            ]
+      - name: Compute ord binary cache key
+        id: ord_replay_key
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli)"
+          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
+      - name: Check ord binary cache
+        id: ord_replay_lookup
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}
+          lookup-only: true
+      - name: Save ord binary cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_replay_lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}
+      - name: Prune stale target artifacts
+        id: prune_target_cache
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosbuild-{0}-{1}-awslc1-{2}-strip1-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), inputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true')) || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CACHE_MATCHED_KEY: ${{ steps.target_cache.outputs.cache-matched-key }}
+          CACHE_KEY_PREFIX: rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+        run: |
+          marker_path="${RUNNER_TEMP}/target-cache-marker.json"
+          prune_args=(--target target --marker "$marker_path" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl" --strip-test-artifacts --github-output "$GITHUB_OUTPUT")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          if [[ -n "$CACHE_MATCHED_KEY" && "$CACHE_MATCHED_KEY" == "${CACHE_KEY_PREFIX}"* ]]; then
+            prune_args+=(--require-rebuilt-to-save)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
+      - name: Extract AWS-LC static prefix
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
+        run: python3 scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix --target-dir target --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
+      - name: Save AWS-LC static prefix cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_prefix.outputs.key }}
+      - name: Extract Zstd static prefix
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.cache-hit != 'true'
+        run: python3 scripts/zstd-prefix.py extract --prefix ~/.cache/zstd-prefix --target-dir target --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
+      - name: Save Zstd static prefix cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ~/.cache/zstd-prefix
+          key: ${{ steps.zstd_prefix.outputs.key }}
+      - name: Save target cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosbuild-{0}-{1}-awslc1-{2}-strip1-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), inputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true') && steps.prune_target_cache.outputs.should_save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target
+          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  macos_clippy:
+    name: check (macos clippy)
+    if: inputs.skip != 'true' && inputs.macos_rust == 'true' && inputs.macos_clippy == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      ORD_BUILD_COMMIT: static-check
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Restore Zstd static prefix
+        id: zstd_prefix
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-zstd-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Restore target cache
+        id: target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-r${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        id: restore_mtimes
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target --refresh-threshold 15
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true'))
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          : > "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
+      - name: Lint tested crates with clippy on Apple Silicon macOS
+        id: static_checks
+        env:
+          SCOPE_CLIPPY_PACKAGES: ${{ (github.event_name == 'pull_request' && inputs.cache_pruning != 'true') && inputs.static_clippy_packages || 'workspace' }}
+          SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && inputs.cache_pruning != 'true') && inputs.sign_https_clippy || 'true' }}
+        run: |
+          read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
+          if [[ "${SCOPE_CLIPPY_PACKAGES:-workspace}" != "workspace" && "${SCOPE_CLIPPY_PACKAGES:-}" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ ]]; then
+            scoped_pkgs=()
+            i=0
+            while (( i < ${#macos_pkgs[@]} )); do
+              if [[ "${macos_pkgs[$i]}" == "-p" ]] && (( i + 1 < ${#macos_pkgs[@]} )); then
+                pkg="${macos_pkgs[$((i + 1))]}"
+                if [[ ",${SCOPE_CLIPPY_PACKAGES}," == *",${pkg},"* ]]; then
+                  scoped_pkgs+=(-p "$pkg")
+                fi
+                i=$((i + 2))
+              else
+                i=$((i + 1))
+              fi
+            done
+            macos_pkgs=()
+            if (( ${#scoped_pkgs[@]} > 0 )); then
+              macos_pkgs=("${scoped_pkgs[@]}")
+            fi
+          fi
+          if (( ${#macos_pkgs[@]} > 0 )); then
+            if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+              cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
+            else
+              cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples -- -D warnings
+            fi
+          else
+            echo "==> cargo clippy (macos) (skipped; no MACOS_TESTED_PACKAGES in clippy closure)"
+          fi
+          if [[ "${SCOPE_SIGN_HTTPS:-true}" != "false" ]]; then
+            if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+              cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
+            else
+              cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings
+            fi
+          else
+            echo "==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)"
+          fi
+          python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/target-cache-marker.json" --min-duration-seconds 60
+      - name: Prune stale target artifacts
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosclippy-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), inputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true')) || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
+      - name: Save target cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosclippy-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), inputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target
+          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+
+  macos_pr_core_build:
+    name: check (macos pr core build)
+    if: inputs.skip != 'true' && inputs.macos_rust == 'true' && inputs.macos_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && inputs.macos_specific != 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+      ORD_BUILD_COMMIT: ci-build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Restore Zstd static prefix
+        id: zstd_prefix
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-zstd-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Restore target cache
+        id: target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-r${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == ''
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && inputs.cache_pruning == 'true')
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          : > "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
+      - name: Build and partition macOS PR core shard archives
+        env:
+          MACOS_PR_CORE_SCOPED_PACKAGES: ${{ inputs.macos_pr_core_packages || 'all' }}
+          MACOS_PR_CORE_SHARD_COUNT: ${{ inputs.macos_pr_core_shard_count || '2' }}
+          INCLUDE_ORD_BINARY: ${{ (inputs.ord_tui == 'true' || inputs.vscode_extension == 'true') && 'true' || 'false' }}
+        run: bash scripts/macos-pr-core-build.sh
+      - name: Upload macOS PR core artifacts
+        uses: ./actions/batch-upload-artifacts
+        with:
+          manifest-file: ${{ runner.temp }}/macos-pr-core-upload-manifest.json
+          concurrency: 4
+      - name: Prune stale target artifacts
+        if: runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && inputs.cache_pruning == 'true')
+        run: |
+          python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl" --max-age-days 1 --strip-test-artifacts --dry-run
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  macos_pr_core_shard:
+    name: check (macos pr core shard ${{ matrix.shard }})
+    needs: [macos_pr_core_build]
+    if: inputs.skip != 'true' && inputs.macos_rust == 'true' && inputs.macos_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && inputs.macos_specific != 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.macos_pr_core_shard_matrix || '[1,2]') }}
+    env:
+      CARGO_INCREMENTAL: 0
+      ORD_TEST_NO_FSYNC: 1
+      PROPTEST_CASES: 32
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download macOS PR core helpers
+        uses: ./actions/download-artifact-retry
+        with:
+          name: macos-pr-core-helpers
+          path: ${{ runner.temp }}
+      - name: Download macOS PR core shard archive
+        uses: ./actions/download-artifact-retry
+        with:
+          name: macos-pr-core-archive-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}
+      - name: Activate bundled cargo-nextest
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ci-bin"
+          cp "${RUNNER_TEMP}/cargo-nextest" "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          chmod +x "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          echo "${RUNNER_TEMP}/ci-bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/ci-bin/cargo-nextest" nextest --version
+      - name: Compute weighted macOS PR core shard filter (shard ${{ matrix.shard }}/${{ inputs.macos_pr_core_shard_count || '2' }})
+        run: |
+          python3 scripts/automation/macos_weighted_shard.py \
+            --test-list-json "${RUNNER_TEMP}/macos-pr-core-list.json" \
+            --weights-file .config/macos-shard-weights.json \
+            --ignore-manifest-shard-overhead \
+            --shard "${{ matrix.shard }}" \
+            --shard-count "${{ inputs.macos_pr_core_shard_count || '2' }}" \
+            --runner-concurrency 3 \
+            --base-config .config/nextest.toml \
+            --output-config "${RUNNER_TEMP}/macos-pr-core-shard-${{ matrix.shard }}-nextest.toml"
+      - name: Test macOS PR core crates (shard ${{ matrix.shard }}/${{ inputs.macos_pr_core_shard_count || '2' }})
+        run: |
+          cargo-nextest nextest run \
+            --archive-file "${RUNNER_TEMP}/macos-pr-core-archive-shard-${{ matrix.shard }}.tar.zst" \
+            --workspace-remap . \
+            --config-file "${RUNNER_TEMP}/macos-pr-core-shard-${{ matrix.shard }}-nextest.toml" \
+            --profile ci-weighted-shard
+
+  macos_secondary:
+    name: check (macos ${{ matrix.lane }})
+    if: inputs.skip != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || inputs.macos_specific == 'true') && (inputs.macos_fault == 'true' || inputs.macos_no_default == 'true')
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(inputs.macos_secondary_lanes || '[]') }}
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+      ORD_BUILD_COMMIT: ci-build
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Restore Zstd static prefix
+        id: zstd_prefix
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-zstd-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Compute lane target cache hash
+        id: lane_cache_key
+        if: runner.environment == 'github-hosted'
+        run: |
+          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --lane-cache-hash "${{ matrix.lane }}")"
+          echo "manifest_hash=${hash}" >> "$GITHUB_OUTPUT"
+      - name: Restore target cache
+        id: target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.lane_cache_key.outputs.manifest_hash }}-${{ inputs.cache_bucket }}
+          restore-keys: |
+            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == ''
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true'))
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          : > "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
+      - name: Test interim backend (--no-default-features)
+        if: matrix.lane == 'NoDefaultBackend'
+        run: |
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            mkdir -p "$(dirname "$CARGO_ACTIVE_UNITS_FILE")"
+            tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"
+            real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"
+            if [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]]; then
+              real_cargo="$(command -v cargo)"
+            fi
+            env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$CARGO_ACTIVE_UNITS_FILE" \
+              cargo-nextest nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test unit_backend --test backend_integration -E 'test(backend_)'
+          else
+            cargo-nextest nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test unit_backend --test backend_integration -E 'test(backend_)'
+          fi
+      - name: Test pqvcs-sign (--features https-transport)
+        if: matrix.lane == 'NoDefaultBackend'
+        run: |
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            mkdir -p "$(dirname "$CARGO_ACTIVE_UNITS_FILE")"
+            tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"
+            real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"
+            if [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]]; then
+              real_cargo="$(command -v cargo)"
+            fi
+            env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$CARGO_ACTIVE_UNITS_FILE" \
+              cargo-nextest nextest run --locked --profile ci -p pqvcs-sign --features https-transport --lib --test integration
+          else
+            cargo-nextest nextest run --locked --profile ci -p pqvcs-sign --features https-transport --lib --test integration
+          fi
+      - name: Test fault injection (pqvcs-cli)
+        if: matrix.lane == 'FaultInjection'
+        env:
+          ORD_TEST_WORKERS: 2
+        run: |
+          cargo nextest run --locked --profile ci-fault -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --features fault-injection --test fault_integration >> "$CARGO_ACTIVE_UNITS_FILE"
+          fi
+      - name: Prune stale target artifacts
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl" --strip-test-artifacts)
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
+      - name: Save target cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target
+          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  macos_shard:
+    name: check (macos shard ${{ matrix.shard }})
+    needs: [macos_build]
+    if: inputs.skip != 'true' && inputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || inputs.macos_specific == 'true')
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      CARGO_INCREMENTAL: 0
+      ORD_TEST_NO_FSYNC: 1
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download macOS nextest helpers
+        uses: ./actions/download-artifact-retry
+        with:
+          name: macos-nextest-helpers
+          path: ${{ runner.temp }}
+      - name: Download macOS nextest archive (shard ${{ matrix.shard }})
+        uses: ./actions/download-artifact-retry
+        with:
+          name: macos-nextest-archive-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}
+      - name: Activate bundled cargo-nextest
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ci-bin"
+          cp "${RUNNER_TEMP}/cargo-nextest" "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          chmod +x "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          echo "${RUNNER_TEMP}/ci-bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/ci-bin/cargo-nextest" nextest --version
+      - name: Restore Homebrew Bash 4+ cache
+        id: homebrew_bash_cache
+        if: matrix.shard == 4 && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /opt/homebrew/bin/bash
+            /opt/homebrew/opt/bash
+            /opt/homebrew/Cellar/bash
+            /opt/homebrew/opt/ncurses
+            /opt/homebrew/Cellar/ncurses
+          key: homebrew-bash-${{ runner.os }}-${{ runner.arch }}-v1
+      - name: Ensure Bash 4+ and jq for macOS smoke tests
+        if: matrix.shard == 4
+        run: |
+          set -euo pipefail
+          bash4=""
+          for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
+            [[ -n "$candidate" && -x "$candidate" ]] || continue
+            major="$("$candidate" -c 'printf "%s\n" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
+            if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 4 )); then
+              bash4="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$bash4" ]]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install bash
+            bash4="$(brew --prefix bash)/bin/bash"
+          fi
+          echo "$(dirname "$bash4")" >> "$GITHUB_PATH"
+          if ! command -v jq >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install jq
+          fi
+      - name: Save Homebrew Bash 4+ cache
+        if: matrix.shard == 4 && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.homebrew_bash_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: |
+            /opt/homebrew/bin/bash
+            /opt/homebrew/opt/bash
+            /opt/homebrew/Cellar/bash
+            /opt/homebrew/opt/ncurses
+            /opt/homebrew/Cellar/ncurses
+          key: ${{ steps.homebrew_bash_cache.outputs.cache-primary-key }}
+      - name: Extract pqvcs-sign and ord binaries from macOS nextest archive
+        if: matrix.shard == 4
+        run: |
+          set -euo pipefail
+          extract_dir="${RUNNER_TEMP}/macos-smoke-bins"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          if command -v zstd >/dev/null 2>&1; then
+            zstd -dc "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" \
+              | {
+                  tar_rc=0
+                  tar -xf - -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord || tar_rc=$?
+                  cat >/dev/null || true
+                  exit "$tar_rc"
+                }
+          else
+            tar -xf "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
+          fi
+          for bin_name in pqvcs-sign ord; do
+            extracted_bin="$extract_dir/target/debug/$bin_name"
+            if [[ ! -f "$extracted_bin" || ! -s "$extracted_bin" ]]; then
+              echo "Expected non-empty extracted binary at $extracted_bin" >&2
+              exit 1
+            fi
+          done
+          cp "$extract_dir/target/debug/pqvcs-sign" "${RUNNER_TEMP}/pqvcs-sign"
+          cp "$extract_dir/target/debug/ord" "${RUNNER_TEMP}/ord"
+          chmod +x "${RUNNER_TEMP}/pqvcs-sign" "${RUNNER_TEMP}/ord"
+      - name: Smoke-test pqvcs-sign locally on macOS
+        if: matrix.shard == 4
+        run: |
+          sign_bin="${RUNNER_TEMP}/pqvcs-sign"
+          chmod +x "$sign_bin"
+          if [[ ! -x "$sign_bin" ]]; then
+            echo "Expected prebuilt pqvcs-sign binary at $sign_bin" >&2
+            exit 1
+          fi
+          onramp_bash=""
+          for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
+            [[ -n "$candidate" && -x "$candidate" ]] || continue
+            major="$("$candidate" -c 'printf "%s\n" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
+            if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 4 )); then
+              onramp_bash="$candidate"
+              break
+            fi
+          done
+          if [[ -n "$onramp_bash" ]] && command -v jq >/dev/null 2>&1; then
+            tmp_onramp="$(mktemp -d)"
+            trap 'rm -rf "$tmp_onramp"' EXIT
+            default_log="$tmp_onramp/default.log"
+            strict_log="$tmp_onramp/strict.log"
+            total_jobs="${ONRAMP_TEST_JOBS:-4}"
+            if [[ ! "$total_jobs" =~ ^[0-9]+$ ]] || (( total_jobs < 2 )); then
+              per_mode_jobs=1
+            else
+              per_mode_jobs=$(( total_jobs / 2 ))
+            fi
+            (
+              PQVCS_SIGN_BIN="$sign_bin" \
+              ONRAMP_TEST_JOBS="$per_mode_jobs" \
+                "$onramp_bash" scripts/onramp-action-test.sh default
+            ) >"$default_log" 2>&1 &
+            default_pid=$!
+            (
+              PQVCS_SIGN_BIN="$sign_bin" \
+              ONRAMP_TEST_JOBS="$per_mode_jobs" \
+                "$onramp_bash" scripts/onramp-action-test.sh strict
+            ) >"$strict_log" 2>&1 &
+            strict_pid=$!
+            default_rc=0
+            strict_rc=0
+            wait "$default_pid" || default_rc=$?
+            wait "$strict_pid" || strict_rc=$?
+            echo "==> onramp-action-test (default)"
+            cat "$default_log"
+            echo "==> onramp-action-test (strict)"
+            cat "$strict_log"
+            if (( default_rc != 0 )); then
+              echo "onramp-action-test (default) failed with exit code $default_rc" >&2
+            fi
+            if (( strict_rc != 0 )); then
+              echo "onramp-action-test (strict) failed with exit code $strict_rc" >&2
+            fi
+            if (( default_rc != 0 )); then
+              exit "$default_rc"
+            fi
+            if (( strict_rc != 0 )); then
+              exit "$strict_rc"
+            fi
+          else
+            echo "Bash 4+ or jq unavailable on macOS runner; running direct pqvcs-sign smoke check."
+            tmp_smoke="$(mktemp -d)"
+            trap 'rm -rf "$tmp_smoke"' EXIT
+            printf 'macos-smoke\n' > "$tmp_smoke/artifact.txt"
+            env -u CI PQVCS_SIGN_KEY_DIR="$tmp_smoke/keys" "$sign_bin" sign "$tmp_smoke/artifact.txt"
+            key_id="$(env -u CI PQVCS_SIGN_KEY_DIR="$tmp_smoke/keys" "$sign_bin" key --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["key_id"])')"
+            "$sign_bin" verify --key "$key_id" "$tmp_smoke/artifact.txt"
+          fi
+      - name: Smoke-test actions/verify-proof locally on macOS
+        if: matrix.shard == 4
+        run: |
+          set -euo pipefail
+          verify_bash=""
+          for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
+            [[ -n "$candidate" && -x "$candidate" ]] || continue
+            major="$("$candidate" -c 'printf "%s\n" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
+            if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 4 )); then
+              verify_bash="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$verify_bash" ]]; then
+            echo "Bash 4+ is required to smoke-test actions/verify-proof on macOS." >&2
+            exit 1
+          fi
+          command -v jq >/dev/null 2>&1 || { echo "jq is required to smoke-test actions/verify-proof on macOS." >&2; exit 1; }
+
+          ord_bin="${RUNNER_TEMP}/ord"
+          chmod +x "$ord_bin"
+          if [[ ! -x "$ord_bin" ]]; then
+            echo "Expected prebuilt ord binary at $ord_bin" >&2
+            exit 1
+          fi
+          tmp_verify="$(mktemp -d)"
+          trap 'rm -rf "$tmp_verify"' EXIT
+          smoke_home="$tmp_verify/home"
+          smoke_repo="$tmp_verify/repo"
+          smoke_workspace="$tmp_verify/workspace"
+          mkdir -p "$smoke_home" "$smoke_repo" "$smoke_workspace"
+
+          (
+            cd "$smoke_repo"
+            HOME="$smoke_home" PQVCS_KEY_DIR="$smoke_home/.ord-keys" "$ord_bin" init --no-git >/dev/null
+            printf 'ordinality macos verify-proof smoke fixture\n' > hello.txt
+            HOME="$smoke_home" PQVCS_KEY_DIR="$smoke_home/.ord-keys" "$ord_bin" proof create -m "macos smoke test" --output "$smoke_workspace/valid.ocp" --json >/dev/null
+          )
+          cp -R "$smoke_repo/.ord/signers" "$smoke_workspace/signers"
+          cp "$smoke_workspace/valid.ocp" "$smoke_workspace/refused.ocp"
+          python3 - "$smoke_workspace/refused.ocp" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          data = bytearray(path.read_bytes())
+          data[-1] ^= 0xFF
+          path.write_bytes(data)
+          PY
+
+          GITHUB_WORKSPACE="$smoke_workspace" \
+          INPUT_FILES="valid.ocp" \
+          INPUT_TRUST_ANCHORS="signers" \
+            "$verify_bash" ./actions/verify-proof/run.sh --validate-only
+
+          accept_out="$tmp_verify/accept.out"
+          accept_summary="$tmp_verify/accept.summary.md"
+          : > "$accept_out"
+          : > "$accept_summary"
+          ORD_BIN="$ord_bin" \
+          GITHUB_WORKSPACE="$smoke_workspace" \
+          GITHUB_OUTPUT="$accept_out" \
+          GITHUB_STEP_SUMMARY="$accept_summary" \
+          INPUT_FILES="valid.ocp" \
+          INPUT_TRUST_ANCHORS="signers" \
+            "$verify_bash" ./actions/verify-proof/run.sh
+
+          refuse_out="$tmp_verify/refuse.out"
+          refuse_summary="$tmp_verify/refuse.summary.md"
+          : > "$refuse_out"
+          : > "$refuse_summary"
+          refuse_rc=0
+          ORD_BIN="$ord_bin" \
+          GITHUB_WORKSPACE="$smoke_workspace" \
+          GITHUB_OUTPUT="$refuse_out" \
+          GITHUB_STEP_SUMMARY="$refuse_summary" \
+          INPUT_FILES="refused.ocp" \
+          INPUT_TRUST_ANCHORS="signers" \
+            "$verify_bash" ./actions/verify-proof/run.sh || refuse_rc=$?
+          if (( refuse_rc != 1 )); then
+            echo "Expected refused proof verification to exit 1, got $refuse_rc" >&2
+            exit 1
+          fi
+
+          python3 - "$accept_out" "$refuse_out" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          def parse_github_output(path: Path) -> dict[str, str]:
+              lines = path.read_text(encoding="utf-8").splitlines()
+              out: dict[str, str] = {}
+              i = 0
+              while i < len(lines):
+                  line = lines[i]
+                  if "<<" in line:
+                      key, delim = line.split("<<", 1)
+                      i += 1
+                      val_lines = []
+                      while i < len(lines) and lines[i] != delim:
+                          val_lines.append(lines[i])
+                          i += 1
+                      out[key] = "\n".join(val_lines)
+                  elif "=" in line:
+                      key, val = line.split("=", 1)
+                      out[key] = val
+                  i += 1
+              return out
+
+          accept = parse_github_output(Path(sys.argv[1]))
+          assert accept.get("status") == "accepted", accept
+          assert accept.get("verified-count") == "1", accept
+          accept_results = json.loads(accept["results-json"])
+          assert len(accept_results) == 1, accept_results
+          assert accept_results[0]["status"] == "accepted", accept_results
+          assert accept_results[0]["exit_code"] == 0, accept_results
+          assert accept_results[0]["result"]["schema"] == "pqvcs/proof-verify-result/v1", accept_results
+
+          refuse = parse_github_output(Path(sys.argv[2]))
+          assert refuse.get("status") == "refused", refuse
+          assert refuse.get("verified-count") == "0", refuse
+          refuse_results = json.loads(refuse["results-json"])
+          assert len(refuse_results) == 1, refuse_results
+          assert refuse_results[0]["status"] == "refused", refuse_results
+          assert refuse_results[0]["exit_code"] == 1, refuse_results
+          assert refuse_results[0]["result"]["schema"] == "pqvcs/proof-refusal/v1", refuse_results
+          PY
+      - name: Compute weighted macOS shard filter (shard ${{ matrix.shard }}/4)
+        run: |
+          python3 scripts/automation/macos_weighted_shard.py \
+            --test-list-json "${RUNNER_TEMP}/macos-nextest-list.json" \
+            --weights-file .config/macos-shard-weights.json \
+            --shard "${{ matrix.shard }}" \
+            --shard-count 4 \
+            --runner-concurrency 3 \
+            --base-config .config/nextest.toml \
+            --output-config "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml"
+      - name: Test CLI, colocation, wire, and proof crates (default features, shard ${{ matrix.shard }}/4)
+        run: |
+          cargo-nextest nextest run \
+            --archive-file "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" \
+            --workspace-remap . \
+            --config-file "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml" \
+            --profile ci-weighted-shard
+      - name: Upload macOS shard JUnit XML (shard ${{ matrix.shard }})
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-shard-junit-${{ matrix.shard }}
+          path: target/nextest/ci-weighted-shard/junit.xml
+          retention-days: 14
+          if-no-files-found: warn
+
+  macos_ord_tui:
+    name: check (macos ord-tui)
+    needs: [macos_build, macos_pr_core_build]
+    if: "!cancelled() && inputs.skip != 'true' && inputs.ord_tui == 'true' && (needs.macos_build.result == 'success' || needs.macos_build.result == 'skipped') && (needs.macos_pr_core_build.result == 'success' || needs.macos_pr_core_build.result == 'skipped')"
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+      ORD_BUILD_COMMIT: ci-build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download macOS ord binary
+        if: needs.macos_build.result == 'success' || needs.macos_pr_core_build.result == 'success'
+        uses: ./actions/download-artifact-retry
+        with:
+          name: macos-ord-binary
+          path: target/debug
+      - name: Verify downloaded ord binary
+        if: needs.macos_build.result == 'success' || needs.macos_pr_core_build.result == 'success'
+        shell: bash
+        run: |
+          chmod +x target/debug/ord
+          test -x target/debug/ord
+      - name: Compute ord binary cache key (standalone)
+        id: ord_cache_key
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success'
+        shell: bash
+        run: |
+          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli)"
+          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
+      - name: Restore ord binary cache (standalone)
+        id: ord_cache
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+      - name: Restore Zstd static prefix
+        id: zstd_prefix
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-zstd-prefix
+      - name: Restore target cache
+        id: target_cache
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-r${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Restore ord-tui target cache
+        id: ord_tui_target_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sidecars/ord-tui/target
+          key: ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('sidecars/ord-tui/Cargo.toml') }}-${{ inputs.cache_bucket }}
+          restore-keys: |
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && (steps.ord_tui_target_cache.outputs.cache-matched-key == '' || (needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == ''))
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.ord_tui_target_cache.outputs.cache-matched-key == '' || (needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == '')
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Build ord CLI binary
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
+      - name: Restore source mtimes from ord-tui target cache
+        if: steps.ord_tui_target_cache.outputs.cache-matched-key != ''
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target sidecars/ord-tui/target --repo . --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-tui
+      - name: Prepare ord-tui target cache pruning
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true')
+        shell: bash
+        run: |
+          : > "${RUNNER_TEMP}/ord-tui-active-units.jsonl"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target sidecars/ord-tui/target --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${RUNNER_TEMP}/ord-tui-active-units.jsonl" >> "$GITHUB_ENV"
+      - name: Validate ord-tui sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
+          python3 scripts/run-active-units.py -- cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+          python3 scripts/run-active-units.py -- cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
+      - name: Prune stale ord-tui target artifacts
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && inputs.cache_pruning == 'true')
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/prune-target-cache.py --target sidecars/ord-tui/target --repo . --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json" --active-units "${RUNNER_TEMP}/ord-tui-active-units.jsonl" --strip-test-artifacts --input-pathspec rust-toolchain.toml --input-pathspec .cargo --input-pathspec sidecars/ord-tui $([[ "$EVENT_NAME" == "pull_request" ]] && echo --dry-run)
+      - name: Save ord-tui target cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: sidecars/ord-tui/target
+          key: ${{ steps.ord_tui_target_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  macos_vscode_extension:
+    name: check (macos vscode extension)
+    needs: [macos_build, macos_pr_core_build]
+    if: "!cancelled() && inputs.skip != 'true' && inputs.vscode_extension == 'true' && (needs.macos_build.result == 'success' || needs.macos_build.result == 'skipped') && (needs.macos_pr_core_build.result == 'success' || needs.macos_pr_core_build.result == 'skipped')"
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+      ORD_BUILD_COMMIT: ci-build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download macOS ord binary
+        if: needs.macos_build.result == 'success' || needs.macos_pr_core_build.result == 'success'
+        uses: ./actions/download-artifact-retry
+        with:
+          name: macos-ord-binary
+          path: target/debug
+      - name: Verify downloaded ord binary
+        if: needs.macos_build.result == 'success' || needs.macos_pr_core_build.result == 'success'
+        shell: bash
+        run: |
+          chmod +x target/debug/ord
+          test -x target/debug/ord
+      - name: Compute ord binary cache key (standalone)
+        id: ord_cache_key
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success'
+        shell: bash
+        run: |
+          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli)"
+          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
+      - name: Restore ord binary cache (standalone)
+        id: ord_cache
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}
+      - name: Setup pinned Rust toolchain
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-ci-tools
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Cache Cargo registry and tools
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/cargo-registry-cache
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+      - name: Restore Zstd static prefix
+        id: zstd_prefix
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-zstd-prefix
+      - name: Restore target cache
+        id: target_cache
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-r${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && (runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == '')
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Restore source mtimes from target cache
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Restore npm cache
+        id: npm_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-${{ hashFiles('editors/vscode/package-lock.json') }}
+          restore-keys: |
+            node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-
+      - name: Build ord CLI binary
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
+      - name: Test and package VS Code extension
+        working-directory: editors/vscode
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm test
+          npm run compile
+          npm run package
+      - name: Save npm cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.npm_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+
+  macos_verify:
+    name: check (macos verify)
+    needs: [macos_build, macos_clippy, macos_pr_core_build, macos_pr_core_shard, macos_shard, macos_secondary, macos_ord_tui, macos_vscode_extension]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          sparse-checkout: scripts
+      - name: Require macOS checks to pass
+        shell: bash
+        env:
+          SCOPE_RESULT: success
+          SCOPE_SKIP: ${{ inputs.skip }}
+          SCOPE_MACOS_RUST: ${{ inputs.macos_rust }}
+          SCOPE_MACOS_PR_CORE: ${{ inputs.macos_pr_core }}
+          SCOPE_MACOS_CLIPPY: ${{ inputs.macos_clippy }}
+          SCOPE_MACOS_SPECIFIC: ${{ inputs.macos_specific }}
+          SCOPE_ORD_TUI: ${{ inputs.ord_tui }}
+          SCOPE_VSCODE_EXTENSION: ${{ inputs.vscode_extension }}
+          SCOPE_CACHE_PRUNING: ${{ inputs.cache_pruning }}
+          SCOPE_FAULT: ${{ inputs.fault }}
+          SCOPE_NO_DEFAULT: ${{ inputs.no_default }}
+          SCOPE_MACOS_FAULT: ${{ inputs.macos_fault }}
+          SCOPE_MACOS_NO_DEFAULT: ${{ inputs.macos_no_default }}
+          MACOS_SECONDARY_LANES: ${{ inputs.macos_secondary_lanes }}
+          EVENT_NAME: ${{ github.event_name }}
+          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          MACOS_BUILD_RESULT: ${{ needs.macos_build.result }}
+          MACOS_CLIPPY_RESULT: ${{ needs.macos_clippy.result }}
+          MACOS_PR_CORE_BUILD_RESULT: ${{ needs.macos_pr_core_build.result }}
+          MACOS_PR_CORE_SHARD_RESULT: ${{ needs.macos_pr_core_shard.result }}
+          MACOS_SHARD_RESULT: ${{ needs.macos_shard.result }}
+          MACOS_SECONDARY_RESULT: ${{ needs.macos_secondary.result }}
+          MACOS_ORD_TUI_RESULT: ${{ needs.macos_ord_tui.result }}
+          MACOS_VSCODE_EXTENSION_RESULT: ${{ needs.macos_vscode_extension.result }}
+        run: scripts/ci-gate-macos.sh

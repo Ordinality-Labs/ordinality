@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from scripts.ci_scope_graph import load_workspace_closures
+from scripts.automation.harness_helpers import check_workflow_suite_paths, read_check_workflow_suite_text
 from scripts.automation.workflow_linker_hash_support import (
     DRIFT_REFRESH_JOBS,
     assert_static_drift_refresh_duration_step, drift_refresh_threshold_suffix,
@@ -19,7 +20,7 @@ EXPECTED_ACTIONS_CACHE_VERSION = "v6.1.0"
 
 def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
     """Verify mtime restore steps are gated on cache-matched-key and use cmd on Windows."""
-    check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+    check_text = read_check_workflow_suite_text(ROOT)
     windows_jobs = {
         "windows_build", "windows_static", "windows_e5", "windows_pr_core_build",
         "windows_secondary_fault_build", "windows_secondary_no_default_build",
@@ -56,10 +57,11 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
                 )
             elif job_name == "windows_e5":
                 expected_mtime_if = (
-                    "if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
+                    "if: needs.windows_build.result != 'success' && ((inputs.windows_rust == 'true' && inputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
                 )
             elif job_name in ("linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension", "linux_e5", "linux_cli_smoke"):
-                prefix = "((needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true') || (needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.linux_test_packages != 'workspace' && !contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')))" if job_name == "linux_cli_smoke" else f"needs.scope.outputs.linux_rust != 'true'{' && needs.scope.outputs.binary_replay == \'true\'' if job_name == 'linux_e5' else ''}"
+                scope_ref = "inputs" if job_name in ("linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension") else "needs.scope.outputs"
+                prefix = "((needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true') || (needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.linux_test_packages != 'workspace' && !contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')))" if job_name == "linux_cli_smoke" else f"{scope_ref}.linux_rust != 'true'{' && needs.scope.outputs.binary_replay == \'true\'' if job_name == 'linux_e5' else ''}"
                 expected_mtime_if = (
                     f"if: {prefix} && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''")
             test_case.assertIn(expected_mtime_if, step_body)
@@ -94,8 +96,7 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
 def assert_secondary_jobs_restore_cargo_nextest_cache(
     test_case: unittest.TestCase,
 ) -> None:
-    check_path = ROOT / ".github" / "workflows" / "check.yml"
-    workflow_text = check_path.read_text(encoding="utf-8")
+    workflow_text = read_check_workflow_suite_text(ROOT)
     expected_step = (
         "      - name: Setup CI tools\n"
         "        uses: ./actions/setup-ci-tools\n"
@@ -116,7 +117,7 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
             if job_name == "windows_e5":
                 expected_job_step = (
                     "      - name: Setup CI tools\n"
-                    "        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true')\n"
+                    "        if: needs.windows_build.result != 'success' && ((inputs.windows_rust == 'true' && inputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true')\n"
                     "        uses: ./actions/setup-ci-tools\n"
                 )
             test_case.assertIn(expected_job_step, body)
@@ -127,8 +128,7 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
 def assert_macos_job_caches_cargo_nextest_dual_paths_main_only(
     test_case: unittest.TestCase,
 ) -> None:
-    check_path = ROOT / ".github" / "workflows" / "check.yml"
-    workflow_text = check_path.read_text(encoding="utf-8")
+    workflow_text = read_check_workflow_suite_text(ROOT)
     match = re.search(
         r"^  macos_build:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
         workflow_text,
@@ -171,8 +171,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
     test_case: unittest.TestCase,
 ) -> None:
     """Verify every rust-target-* restore, prune, and save step in check.yml enforces AWS-LC and Zstd prefix state."""
-    check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
-    jobs_section = check_text.split("\njobs:\n", 1)[1]
+    jobs_section = "\n".join(p.read_text(encoding="utf-8").split("\njobs:\n", 1)[1] for p in check_workflow_suite_paths(ROOT))
     job_re = re.compile(
         r"^  ([A-Za-z0-9_-]+):\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
         flags=re.MULTILINE | re.DOTALL,
@@ -296,9 +295,10 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                     f"{job_id} Save target cache must gate on {AWS_LC_PREFIX_VALID_GUARD}: {save_if}",
                 )
 
+                scope_ref = "inputs" if job_id.startswith(("windows_", "macos_")) else "needs.scope.outputs"
                 static_full_scope_guard = (
-                    "needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
-                    + (" && needs.scope.outputs.doctest == 'true'" if job_id == "windows_static" else "")
+                    f"{scope_ref}.fault == 'true' && {scope_ref}.no_default == 'true'"
+                    + (f" && {scope_ref}.doctest == 'true'" if job_id == "windows_static" else "")
                 )
                 if job_id in ("linux_static", "windows_static"):
                     test_case.assertIn(
@@ -314,7 +314,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                 main_prepare_clause = static_drift_refresh_prepare_clause(job_id, AWS_LC_PREFIX_VALID_GUARD) if job_id in DRIFT_REFRESH_JOBS else main_prune_clause
                 pr_prune_clause = (
                     "(github.event_name == 'pull_request' && "
-                    "needs.scope.outputs.cache_pruning == 'true')"
+                    f"{scope_ref}.cache_pruning == 'true')"
                 )
                 for step_name, expected_main_clause in (("Prepare target cache pruning", main_prepare_clause), ("Prune stale target artifacts", main_prune_clause)):
                     step_match = re.search(rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)", body, flags=re.MULTILINE | re.DOTALL)
@@ -640,7 +640,7 @@ def assert_visual_tools_cache_and_ci_tools_contract(
     extract_steps,
 ) -> None:
     """Verify linux_ord_tui and linux_vscode_extension setup-ci-tools, mold, sccache, and target caches."""
-    check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+    check_text = read_check_workflow_suite_text(ROOT)
 
     def _job_body(name: str) -> str:
         match = re.search(
@@ -648,11 +648,11 @@ def assert_visual_tools_cache_and_ci_tools_contract(
             check_text,
             flags=re.MULTILINE | re.DOTALL,
         )
-        test_case.assertIsNotNone(match, f"missing job {name} in check.yml")
+        test_case.assertIsNotNone(match, f"missing job {name} in check workflow suite")
         assert match is not None
         return match.group(1)
 
-    fallback_guard = "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'"
+    fallback_guard = "inputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'"
 
     for job_name in ("linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension"):
         with test_case.subTest(job=job_name):
@@ -685,7 +685,7 @@ def assert_visual_tools_cache_and_ci_tools_contract(
         "hashFiles('sidecars/ord-tui/Cargo.lock')",
         "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')",
         "hashFiles('sidecars/ord-tui/Cargo.toml')",
-        "needs.scope.outputs.cache_bucket",
+        "inputs.cache_bucket",
     ):
         test_case.assertIn(token, tui_key)
     test_case.assertEqual(
@@ -725,8 +725,7 @@ def assert_visual_tools_cache_and_ci_tools_contract(
         )
 
     prune_body = _job_body("prune_target_caches")
-    test_case.assertIn("linux_ord_tui", prune_body)
-    test_case.assertIn("linux_ord_mcp", prune_body)
+    test_case.assertIn("linux_satellites", prune_body)
 
 
 def validate_download_artifact_steps(
@@ -866,13 +865,14 @@ def validate_target_cache_strip_state(workflow_texts: dict[str, str]) -> list[st
 
 def assert_target_cache_strip_state_contract(test_case: unittest.TestCase) -> None:
     """Verify real workflows and synthetic regressions for target cache strip-state parity."""
-    real_texts = {p: (ROOT / p).read_text(encoding="utf-8") for p in (".github/workflows/check.yml", ".github/workflows/nightly.yml", ".github/workflows/bencher.yml")}
+    real_texts = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in (*check_workflow_suite_paths(ROOT), ROOT / ".github" / "workflows" / "nightly.yml", ROOT / ".github" / "workflows" / "bencher.yml")}
     violations = validate_target_cache_strip_state(real_texts)
     test_case.assertEqual(violations, [], "\n".join(violations))
     check_text = real_texts[".github/workflows/check.yml"]
-    sim_missing_env = re.sub(r"(  linux_ord_tui:\n.*?CARGO_PROFILE_DEV_STRIP: symbols\n)      CARGO_PROFILE_TEST_STRIP: symbols\n", r"\1", check_text, count=1, flags=re.S)
-    test_case.assertNotEqual(sim_missing_env, check_text)
-    env_violations = "\n".join(validate_target_cache_strip_state({".github/workflows/check.yml": sim_missing_env}))
+    sat_text = real_texts[".github/workflows/linux-satellites.yml"]
+    sim_missing_env = re.sub(r"(  linux_ord_tui:\n.*?CARGO_PROFILE_DEV_STRIP: symbols\n)      CARGO_PROFILE_TEST_STRIP: symbols\n", r"\1", sat_text, count=1, flags=re.S)
+    test_case.assertNotEqual(sim_missing_env, sat_text)
+    env_violations = "\n".join(validate_target_cache_strip_state({".github/workflows/check.yml": check_text, ".github/workflows/linux-satellites.yml": sim_missing_env}))
     test_case.assertIn("linux_ord_tui", env_violations)
     test_case.assertIn("lane rust-target-build has mismatched CARGO_PROFILE_*_STRIP settings", env_violations)
     sim_missing_key = re.sub(r"(  linux_build:\n.*?key: rust-target-build-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-" + re.escape(PREFIX_STATE_SEGMENTS) + r"-)strip1-", r"\1", check_text, count=1, flags=re.S)

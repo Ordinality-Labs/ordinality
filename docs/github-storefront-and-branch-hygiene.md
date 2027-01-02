@@ -58,23 +58,28 @@ python3 scripts/automation/storefront_sync.py --apply \
   --prune-branches --approve-candidates
 ```
 
-To run the same reconciliation from GitHub Actions with an explicit approval
-gate, first provision the `storefront-remediation` GitHub Environment once
-(**Settings -> Environments -> New environment -> `storefront-remediation`**)
-with required maintainer reviewers and an environment-scoped
-`STOREFRONT_SYNC_TOKEN` secret (admin/repository-settings + Pages + Discussions
-+ branch deletion scope). Then trigger **Actions -> Storefront Sync & Hygiene
-Remediation** (`.github/workflows/storefront-sync.yml`, which supports both
-daily `schedule` runs with conservative caps and manual `workflow_dispatch`):
+**Recommended default (strictly read-only CI):** Run `storefront_sync.py --dry-run`
+and `storefront_sync.py --apply` locally using short-lived maintainer `gh` admin
+authentication so **zero write-scoped repository administration tokens** are
+stored in GitHub Actions secrets or environments.
 
-1. The `plan` job always runs read-only (`--dry-run`) first and writes the
-   preview to the job summary and dry-run artifact.
-2. On `schedule` (with conservative caps of `50` branch deletions and `25` bot
-   PR closures per run) or when `apply: true` is selected on
-   `workflow_dispatch`, the `apply` job uses the `storefront-remediation`
-   GitHub Environment and validates `STOREFRONT_SYNC_TOKEN` before any
-   mutation, then runs `scripts/automation/storefront_audit.py` to verify zero
-   remaining drift.
+**Manual CI dry-run planning (`.github/workflows/storefront-sync.yml`):**
+`.github/workflows/storefront-sync.yml` is strictly `workflow_dispatch`-only
+(no `schedule` trigger) so scheduled CI never fails on an intentionally unset
+`STOREFRONT_SYNC_TOKEN`:
+
+1. By default (`apply: false`), the workflow runs only the read-only `plan` job
+   (`--dry-run`) using `STOREFRONT_AUDIT_TOKEN` / `GITHUB_TOKEN` and writes the
+   preview to the job summary and `storefront-sync-dry-run-plan` artifact.
+2. Only if a maintainer explicitly chooses to run mutations from GitHub Actions
+   later: provision the `storefront-remediation` GitHub Environment
+   (**Settings -> Environments -> New environment -> `storefront-remediation`**)
+   with required maintainer reviewers and an environment-scoped
+   `STOREFRONT_SYNC_TOKEN` secret (admin/repository-settings + Pages +
+   Discussions + branch deletion scope), then manually trigger **Actions ->
+   Storefront Sync & Hygiene Remediation** with `apply: true`. After approval,
+   the `apply` job validates `STOREFRONT_SYNC_TOKEN` before any mutation and
+   runs `scripts/automation/storefront_audit.py` to verify zero remaining drift.
 3. For a targeted homepage-only fix on `workflow_dispatch`, select
    `apply: true` and `homepage_only: true` (leaving `prune_branches` and
    `close_stale_bot_prs` set to `false`). Both `plan` and `apply` pass
@@ -117,10 +122,10 @@ serves the zero-install browser walkthrough deployed from `docs/prototypes/` by
 > 404. `scripts/automation/storefront_audit.py` continues to probe
 > `https://ordinality-labs.github.io/ordinality/` and check `has_pages` and
 > `has_discussions` so the storefront drift issue stays open until remediation
-> completes. After running `storefront-sync.yml` (`apply: true`) or
-> `storefront_sync.py --apply` and confirming HTTP 200 on both endpoints,
-> restore the hosted Pages links in `README.md` and `docs/README.md` and the
-> GitHub Discussions links in those six files.
+> completes. After running `storefront_sync.py --apply` locally (or optional
+> `storefront-sync.yml` with `apply: true`) and confirming HTTP 200 on both
+> endpoints, restore the hosted Pages links in `README.md` and `docs/README.md`
+> and the GitHub Discussions links in those six files.
 
 > **Workflow least-privilege guardrail:** Once GitHub Pages is enabled with
 > GitHub Actions as the build source in repository settings, do **not** add
